@@ -123,7 +123,9 @@ try {
     childTitle,
   );
 
-  // 中间带 600x800
+  // 中间带 600x800：切回父页用长段落证明编辑列居中（非短文本贴左）
+  await rows2[0].click();
+  await page.waitForTimeout(700);
   await page.setViewportSize({ width: 600, height: 800 });
   await page.waitForTimeout(500);
   ov = await overflow(page);

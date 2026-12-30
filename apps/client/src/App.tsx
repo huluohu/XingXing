@@ -3,6 +3,7 @@ import {
   ChevronRight,
   ChevronsUpDown,
   FileText,
+  Home,
   Image as ImageIcon,
   Link2,
   ListTree,
@@ -10,6 +11,7 @@ import {
   MessageSquare,
   MoreHorizontal,
   PanelLeft,
+  PanelLeftClose,
   Plus,
   Search,
   Smile,
@@ -97,7 +99,15 @@ export default function App() {
       setActiveHeadingId(headings[0]?.id ?? null);
       return;
     }
-    const line = scroller.getBoundingClientRect().top + 150;
+    if (
+      scroller.scrollTop + scroller.clientHeight >=
+      scroller.scrollHeight - 4
+    ) {
+      setActiveHeadingId(headings[headings.length - 1].id);
+      return;
+    }
+    const line =
+      scroller.getBoundingClientRect().top + scroller.clientHeight * 0.35;
     let current = headings[0].id;
     for (const h of headings) {
       const el = scroller.querySelector(`[data-id="${h.id}"]`);
@@ -293,6 +303,15 @@ export default function App() {
 
   const tree = useMemo(() => buildTree(filteredPages), [filteredPages]);
 
+  const recentPages = useMemo(
+    () =>
+      alivePages
+        .filter((p) => p.id !== selectedId)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 5),
+    [alivePages, selectedId],
+  );
+
   const favPages = useMemo(
     () =>
       alivePages
@@ -408,36 +427,79 @@ export default function App() {
     <div className={appClass}>
       {drawerOpen && <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)} />}
 
-      {/* 左栏 */}
+      {/* 左栏：Notion 式导航行 + 分组 + 页面树 */}
       <aside className="sidebar">
-        <button
-          className="workspace-head"
-          title="切换工作区（M1）"
-          onClick={() => showToast("多工作区切换在 M1 落地")}
-        >
-          <img src="/icon-512.png" alt="狌狌" />
-          <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
-          <span className="ws-switch">
-            <ChevronsUpDown size={15} />
+        <div className="workspace-head">
+          <button
+            className="workspace-main"
+            title="切换工作区（M1）"
+            onClick={() => showToast("多工作区切换在 M1 落地")}
+          >
+            <img src="/icon-512.png" alt="狌狌" />
+            <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
+            <span className="ws-switch">
+              <ChevronsUpDown size={14} />
+            </span>
+          </button>
+          <span className="ws-actions">
+            <button
+              aria-label="收起侧栏"
+              title="收起侧栏"
+              onClick={() => {
+                if (isMobile) setDrawerOpen(false);
+                else setSidebarCollapsed(true);
+              }}
+            >
+              <PanelLeftClose size={16} strokeWidth={1.8} />
+            </button>
+            <button
+              aria-label="新建页面"
+              title="新建页面"
+              onClick={() => void createPage(null)}
+            >
+              <Plus size={16} strokeWidth={1.8} />
+            </button>
           </span>
-        </button>
-        <label className="search-box">
-          <Search size={15} />
-          <input
-            ref={searchRef}
-            placeholder="搜索页面"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                setFilter("");
-                (e.target as HTMLInputElement).blur();
-              }
+        </div>
+        <div className="sidebar-nav">
+          <label className="nav-row search-box">
+            <Search size={16} strokeWidth={1.8} />
+            <input
+              ref={searchRef}
+              placeholder="搜索"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setFilter("");
+                  (e.target as HTMLInputElement).blur();
+                }
+              }}
+              aria-label="搜索页面"
+            />
+            {filter ? (
+              <button
+                className="search-clear"
+                aria-label="清除搜索"
+                onClick={() => setFilter("")}
+              >
+                <X size={14} />
+              </button>
+            ) : (
+              <kbd className="kbd">⌘K</kbd>
+            )}
+          </label>
+          <button
+            className={"nav-row" + (!selectedId ? " active" : "")}
+            onClick={() => {
+              setSelectedId(null);
+              setDrawerOpen(false);
             }}
-            aria-label="搜索页面"
-          />
-          <kbd className="kbd">⌘K</kbd>
-        </label>
+          >
+            <Home size={16} strokeWidth={1.8} />
+            <span className="nav-label">主页</span>
+          </button>
+        </div>
         {favPages.length > 0 && !filter && (
           <div className="fav-section">
             <div className="sidebar-section">
@@ -447,6 +509,7 @@ export default function App() {
               <div
                 key={p.id}
                 className={"tree-row fav-row" + (selectedId === p.id ? " selected" : "")}
+                style={{ paddingLeft: 8 }}
                 tabIndex={0}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") setSelectedId(p.id);
@@ -456,7 +519,6 @@ export default function App() {
                   setDrawerOpen(false);
                 }}
               >
-                <span className="tree-chevron-slot" />
                 <span className="tree-icon-slot">
                   <span className="tree-page-icon">
                     {p.icon ?? <FileText size={16} strokeWidth={1.8} />}
@@ -471,8 +533,13 @@ export default function App() {
         )}
         <div className="sidebar-section">
           <span>页面</span>
-          <button className="new-page-btn" onClick={() => void createPage(null)}>
-            <Plus size={14} /> 新建
+          <button
+            className="section-add"
+            aria-label="新建页面"
+            title="新建页面"
+            onClick={() => void createPage(null)}
+          >
+            <Plus size={15} strokeWidth={1.8} />
           </button>
         </div>
         <PageTree
@@ -489,8 +556,11 @@ export default function App() {
           onMove={(d, t, pos) => void movePage(d, t, pos)}
         />
         <div className="sidebar-foot">
+          <button className="new-page-btn" onClick={() => void createPage(null)}>
+            <Plus size={16} strokeWidth={1.8} /> 新建页面
+          </button>
           <button className="foot-row" onClick={() => setTrashOpen(true)}>
-            <Trash2 size={15} /> 回收站
+            <Trash2 size={16} strokeWidth={1.8} /> 回收站
             <span className="count">{trashPages.length || ""}</span>
           </button>
           <div className="sync-bar" title="单机模式：不注册、不联网，功能完整">
@@ -754,6 +824,25 @@ export default function App() {
                   </ol>
                 </div>
                 <span className="hint">双链 M1 落地</span>
+              </div>
+            )}
+            {recentPages.length > 0 && (
+              <div className="panel-recent">
+                <div className="panel-recent-title">最近编辑</div>
+                {recentPages.map((p) => (
+                  <button
+                    key={p.id}
+                    className="recent-item"
+                    title={p.title || "无标题"}
+                    onClick={() => setSelectedId(p.id)}
+                  >
+                    <span className="r-icon">
+                      {p.icon ?? <FileText size={15} strokeWidth={1.8} />}
+                    </span>
+                    <span className="r-title">{p.title || "无标题"}</span>
+                    <span className="r-time">{formatTime(p.updatedAt)}</span>
+                  </button>
+                ))}
               </div>
             )}
           </div>

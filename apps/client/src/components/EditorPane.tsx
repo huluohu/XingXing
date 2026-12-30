@@ -127,6 +127,117 @@ export default function EditorPane({ initialContent, onChange, onHeadings }: Pro
     return () => wrap.removeEventListener("mouseover", onMouseOver);
   }, []);
 
+  /* 代码块右上语言标 + 复制按钮（Notion 式）：BlockNote 原生不带。
+     浮层挂在编辑器外层容器（不进 ProseMirror 管理的 DOM，避免被清理互搏），
+     按块坐标定位，文档变更/窗口缩放时重排。 */
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const layer = document.createElement("div");
+    layer.className = "code-overlays";
+    wrap.appendChild(layer);
+    let raf = 0;
+    const layout = () => {
+      raf = 0;
+      const infos = new Map<string, { language: string; text: string }>();
+      const walk = (blocks: typeof editor.document) => {
+        for (const b of blocks) {
+          if (b.type === "codeBlock") {
+            infos.set(b.id, {
+              language: (b.props as { language?: string })?.language ?? "text",
+              text:
+                (b.content as { text?: string }[] | undefined)
+                  ?.map((c) => c.text ?? "")
+                  .join("") ?? "",
+            });
+          }
+          if (b.children?.length) walk(b.children as typeof editor.document);
+        }
+      };
+      walk(editor.document);
+      const wrapRect = wrap.getBoundingClientRect();
+      const seen = new Set<string>();
+      wrap
+        .querySelectorAll<HTMLElement>(
+          '.bn-block-content[data-content-type="codeBlock"]',
+        )
+        .forEach((content) => {
+          const outer = content.closest<HTMLElement>("[data-id]");
+          const id = outer?.dataset.id;
+          if (!id) return;
+          seen.add(id);
+          let overlay = layer.querySelector<HTMLElement>(
+            `[data-for="${id}"]`,
+          );
+          if (!overlay) {
+            overlay = document.createElement("div");
+            overlay.className = "code-overlay";
+            overlay.dataset.for = id;
+            const lang = document.createElement("span");
+            lang.className = "code-lang";
+            const btn = document.createElement("button");
+            btn.className = "code-copy";
+            btn.type = "button";
+            btn.textContent = "复制";
+            btn.addEventListener("click", () => {
+              void navigator.clipboard
+                ?.writeText(infos.get(id)?.text ?? "")
+                .then(() => {
+                  btn.textContent = "已复制";
+                  window.setTimeout(() => (btn.textContent = "复制"), 1200);
+                });
+            });
+            overlay.append(lang, btn);
+            layer.appendChild(overlay);
+          }
+          const info = infos.get(id);
+          const label =
+            info && info.language !== "text" ? info.language : "";
+          const langEl = overlay.querySelector(".code-lang");
+          if (langEl && langEl.textContent !== label) {
+            langEl.textContent = label;
+          }
+          const r = content.getBoundingClientRect();
+          overlay.style.top = `${r.top - wrapRect.top + 8}px`;
+          overlay.style.right = `${wrapRect.right - r.right + 10}px`;
+        });
+      layer
+        .querySelectorAll<HTMLElement>(".code-overlay")
+        .forEach((o) => {
+          if (!seen.has(o.dataset.for ?? "")) o.remove();
+        });
+    };
+    const schedule = () => {
+      if (!raf) raf = window.requestAnimationFrame(layout);
+    };
+    layout();
+    const editorEl = wrap.querySelector(".bn-editor");
+    const mo = new MutationObserver(schedule);
+    if (editorEl) mo.observe(editorEl, { childList: true, subtree: true, characterData: true });
+    window.addEventListener("resize", schedule);
+    const onOver = (e: MouseEvent) => {
+      const content = (e.target as HTMLElement).closest?.(
+        '.bn-block-content[data-content-type="codeBlock"]',
+      ) as HTMLElement | null;
+      const id = content?.closest<HTMLElement>("[data-id]")?.dataset.id;
+      layer.querySelectorAll(".code-overlay").forEach((o) => {
+        o.classList.toggle(
+          "show",
+          (o as HTMLElement).dataset.for === id,
+        );
+      });
+    };
+    wrap.addEventListener("mouseover", onOver);
+    return () => {
+      mo.disconnect();
+      window.removeEventListener("resize", schedule);
+      wrap.removeEventListener("mouseover", onOver);
+      if (raf) window.cancelAnimationFrame(raf);
+      layer.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const emitHeadings = () => {
     const headings: { id: string; level: number; text: string }[] = [];
     const walk = (blocks: typeof editor.document) => {

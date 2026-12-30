@@ -70,7 +70,7 @@ export default function PageTree(props: Props) {
             (props.selectedId === page.id ? " selected" : "") +
             (hint ? ` drop-${hint}` : "")
           }
-          style={{ paddingLeft: 4 + depth * 16 }}
+          style={{ paddingLeft: 8 + depth * 16 }}
           data-page-id={page.id}
           tabIndex={0}
           onKeyDown={(e) => {
@@ -114,8 +114,11 @@ export default function PageTree(props: Props) {
             setMenu({ page, x: e.clientX, y: e.clientY });
           }}
         >
-          {/* 展开箭头独立槽位常驻占位，父/子行页面图标对齐一致 */}
-          <span className="tree-chevron-slot">
+          {/* 图标位：有子页时 hover 换成展开箭头（Notion 式），无子页不显箭头 */}
+          <span className="tree-icon-slot">
+            <span className="tree-page-icon">
+              {page.icon ?? <FileText size={16} strokeWidth={1.8} />}
+            </span>
             {children.length > 0 && (
               <button
                 className={"tree-chevron" + (isOpen ? " open" : "")}
@@ -126,14 +129,9 @@ export default function PageTree(props: Props) {
                   toggle(page.id);
                 }}
               >
-                <ChevronRight size={14} />
+                <ChevronRight size={15} strokeWidth={1.8} />
               </button>
             )}
-          </span>
-          <span className="tree-icon-slot">
-            <span className="tree-page-icon">
-              {page.icon ?? <FileText size={16} strokeWidth={1.8} />}
-            </span>
           </span>
           {renamingId === page.id ? (
             <RenameInput
@@ -158,7 +156,7 @@ export default function PageTree(props: Props) {
                 props.onCreateChild(page.id);
               }}
             >
-              <Plus size={15} />
+              <Plus size={16} strokeWidth={1.8} />
             </button>
             <button
               aria-label="更多操作"
@@ -169,7 +167,7 @@ export default function PageTree(props: Props) {
                 setMenu({ page, x: rect.left, y: rect.bottom + 4 });
               }}
             >
-              <MoreHorizontal size={15} />
+              <MoreHorizontal size={16} strokeWidth={1.8} />
             </button>
           </span>
         </div>
@@ -179,10 +177,19 @@ export default function PageTree(props: Props) {
   };
 
   return (
-    <div className="page-tree" data-testid="page-tree">
+    <div
+      className="page-tree"
+      data-testid="page-tree"
+      onScroll={(e) =>
+        e.currentTarget.classList.toggle(
+          "scrolled",
+          e.currentTarget.scrollTop > 2,
+        )
+      }
+    >
       {props.nodes.length === 0 ? (
         <div className="tree-empty">
-          {props.filter ? "没有匹配的页面" : "还没有页面，点右上角 + 新建"}
+          {props.filter ? "没有匹配的页面" : "还没有页面，点下方新建页面"}
         </div>
       ) : (
         props.nodes.map((n) => renderNode(n, 0))
