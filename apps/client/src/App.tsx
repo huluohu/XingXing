@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  ArrowLeft,
+  ArrowRight,
+  ChevronDown,
   ChevronRight,
-  ChevronsUpDown,
   FileText,
   Home,
   Image as ImageIcon,
@@ -109,6 +111,32 @@ export default function App() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [pages, setPages] = useState<PageMeta[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /* 页面历史栈（顶栏 ←→，Notion/wolai 同款）：selectedId 变化入栈，前进后退不重复入栈 */
+  const histRef = useRef<(string | null)[]>([]);
+  const histIdxRef = useRef(-1);
+  const histNavRef = useRef(false);
+  const [histState, setHistState] = useState({ canBack: false, canFwd: false });
+  useEffect(() => {
+    if (histNavRef.current) {
+      histNavRef.current = false;
+    } else if (histRef.current[histIdxRef.current] !== selectedId) {
+      histRef.current = histRef.current.slice(0, histIdxRef.current + 1);
+      histRef.current.push(selectedId);
+      histIdxRef.current = histRef.current.length - 1;
+    }
+    setHistState({
+      canBack: histIdxRef.current > 0,
+      canFwd: histIdxRef.current < histRef.current.length - 1,
+    });
+  }, [selectedId]);
+  const goHistory = (dir: -1 | 1) => {
+    const next = histIdxRef.current + dir;
+    if (next < 0 || next >= histRef.current.length) return;
+    histIdxRef.current = next;
+    histNavRef.current = true;
+    setSelectedId(histRef.current[next]);
+    setDrawerOpen(false);
+  };
   const [docContent, setDocContent] = useState<unknown>(null);
   const [docReadyFor, setDocReadyFor] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -476,9 +504,12 @@ export default function App() {
             onClick={() => showToast("多工作区切换在 M1 落地")}
           >
             <img src="/icon-512.png" alt="狌狌" />
-            <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
+            <span className="workspace-text">
+              <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
+              <span className="workspace-sub">本地工作区</span>
+            </span>
             <span className="ws-switch">
-              <ChevronsUpDown size={14} />
+              <ChevronDown size={14} strokeWidth={1.8} />
             </span>
           </button>
           <span className="ws-actions">
@@ -507,7 +538,7 @@ export default function App() {
             aria-label="搜索"
             onClick={() => setPaletteOpen(true)}
           >
-            <Search size={16} strokeWidth={1.8} />
+            <Search size={17} strokeWidth={1.8} />
             <span className="nav-label">搜索</span>
             <kbd className="kbd">⌘K</kbd>
           </button>
@@ -518,7 +549,7 @@ export default function App() {
               setDrawerOpen(false);
             }}
           >
-            <Home size={16} strokeWidth={1.8} />
+            <Home size={17} strokeWidth={1.8} />
             <span className="nav-label">主页</span>
           </button>
         </div>
@@ -531,7 +562,7 @@ export default function App() {
               <div
                 key={p.id}
                 className={"tree-row fav-row" + (selectedId === p.id ? " selected" : "")}
-                style={{ paddingLeft: 8 }}
+                style={{ paddingLeft: 4 }}
                 tabIndex={0}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") setSelectedId(p.id);
@@ -541,9 +572,10 @@ export default function App() {
                   setDrawerOpen(false);
                 }}
               >
+                <span className="tree-chevron-slot" />
                 <span className="tree-icon-slot">
                   <span className="tree-page-icon">
-                    {p.icon ?? <FileText size={16} strokeWidth={1.8} />}
+                    {p.icon ?? <FileText size={16} strokeWidth={1.7} />}
                   </span>
                 </span>
                 <span className={"tree-title" + (p.title ? "" : " untitled")}>
@@ -601,7 +633,7 @@ export default function App() {
           </button>
           <div className="sync-bar" title="单机模式：不注册、不联网，功能完整">
             <span className="sync-dot" />
-            本地工作区 · 数据只在这台设备
+            数据只在这台设备
           </div>
         </div>
       </aside>
@@ -619,6 +651,26 @@ export default function App() {
           >
             {isMobile ? <Menu size={18} /> : <PanelLeft size={18} />}
           </button>
+          <span className="history-btns">
+            <button
+              className="icon-btn"
+              aria-label="后退"
+              title="后退"
+              disabled={!histState.canBack}
+              onClick={() => goHistory(-1)}
+            >
+              <ArrowLeft size={17} strokeWidth={1.8} />
+            </button>
+            <button
+              className="icon-btn"
+              aria-label="前进"
+              title="前进"
+              disabled={!histState.canFwd}
+              onClick={() => goHistory(1)}
+            >
+              <ArrowRight size={17} strokeWidth={1.8} />
+            </button>
+          </span>
           <nav className="crumbs" aria-label="面包屑">
             {breadcrumb.map((p, i) => {
               const isCurrent = i === breadcrumb.length - 1;
@@ -713,10 +765,10 @@ export default function App() {
                     setIconPicker({ x: rect.left, y: rect.bottom + 6 });
                   }}
                 >
-                  <Smile size={15} /> {selected.icon ? "更换图标" : "添加图标"}
+                  <Smile size={16} strokeWidth={1.8} /> {selected.icon ? "更换图标" : "添加图标"}
                 </button>
                 <button disabled title="封面图在 M1 落地">
-                  <ImageIcon size={15} /> 添加封面
+                  <ImageIcon size={16} strokeWidth={1.8} /> 添加封面
                 </button>
                 <button disabled title="评论在二期落地">
                   <MessageSquare size={15} /> 添加评论

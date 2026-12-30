@@ -70,7 +70,7 @@ export default function PageTree(props: Props) {
             (props.selectedId === page.id ? " selected" : "") +
             (hint ? ` drop-${hint}` : "")
           }
-          style={{ paddingLeft: 8 + depth * 16 }}
+          style={{ paddingLeft: 4 + depth * 14 }}
           data-page-id={page.id}
           tabIndex={0}
           onKeyDown={(e) => {
@@ -114,11 +114,8 @@ export default function PageTree(props: Props) {
             setMenu({ page, x: e.clientX, y: e.clientY });
           }}
         >
-          {/* 图标位：有子页时 hover 换成展开箭头（Notion 式），无子页不显箭头 */}
-          <span className="tree-icon-slot">
-            <span className="tree-page-icon">
-              {page.icon ?? <FileText size={16} strokeWidth={1.8} />}
-            </span>
+          {/* 展开三角常驻独立槽（Notion/wolai 实物）：叶节点留空槽，图标列恒对齐 */}
+          <span className="tree-chevron-slot">
             {children.length > 0 && (
               <button
                 className={"tree-chevron" + (isOpen ? " open" : "")}
@@ -129,9 +126,14 @@ export default function PageTree(props: Props) {
                   toggle(page.id);
                 }}
               >
-                <ChevronRight size={15} strokeWidth={1.8} />
+                <ChevronRight size={13} strokeWidth={2} />
               </button>
             )}
+          </span>
+          <span className="tree-icon-slot">
+            <span className="tree-page-icon">
+              {page.icon ?? <FileText size={16} strokeWidth={1.7} />}
+            </span>
           </span>
           {renamingId === page.id ? (
             <RenameInput
@@ -156,7 +158,7 @@ export default function PageTree(props: Props) {
                 props.onCreateChild(page.id);
               }}
             >
-              <Plus size={16} strokeWidth={1.8} />
+              <Plus size={15} strokeWidth={1.8} />
             </button>
             <button
               aria-label="更多操作"
@@ -167,7 +169,7 @@ export default function PageTree(props: Props) {
                 setMenu({ page, x: rect.left, y: rect.bottom + 4 });
               }}
             >
-              <MoreHorizontal size={16} strokeWidth={1.8} />
+              <MoreHorizontal size={15} strokeWidth={1.8} />
             </button>
           </span>
         </div>
@@ -209,7 +211,7 @@ export default function PageTree(props: Props) {
               props.onCreateChild(menu.page.id);
             }}
           >
-            <Plus size={15} /> 新建子页面
+            <Plus size={16} strokeWidth={1.8} /> 新建子页面
           </button>
           <button
             onClick={() => {
@@ -217,7 +219,7 @@ export default function PageTree(props: Props) {
               setRenamingId(menu.page.id);
             }}
           >
-            <PenLine size={15} /> 重命名
+            <PenLine size={16} strokeWidth={1.8} /> 重命名
           </button>
           <div className="menu-sep" />
           <button
@@ -227,7 +229,7 @@ export default function PageTree(props: Props) {
               props.onDeleteRequest(menu.page);
             }}
           >
-            <Trash2 size={15} /> 删除
+            <Trash2 size={16} strokeWidth={1.8} /> 删除
           </button>
         </div>
       )}
