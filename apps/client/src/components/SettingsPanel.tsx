@@ -1,6 +1,6 @@
-// 设置面板（M2c API Key/管理员 + M3a 关于/安装）：单机模式只有「关于」页签。
+// 设置面板（M2c API Key/管理员 + M3a 关于/安装 + AI 集成 B 集成/MCP）。
 import { useCallback, useEffect, useState } from "react";
-import { Copy, Download, Info, KeyRound, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
+import { Copy, Download, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
 import AiSettingsPane from "./AiSettingsPane";
 import type { ApiStorage } from "../storage/api";
 import { APP_NAME, APP_VERSION } from "../version";
@@ -21,7 +21,7 @@ interface AdminUser {
   disabled: boolean; createdAt: number; workspaces: number;
 }
 
-export type SettingsTab = "about" | "ai" | "keys" | "admin";
+export type SettingsTab = "about" | "ai" | "mcp" | "keys" | "admin";
 
 export default function SettingsPanel(props: {
   /** 单机模式为 null：显示「关于」与「AI」页签（AI 纯客户端，单机可用）。 */
@@ -83,6 +83,32 @@ export default function SettingsPanel(props: {
     } catch (e) { props.toast((e as Error).message); } finally { setBusy(false); }
   };
 
+  const remoteMcpUrl = api
+    ? `${api.currentSession.baseUrl.replace(/\/+$/, "")}/mcp`
+    : null;
+  const remoteSnippet = remoteMcpUrl
+    ? JSON.stringify(
+        {
+          mcpServers: {
+            xingxing: {
+              type: "http",
+              url: remoteMcpUrl,
+              headers: { Authorization: "Bearer <你的 API Key>" },
+            },
+          },
+        },
+        null,
+        2,
+      )
+    : "";
+  const localSnippet = JSON.stringify(
+    { mcpServers: { xingxing: { command: "xingxing", args: ["mcp"] } } },
+    null,
+    2,
+  );
+  const copyText = (text: string) =>
+    void navigator.clipboard.writeText(text).then(() => props.toast("已复制"));
+
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
       <div className="modal settings-modal" onClick={(e) => e.stopPropagation()}>
@@ -96,6 +122,9 @@ export default function SettingsPanel(props: {
           </button>
           <button className={tab === "ai" ? "active" : ""} data-testid="settings-tab-ai" onClick={() => setTab("ai")}>
             <Sparkles size={14} /> AI
+          </button>
+          <button className={tab === "mcp" ? "active" : ""} data-testid="settings-tab-mcp" onClick={() => setTab("mcp")}>
+            <Plug size={14} /> 集成/MCP
           </button>
           {api && (
             <button className={tab === "keys" ? "active" : ""} onClick={() => setTab("keys")}>
@@ -147,6 +176,67 @@ export default function SettingsPanel(props: {
         )}
 
         {tab === "ai" && <AiSettingsPane toast={props.toast} />}
+
+        {tab === "mcp" && (
+          <div data-testid="mcp-pane">
+            <p className="share-hint">
+              让外部 AI（Claude Code、Cursor、Muse 等）通过 MCP
+              搜索、读取和写入你的知识库。工具：search_pages、get_page、
+              create_page、update_page、list_pages、get_backlinks、query_database。
+              所有写入进版本历史，改坏了能回滚；权限与页面级权限一致，
+              私有页对无权 Key 不可见。集成全档开放，不锁付费墙。
+            </p>
+            <div className="share-label-row">
+              <span className="share-label">远程 MCP（服务端）</span>
+            </div>
+            {remoteMcpUrl ? (
+              <>
+                <div className="link-row">
+                  <input readOnly value={remoteMcpUrl} aria-label="远程 MCP 地址" />
+                  <button className="ghost-btn small" onClick={() => copyText(remoteMcpUrl)}>
+                    <Copy size={14} /> 复制
+                  </button>
+                </div>
+                <p className="share-hint">
+                  鉴权用 API Key（Bearer）：只读 Key 只能查，读写 Key 才能建页/改页，
+                  可限定单个工作区。
+                  <button className="text-btn" onClick={() => setTab("keys")}>
+                    去「API Key」页签生成
+                  </button>
+                  ，把下面的配置粘到客户端的 MCP 配置里并换上你的 Key：
+                </p>
+                <div className="mcp-snippet-wrap">
+                  <pre className="mcp-snippet">{remoteSnippet}</pre>
+                  <button className="ghost-btn small" onClick={() => copyText(remoteSnippet)}>
+                    <Copy size={14} /> 复制配置
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="share-hint">
+                当前是单机模式。绑定服务端后，这里会显示远程 MCP 地址，
+                用 API Key 鉴权供外部 AI 连接联机工作区。
+              </p>
+            )}
+            <div className="share-label-row">
+              <span className="share-label">本地 MCP（桌面端，单机可用）</span>
+            </div>
+            <p className="share-hint">
+              桌面端内置 stdio MCP：命令 <code>xingxing mcp</code> 直连本地工作区，
+              不注册、不联网也能用，只通过本机标准输入输出通信。客户端配置：
+            </p>
+            <div className="mcp-snippet-wrap">
+              <pre className="mcp-snippet">{localSnippet}</pre>
+              <button className="ghost-btn small" onClick={() => copyText(localSnippet)}>
+                <Copy size={14} /> 复制配置
+              </button>
+            </div>
+            <p className="share-hint">
+              官方 Skill 包（教 Agent 搜索礼仪与写入规范）在仓库 skills/xingxing/，
+              装到支持 Agent Skills 的客户端即可。
+            </p>
+          </div>
+        )}
 
         {tab === "keys" && (
           <div>

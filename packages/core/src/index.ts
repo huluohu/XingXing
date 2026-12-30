@@ -16,8 +16,11 @@ export interface Workspace {
   serverUrl: string | null;
 }
 
-/** 页面种类：普通页 / 数据库页（表格视图）/ 数据库行页（不进侧栏树，学 Notion）。 */
-export type PageKind = "page" | "database" | "row";
+/**
+ * 页面种类：普通页 / 数据库页（表格视图）/ 数据库行页（不进侧栏树，学 Notion）/
+ * 技能页（Agent Skills 格式预留，见 docs/ai-integration.md 三层 Skill）。
+ */
+export type PageKind = "page" | "database" | "row" | "skill";
 
 /** 页面元数据（关系表）：标题、树结构、排序、回收站。 */
 export interface PageMeta {

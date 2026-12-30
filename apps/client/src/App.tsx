@@ -34,6 +34,7 @@ import {
   Plus,
   Search,
   Smile,
+  Sparkles,
   Star,
   Trash2,
   X,
@@ -71,7 +72,7 @@ import {
 import SearchPalette from "./components/SearchPalette";
 import DatabaseView from "./components/DatabaseView";
 import { contentToHtml } from "./io/markdown";
-import { BUILTIN_TEMPLATES } from "./io/templates";
+import { BUILTIN_TEMPLATES, skillPageBlocks } from "./io/templates";
 import {
   downloadBlob,
   exportPage,
@@ -734,6 +735,26 @@ function MainApp() {
     setDrawerOpen(false);
   };
 
+  /** 技能页（kind=skill）：SKILL.md 骨架预填，编辑器照常编辑；执行宿主二期。 */
+  const createSkillPage = async () => {
+    if (!workspace) return;
+    const page = await storage.createPage({
+      workspaceId: workspace.id,
+      parentId: null,
+      kind: "skill",
+      title: "未命名技能",
+    });
+    await storage.savePageDoc({
+      pageId: page.id,
+      content: skillPageBlocks(),
+      yjsState: null,
+      updatedAt: Date.now(),
+    });
+    setPages((prev) => [...prev, page]);
+    setSelectedId(page.id);
+    setDrawerOpen(false);
+  };
+
   /* ---------- M1c 导入导出 / 版本 / 模板 ---------- */
 
   const doExportPage = async (format: "md" | "html") => {
@@ -1118,6 +1139,9 @@ function MainApp() {
           </button>
           <button className="foot-row" onClick={() => void createDatabase()}>
             <Database size={16} strokeWidth={1.8} /> 新建数据库
+          </button>
+          <button className="foot-row" onClick={() => void createSkillPage()}>
+            <Sparkles size={16} strokeWidth={1.8} /> 新建技能页
           </button>
           <button className="foot-row" onClick={() => void openTemplates()}>
             <LayoutTemplate size={16} strokeWidth={1.8} /> 模板

@@ -32,6 +32,7 @@ import type {
 } from "@xingxing/core";
 import { WebSocketServer } from "ws";
 import type { Db } from "./db.js";
+import { registerMcp } from "./mcp.js";
 import { EventsHub, createCollab } from "./collab.js";
 import {
   LINK_PLACEHOLDER,
@@ -181,7 +182,16 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     origin: true,
     credentials: false,
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE"],
-    allowedHeaders: ["authorization", "content-type", "x-xx-client"],
+    allowedHeaders: [
+      "authorization",
+      "content-type",
+      "x-xx-client",
+      // MCP Streamable HTTP 客户端请求头
+      "mcp-protocol-version",
+      "mcp-session-id",
+      "mcp-method",
+      "mcp-name",
+    ],
   });
   await app.register(rateLimit, { max: 1200, timeWindow: "1 minute" });
   // 空 JSON 体（如 DELETE 带 content-type 无 body）按 {} 处理
@@ -984,7 +994,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const parentId = optStr(b, "parentId", 100) ?? null;
     const title = (optStr(b, "title", 1000) ?? "") as string;
     const kind = (b.kind as string) ?? "page";
-    if (kind !== "page" && kind !== "database") throw bad("页面种类不合法");
+    if (kind !== "page" && kind !== "database" && kind !== "skill") {
+      throw bad("页面种类不合法");
+    }
     if (parentId) {
       const parent = await getPageRow(parentId);
       if (parent.workspace_id !== id) throw bad("父页面不在本工作区");
@@ -1130,18 +1142,17 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     return { ok: true, updatedAt: t };
   });
 
-  app.get("/api/pages/:id/backlinks", async (req) => {
-    const { id } = req.params as { id: string };
-    const target = await requirePageRole(req, id, "viewer");
+  /** 反链（REST 与 MCP 共用）：来源页按页面级权限过滤，无权来源不可见。 */
+  async function backlinksFor(userId: string, target: Row): Promise<Backlink[]> {
     const rows = await db.query<Row>(
       `SELECT p.id, p.title, p.icon, p.updated_at, l.context
        FROM page_links l JOIN pages p ON p.id = l.source_page_id
        WHERE l.target_page_id=$1 AND p.deleted_at IS NULL
          AND p.workspace_id=$2
        ORDER BY p.updated_at DESC`,
-      [id, target.workspace_id],
+      [target.id, target.workspace_id],
     );
-    const acc = await accessMap(me(req).id, target.workspace_id as string);
+    const acc = await accessMap(userId, target.workspace_id as string);
     const seen = new Set<string>();
     const backlinks: Backlink[] = [];
     for (const r of rows) {
@@ -1158,21 +1169,26 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         updatedAt: Number(r.updated_at),
       });
     }
-    return { backlinks };
+    return backlinks;
+  }
+
+  app.get("/api/pages/:id/backlinks", async (req) => {
+    const { id } = req.params as { id: string };
+    const target = await requirePageRole(req, id, "viewer");
+    return { backlinks: await backlinksFor(me(req).id, target) };
   });
 
   /* ---------- 搜索 ---------- */
-  app.get("/api/workspaces/:id/search", async (req) => {
-    const { id } = req.params as { id: string };
-    await requireRole(req, id, "viewer");
-    const q = ((req.query as Row)?.q as string) ?? "";
-    const limit = Math.min(
-      50,
-      Math.max(1, Number((req.query as Row)?.limit ?? 20) || 20),
-    );
+  /** 工作区搜索（REST 与 MCP 共用）：命中按页面级权限过滤。 */
+  async function searchWorkspace(
+    userId: string,
+    id: string,
+    q: string,
+    limit: number,
+  ): Promise<SearchHit[]> {
     const parsed = parseQuery(q.trim());
     if (!q.trim() || (parsed.terms.length === 0 && !parsed.pinyin)) {
-      return { hits: [] as SearchHit[] };
+      return [];
     }
     const scores = new Map<string, number>();
     if (parsed.terms.length) {
@@ -1209,7 +1225,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         [id, [...candidateIds]],
       );
     }
-    const acc = await accessMap(me(req).id, id);
+    const acc = await accessMap(userId, id);
     const hits: SearchHit[] = [];
     for (const r of records) {
       if (!acc.get(r.page_id as string)) continue;
@@ -1236,7 +1252,18 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       });
     }
     hits.sort((a, b) => b.score - a.score);
-    return { hits: hits.slice(0, limit) };
+    return hits.slice(0, limit);
+  }
+
+  app.get("/api/workspaces/:id/search", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "viewer");
+    const q = ((req.query as Row)?.q as string) ?? "";
+    const limit = Math.min(
+      50,
+      Math.max(1, Number((req.query as Row)?.limit ?? 20) || 20),
+    );
+    return { hits: await searchWorkspace(me(req).id, id, q, limit) };
   });
 
   /* ---------- 数据库 ---------- */
@@ -2371,6 +2398,23 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
       [String(open)],
     );
     return { ok: true, registrationOpen: open };
+  });
+
+  /* ---------- 远程 MCP（Streamable HTTP，/mcp；API Key 鉴权） ---------- */
+  registerMcp(app, {
+    db,
+    verifyApiKey,
+    roleOf,
+    accessMap,
+    pageAccessById,
+    createPageRow,
+    reindexPage,
+    refreshLinks,
+    writeSnapshot,
+    docContent,
+    searchWorkspace,
+    backlinksFor,
+    emit,
   });
 
   /* ---------- Web 客户端静态托管 ---------- */

@@ -3,11 +3,19 @@
 //! 页内 HTML5 DnD、块拖拽排序全失效；文件拖入路径 M1 用 Pointer Events
 //! 自研方案解决（见 docs/research-tech-stack.md 拖拽节）。
 
+mod markdown;
+mod mcp;
 mod storage;
+mod store_core;
 
 use std::sync::Mutex;
 use storage::DbState;
 use tauri::Manager;
+
+/// 本地 MCP stdio 服务（`xingxing mcp`），直连本地 SQLite，不起 GUI。
+pub fn run_mcp(args: &[String]) -> i32 {
+    mcp::run_stdio(args)
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

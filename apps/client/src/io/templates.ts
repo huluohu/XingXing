@@ -153,3 +153,28 @@ export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
     ],
   },
 ];
+
+/**
+ * 技能页骨架（kind=skill，Agent Skills 格式预留）：
+ * frontmatter 代码块（name/description）+ 触发场景/步骤/输出格式。
+ * 本期只预留页面类型与编辑，不做执行宿主（见 docs/ai-integration.md）。
+ */
+export function skillPageBlocks(): unknown[] {
+  return [
+    b(
+      "codeBlock",
+      t(
+        "---\nname: my-skill\ndescription: 一句话说清这个技能做什么、什么时候用（Agent 靠它决定是否加载）\n---",
+      ),
+      { language: "yaml" },
+    ),
+    h(2, "触发场景"),
+    p("什么情况下用这个技能：用户说什么、出现什么材料时触发。"),
+    h(2, "步骤"),
+    li("第一步：先做什么（查哪些页面、读什么材料）"),
+    li("第二步：怎么处理（规则、口径、注意事项）"),
+    li("第三步：产出落到哪里（新建页面 / 追加到某页 / 直接回复）"),
+    h(2, "输出格式"),
+    p("产出的结构与格式要求：标题怎么起、包含哪些小节、长度与语气。"),
+  ];
+}

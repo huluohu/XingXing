@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, Database, FileText, Lock, MoreHorizontal, PenLine, Plus, Trash2 } from "lucide-react";
+import { ChevronRight, Database, FileText, Lock, MoreHorizontal, PenLine, Plus, Sparkles, Trash2 } from "lucide-react";
 import type { PageMeta } from "@xingxing/core";
 
 export interface TreeNode {
@@ -132,7 +132,7 @@ export default function PageTree(props: Props) {
           </span>
           <span className="tree-icon-slot">
             <span className="tree-page-icon">
-              {page.icon ?? (page.kind === "database" ? <Database size={16} strokeWidth={1.7} /> : <FileText size={16} strokeWidth={1.7} />)}
+              {page.icon ?? (page.kind === "database" ? <Database size={16} strokeWidth={1.7} /> : page.kind === "skill" ? <Sparkles size={16} strokeWidth={1.7} /> : <FileText size={16} strokeWidth={1.7} />)}
             </span>
           </span>
           {renamingId === page.id ? (

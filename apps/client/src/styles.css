@@ -3735,7 +3735,7 @@ td.db-cell .db-checkbox {
 }
 .invite-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .tree-lock { color: var(--xx-ink-faint); flex: none; margin-left: 2px; }
-.settings-modal { max-width: 560px; }
+.settings-modal { max-width: 560px; max-height: calc(100dvh - 40px); overflow-y: auto; }
 .settings-tabs { display: flex; gap: 6px; margin: 10px 0 14px; }
 .settings-tabs button {
   display: inline-flex; align-items: center; gap: 6px;
@@ -3747,6 +3747,13 @@ td.db-cell .db-checkbox {
   background: var(--xx-selected); color: var(--xx-ink); font-weight: 600;
 }
 .check-label { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--xx-ink-soft); }
+.mcp-snippet-wrap { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; margin: 6px 0 10px; }
+.mcp-snippet {
+  margin: 0; width: 100%; box-sizing: border-box; overflow-x: auto;
+  background: var(--xx-hover); border-radius: 8px; padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px; line-height: 1.55; color: var(--xx-ink-soft);
+}
 .secret-row input { font-family: ui-monospace, monospace; }
 .invite-page {
   min-height: 100dvh; display: flex; align-items: center; justify-content: center;
