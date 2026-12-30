@@ -1,0 +1,37 @@
+services:
+  app:
+    image: xingxing:latest
+    container_name: xingxing
+    restart: unless-stopped
+    ports:
+      - "3210:3210"
+    environment:
+      - DATABASE_URL=postgres://xingxing:xingxing@postgres:5432/xingxing
+      - S3_ENDPOINT=http://minio:9000
+      - S3_BUCKET=xingxing
+      - S3_ACCESS_KEY=xingxing
+      - S3_SECRET_KEY=xingxing-secret
+      - PUBLIC_URL=https://xingxing.example.com
+    depends_on:
+      - postgres
+      - minio
+  postgres:
+    image: postgres:17-alpine
+    container_name: xingxing-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=xingxing
+      - POSTGRES_USER=xingxing
+      - POSTGRES_PASSWORD=xingxing
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+  minio:
+    image: minio/minio:latest
+    container_name: xingxing-minio
+    restart: unless-stopped
+    command: server /data
+    environment:
+      - MINIO_ROOT_USER=xingxing
+      - MINIO_ROOT_PASSWORD=xingxing-secret
+    volumes:
+      - ./data/minio:/data
