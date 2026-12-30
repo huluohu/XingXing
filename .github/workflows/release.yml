@@ -68,16 +68,28 @@ jobs:
         with:
           workspaces: apps/client/src-tauri
       - run: npm ci
-      - name: Tauri 打包并上传到 Release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tauri 打包（失败日志尾转 annotation 便于公开定位）
+        shell: bash
+        working-directory: apps/client
+        run: |
+          set -o pipefail
+          npx tauri build ${{ matrix.args }} 2>&1 | tee /tmp/tauri-build.log || {
+            tail -n 40 /tmp/tauri-build.log | while IFS= read -r line; do echo "::error::${line}"; done
+            exit 1
+          }
+      - name: 收集桌面安装包
+        shell: bash
+        run: |
+          mkdir -p dist-desktop
+          find apps/client/src-tauri/target -path "*bundle*" -type f \
+            \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*setup.exe" -o -name "*.msi" \) \
+            -exec cp {} dist-desktop/ \;
+          ls -la dist-desktop
+      - uses: softprops/action-gh-release@v2
         with:
-          projectPath: apps/client
-          tagName: ${{ env.TAG }}
-          releaseName: 狌狌 Xingxing ${{ env.TAG }}
-          releaseDraft: true
-          args: ${{ matrix.args }}
+          tag_name: ${{ env.TAG }}
+          draft: true
+          files: dist-desktop/*
 
   android:
     name: Android APK
@@ -170,8 +182,8 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:${{ env.TAG }}
-            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/huluohu/xingxing:${{ env.TAG }}
+            ghcr.io/huluohu/xingxing:latest
 
   publish-release:
     name: 转正式发布（全部资产就绪后）
