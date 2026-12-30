@@ -27,6 +27,53 @@ const storage: Storage = isTauri() ? new TauriStorage() : new IdbStorage();
 
 type RailPanel = "outline" | "backlinks" | null;
 
+interface PageStats {
+  chars: number;
+  blocks: number;
+  docUpdatedAt: number | null;
+}
+
+/** 从 BlockNote 文档 JSON 算字数/块数（面板底部页面信息用）。 */
+function computeStats(content: unknown): { chars: number; blocks: number } {
+  let chars = 0;
+  let blocks = 0;
+  const countText = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      node.forEach(countText);
+      return;
+    }
+    if (node && typeof node === "object") {
+      const o = node as Record<string, unknown>;
+      if (typeof o.text === "string") chars += o.text.replace(/\s/g, "").length;
+      if (o.content) countText(o.content);
+      if (o.rows) countText(o.rows);
+      if (o.cells) countText(o.cells);
+    }
+  };
+  const walk = (list: unknown): void => {
+    if (!Array.isArray(list)) return;
+    for (const b of list) {
+      if (!b || typeof b !== "object") continue;
+      blocks += 1;
+      const o = b as Record<string, unknown>;
+      countText(o.content);
+      if (o.children) walk(o.children);
+    }
+  };
+  walk(content);
+  return { chars, blocks };
+}
+
+function formatTime(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const md = `${d.getMonth() + 1}月${d.getDate()}日`;
+  return d.getFullYear() === now.getFullYear()
+    ? `${md} ${hm}`
+    : `${d.getFullYear()}年${md} ${hm}`;
+}
+
 export default function App() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [pages, setPages] = useState<PageMeta[]>([]);
@@ -38,6 +85,30 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [railPanel, setRailPanel] = useState<RailPanel>(null);
   const [headings, setHeadings] = useState<{ id: string; level: number; text: string }[]>([]);
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
+  const [pageStats, setPageStats] = useState<PageStats>({ chars: 0, blocks: 0, docUpdatedAt: null });
+  const editorScrollRef = useRef<HTMLDivElement>(null);
+  const scrollRaf = useRef<number | null>(null);
+
+  /* 当前阅读标题：滚动位置上方最后一个标题为当前（大纲高亮） */
+  const updateActiveHeading = useCallback(() => {
+    const scroller = editorScrollRef.current;
+    if (!scroller || headings.length === 0) {
+      setActiveHeadingId(headings[0]?.id ?? null);
+      return;
+    }
+    const line = scroller.getBoundingClientRect().top + 150;
+    let current = headings[0].id;
+    for (const h of headings) {
+      const el = scroller.querySelector(`[data-id="${h.id}"]`);
+      if (el && el.getBoundingClientRect().top <= line) current = h.id;
+    }
+    setActiveHeadingId(current);
+  }, [headings]);
+
+  useEffect(() => {
+    updateActiveHeading();
+  }, [updateActiveHeading, railPanel, docReadyFor]);
   const [saveState, setSaveState] = useState<"saved" | "saving">("saved");
   const [deleteTarget, setDeleteTarget] = useState<PageMeta | null>(null);
   const [trashOpen, setTrashOpen] = useState(false);
@@ -146,6 +217,7 @@ export default function App() {
       setDocContent(doc?.content ?? null);
       setDocReadyFor(selectedId);
       setHeadings([]);
+      setPageStats({ ...computeStats(doc?.content), docUpdatedAt: doc?.updatedAt ?? null });
     })();
     return () => {
       cancelled = true;
@@ -182,6 +254,7 @@ export default function App() {
     (content: unknown) => {
       if (!selectedId) return;
       pendingDoc.current = { pageId: selectedId, content };
+      setPageStats({ ...computeStats(content), docUpdatedAt: Date.now() });
       setSaveState("saving");
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(() => void flushDoc(), 600);
@@ -219,6 +292,14 @@ export default function App() {
   }, [pages, alivePages, filter]);
 
   const tree = useMemo(() => buildTree(filteredPages), [filteredPages]);
+
+  const favPages = useMemo(
+    () =>
+      alivePages
+        .filter((p) => favorites.has(p.id))
+        .sort((a, b) => a.createdAt - b.createdAt),
+    [alivePages, favorites],
+  );
 
   const createPage = async (parentId: string | null) => {
     if (!workspace) return;
@@ -357,6 +438,37 @@ export default function App() {
           />
           <kbd className="kbd">⌘K</kbd>
         </label>
+        {favPages.length > 0 && !filter && (
+          <div className="fav-section">
+            <div className="sidebar-section">
+              <span>收藏</span>
+            </div>
+            {favPages.map((p) => (
+              <div
+                key={p.id}
+                className={"tree-row fav-row" + (selectedId === p.id ? " selected" : "")}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") setSelectedId(p.id);
+                }}
+                onClick={() => {
+                  setSelectedId(p.id);
+                  setDrawerOpen(false);
+                }}
+              >
+                <span className="tree-chevron-slot" />
+                <span className="tree-icon-slot">
+                  <span className="tree-page-icon">
+                    {p.icon ?? <FileText size={16} strokeWidth={1.8} />}
+                  </span>
+                </span>
+                <span className={"tree-title" + (p.title ? "" : " untitled")}>
+                  {p.title || "无标题"}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="sidebar-section">
           <span>页面</span>
           <button className="new-page-btn" onClick={() => void createPage(null)}>
@@ -475,7 +587,17 @@ export default function App() {
         </div>
 
         {selected && docReadyFor === selected.id ? (
-          <div className="editor-scroll">
+          <div
+            className="editor-scroll"
+            ref={editorScrollRef}
+            onScroll={() => {
+              if (scrollRaf.current) return;
+              scrollRaf.current = window.requestAnimationFrame(() => {
+                scrollRaf.current = null;
+                updateActiveHeading();
+              });
+            }}
+          >
             <div className="editor-wrap">
               <div className="title-controls">
                 <button
@@ -574,42 +696,90 @@ export default function App() {
               <X size={15} strokeWidth={1.8} />
             </button>
           </div>
-          {railPanel === "outline" ? (
-            <>
-              {headings.length === 0 ? (
+          <div className="panel-sub">
+            {railPanel === "outline"
+              ? headings.length > 0
+                ? `共 ${headings.length} 个标题`
+                : "暂无标题"
+              : "0 个页面引用本页"}
+          </div>
+          <div className="panel-body">
+            {railPanel === "outline" ? (
+              headings.length === 0 ? (
                 <div className="panel-empty">
                   <div className="tile">
                     <ListTree size={20} strokeWidth={1.7} />
                   </div>
-                  <p>本页还没有标题块，写下第一个标题后这里会生成大纲。</p>
+                  <p>本页还没有标题块，写下第一个标题后这里会生成大纲，并随阅读位置高亮当前章节。</p>
                   <span className="hint">输入 / 插入标题</span>
                 </div>
               ) : (
                 headings.map((h) => (
                   <button
                     key={h.id}
-                    className="outline-item"
-                    style={{ paddingLeft: 8 + (h.level - 1) * 14 }}
-                    onClick={() =>
+                    className={
+                      "outline-item level-" +
+                      h.level +
+                      (activeHeadingId === h.id ? " active" : "")
+                    }
+                    style={{ paddingLeft: 12 + (h.level - 1) * 14 }}
+                    title={h.text}
+                    onClick={() => {
+                      setActiveHeadingId(h.id);
                       document
                         .querySelector(`[data-id="${h.id}"]`)
-                        ?.scrollIntoView({ behavior: "smooth", block: "start" })
-                    }
+                        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }}
                   >
                     {h.text}
                   </button>
                 ))
-              )}
-            </>
-          ) : (
-            <div className="panel-empty">
-              <div className="tile">
-                <Link2 size={20} strokeWidth={1.7} />
+              )
+            ) : (
+              <div className="panel-empty">
+                <div className="tile">
+                  <Link2 size={20} strokeWidth={1.7} />
+                </div>
+                <p>还没有页面引用本页。双链与反链在 M1 落地，届时这里会列出来源页面与引用上下文。</p>
+                <div className="panel-steps">
+                  <div className="steps-title">如何引用本页</div>
+                  <ol>
+                    <li>
+                      在任意页面输入 <code>[[</code> 选择本页
+                    </li>
+                    <li>
+                      或输入 <code>@</code> 提及本页
+                    </li>
+                    <li>引用后自动出现在这里</li>
+                  </ol>
+                </div>
+                <span className="hint">双链 M1 落地</span>
               </div>
-              <p>还没有页面引用本页。双链与反链在 M1 落地，届时这里会列出来源页面。</p>
-              <span className="hint">正文里用 [[ 引用页面</span>
+            )}
+          </div>
+          <div className="panel-foot">
+            <div className="panel-foot-title">页面信息</div>
+            <div className="panel-info-row">
+              <span className="k">字数</span>
+              <span className="v">{pageStats.chars.toLocaleString("zh-CN")} 字</span>
             </div>
-          )}
+            <div className="panel-info-row">
+              <span className="k">块数</span>
+              <span className="v">{pageStats.blocks} 块</span>
+            </div>
+            <div className="panel-info-row">
+              <span className="k">创建时间</span>
+              <span className="v">{formatTime(selected.createdAt)}</span>
+            </div>
+            <div className="panel-info-row">
+              <span className="k">更新时间</span>
+              <span className="v">
+                {formatTime(
+                  Math.max(selected.updatedAt, pageStats.docUpdatedAt ?? 0),
+                )}
+              </span>
+            </div>
+          </div>
         </aside>
       )}
       {selected && (
@@ -620,7 +790,7 @@ export default function App() {
           data-tooltip="大纲"
           onClick={() => setRailPanel(railPanel === "outline" ? null : "outline")}
         >
-          <ListTree size={18} strokeWidth={1.8} />
+          <ListTree size={19} strokeWidth={1.9} />
         </button>
         <button
           className={railPanel === "backlinks" ? "active" : ""}
@@ -628,7 +798,7 @@ export default function App() {
           data-tooltip="反向链接"
           onClick={() => setRailPanel(railPanel === "backlinks" ? null : "backlinks")}
         >
-          <Link2 size={18} strokeWidth={1.8} />
+          <Link2 size={19} strokeWidth={1.9} />
         </button>
       </nav>
       )}

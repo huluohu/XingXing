@@ -15,11 +15,13 @@
   --xx-bg-raised: #fffefa;
   --xx-bg-input: rgba(255, 255, 255, 0.62);
 
-  /* 文字（次要档对比度提一档） */
+  /* 文字（第四轮：次要档整类再深一档——已保存/菜单描述/右轨/placeholder/
+     分组标签/顶栏次要按钮全走这三档变量，一处调整全站生效；
+     ink-soft 只微深，侧栏非选中行不与选中行抢） */
   --xx-ink: #38312b;
-  --xx-ink-soft: #65584b;
-  --xx-ink-faint: #8a7a66;
-  --xx-ink-ghost: #ab9c86;
+  --xx-ink-soft: #5d5041;
+  --xx-ink-faint: #75634d;
+  --xx-ink-ghost: #8f7d63;
 
   /* 线与状态底 */
   --xx-border: rgba(92, 64, 51, 0.1);
@@ -66,9 +68,9 @@
   --xx-bg-input: rgba(255, 246, 235, 0.06);
 
   --xx-ink: #f0e6d8;
-  --xx-ink-soft: #bfae99;
-  --xx-ink-faint: #8d7a64;
-  --xx-ink-ghost: #65543f;
+  --xx-ink-soft: #c9b69c;
+  --xx-ink-faint: #a98f6f;
+  --xx-ink-ghost: #826c52;
 
   --xx-border: rgba(240, 230, 216, 0.09);
   --xx-border-strong: rgba(240, 230, 216, 0.16);
@@ -326,6 +328,18 @@ input {
 .new-page-btn:hover {
   background: var(--xx-hover-strong);
   color: var(--xx-cinnabar);
+}
+/* 收藏区：与页面树同行式，独立滚动区上方固定（密度高时不被树冲走） */
+.fav-section {
+  flex: none;
+  padding: 0 8px 4px;
+}
+.fav-section .sidebar-section {
+  padding-left: 8px;
+  padding-right: 6px;
+}
+.fav-row {
+  padding-left: 4px;
 }
 .page-tree {
   flex: 1;
@@ -762,7 +776,7 @@ button.crumb:hover {
   --bn-suggestion-menu-icon-radius: 7px;
   --bn-suggestion-menu-label-color: var(--xx-ink-faint);
   --bn-suggestion-menu-title-color: var(--xx-ink);
-  --bn-suggestion-menu-subtitle-color: #7d6f5e;
+  --bn-suggestion-menu-subtitle-color: #685741;
 
   /* 选中浮动工具栏：深色底白字（学 Notion） */
   --bn-toolbar-background: #2e2a26;
@@ -796,7 +810,7 @@ button.crumb:hover {
   --bn-tooltip-radius: 6px;
   --bn-side-menu-hover-background: var(--xx-hover);
   --bn-side-menu-icon-color: var(--xx-ink-faint);
-  --bn-editor-placeholder-color: var(--xx-ink-ghost);
+  --bn-editor-placeholder-color: var(--xx-ink-faint);
   --bn-inline-selection-background: rgba(214, 58, 42, 0.16);
 }
 .editor-wrap .bn-editor {
@@ -828,6 +842,90 @@ button.crumb:hover {
 .editor-wrap .bn-container .bn-editor .bn-block-content[data-content-type="heading"] .bn-inline-content {
   font-size: inherit;
   line-height: inherit;
+}
+/* 待办复选框：原生 12px 灰框太淡，换 16px 圆角框、边框提深一档，
+   勾选朱砂底白勾（Notion 式） */
+.editor-wrap .bn-block-content[data-content-type="checkListItem"] > div > input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 4px 9px 0 2px;
+  border: 1.5px solid var(--xx-ink-faint);
+  border-radius: 4px;
+  background: var(--xx-bg-raised);
+  cursor: pointer;
+  position: relative;
+  flex: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.editor-wrap .bn-block-content[data-content-type="checkListItem"] > div > input:hover {
+  border-color: var(--xx-ink-soft);
+  background: var(--xx-hover);
+}
+.editor-wrap .bn-block-content[data-content-type="checkListItem"] > div > input:checked {
+  background: var(--xx-cinnabar);
+  border-color: var(--xx-cinnabar);
+}
+.editor-wrap .bn-block-content[data-content-type="checkListItem"] > div > input:checked::after {
+  content: "";
+  position: absolute;
+  left: 4.5px;
+  top: 1.5px;
+  width: 4px;
+  height: 8px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.editor-wrap .bn-block-content[data-content-type="checkListItem"][data-checked="true"] .bn-inline-content {
+  color: var(--xx-ink-faint);
+}
+/* 表格块：细边框 + 表头浅底 + 单元格内边距 */
+.editor-wrap .bn-block-content[data-content-type="table"] table {
+  border-collapse: collapse;
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+.editor-wrap .bn-block-content[data-content-type="table"] th,
+.editor-wrap .bn-block-content[data-content-type="table"] td {
+  border: 1px solid var(--xx-border-strong);
+  padding: 7px 12px;
+  min-width: 110px;
+  vertical-align: top;
+}
+.editor-wrap .bn-block-content[data-content-type="table"] tr:first-child th,
+.editor-wrap .bn-block-content[data-content-type="table"] tr:first-child td {
+  background: var(--xx-bg-sidebar);
+  font-weight: 600;
+  color: var(--xx-ink);
+}
+/* 代码块：暖灰底 + 圆角 + 等宽字阶 */
+.editor-wrap .bn-block-content[data-content-type="codeBlock"] {
+  background: #f4f0e8;
+  border: 1px solid var(--xx-border);
+  border-radius: 10px;
+  padding: 14px 18px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: #4a3d2f;
+  overflow-x: auto;
+}
+[data-theme="dark"] .editor-wrap .bn-block-content[data-content-type="codeBlock"] {
+  background: #2b211a;
+  color: #e6d7c3;
+}
+.editor-wrap .bn-block-content[data-content-type="codeBlock"] pre,
+.editor-wrap .bn-block-content[data-content-type="codeBlock"] .bn-inline-content {
+  margin: 0;
+  padding: 0;
+}
+/* 图片块圆角 */
+.editor-wrap .bn-block-content[data-content-type="image"] img {
+  border-radius: 10px;
 }
 .editor-wrap .bn-block-content[data-content-type="quote"] blockquote {
   border-inline-start: 3px solid
@@ -999,14 +1097,15 @@ button.crumb:hover {
   align-items: center;
   justify-content: center;
   border-radius: 7px;
-  color: var(--xx-ink-ghost);
+  /* 第四轮：轨图标对比度提一档（ghost→faint），静默但读得清表意 */
+  color: var(--xx-ink-faint);
 }
 .rail button svg {
   display: block;
 }
 .rail button:hover {
   background: var(--xx-hover);
-  color: var(--xx-ink-soft);
+  color: var(--xx-ink);
 }
 .rail button.active {
   background: var(--xx-selected);
@@ -1054,10 +1153,27 @@ button.crumb:hover {
 .side-panel {
   border-left: 1px solid var(--xx-border);
   background: #fbf9f5;
-  padding: 14px 12px 20px;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
   min-height: 0;
   animation: xx-fade 180ms ease;
+}
+.panel-body {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 2px 12px 16px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(92, 64, 51, 0.22) transparent;
+}
+.panel-body::-webkit-scrollbar {
+  width: 8px;
+}
+.panel-body::-webkit-scrollbar-thumb {
+  background: rgba(92, 64, 51, 0.18);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 [data-theme="dark"] .side-panel {
   background: #241b14;
@@ -1066,7 +1182,14 @@ button.crumb:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 4px 10px 8px;
+  padding: 14px 16px 8px 20px;
+  flex: none;
+}
+.panel-sub {
+  padding: 0 20px 10px;
+  font-size: 12px;
+  color: var(--xx-ink-faint);
+  font-variant-numeric: tabular-nums;
 }
 .side-panel h3 {
   margin: 0;
@@ -1124,7 +1247,7 @@ button.crumb:hover {
   display: block;
   width: 100%;
   text-align: left;
-  padding: 5px 8px;
+  padding: 5px 8px 5px 12px;
   border-radius: var(--xx-radius-sm);
   font-size: 13.5px;
   line-height: 1.55;
@@ -1132,9 +1255,113 @@ button.crumb:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  position: relative;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 .outline-item:hover {
-  background: var(--xx-hover);
+  background: var(--xx-hover-strong);
+  color: var(--xx-ink);
+}
+/* 当前阅读标题：浅底 + 左侧朱砂细条 + 文字加深加粗 */
+.outline-item.active {
+  background: var(--xx-selected);
+  color: var(--xx-ink);
+  font-weight: 600;
+}
+.outline-item.active::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2.5px;
+  height: 15px;
+  border-radius: 2px;
+  background: var(--xx-cinnabar);
+}
+.outline-item.level-2 {
+  font-size: 13px;
+}
+.outline-item.level-3,
+.outline-item.level-4,
+.outline-item.level-5,
+.outline-item.level-6 {
+  font-size: 12.5px;
+  color: var(--xx-ink-faint);
+}
+.outline-item.level-3:hover,
+.outline-item.level-4:hover,
+.outline-item.level-5:hover,
+.outline-item.level-6:hover,
+.outline-item.level-3.active,
+.outline-item.level-4.active,
+.outline-item.level-5.active,
+.outline-item.level-6.active {
+  color: var(--xx-ink);
+}
+/* 面板底部页面信息区 */
+.panel-foot {
+  flex: none;
+  border-top: 1px solid var(--xx-border);
+  padding: 12px 20px 14px;
+}
+.panel-foot-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--xx-ink-faint);
+  margin-bottom: 8px;
+}
+.panel-info-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2.5px 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.panel-info-row .k {
+  color: var(--xx-ink-faint);
+  flex: none;
+}
+.panel-info-row .v {
+  color: var(--xx-ink-soft);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+/* 反链空态说明密度 */
+.panel-steps {
+  margin: 16px 2px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--xx-border);
+  border-radius: 10px;
+  background: var(--xx-bg-sidebar);
+  text-align: left;
+}
+.panel-steps .steps-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--xx-ink-faint);
+  margin-bottom: 7px;
+}
+.panel-steps ol {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.85;
+  color: var(--xx-ink-soft);
+}
+.panel-steps code {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: var(--xx-hover-strong);
+  border-radius: 4px;
+  padding: 1px 5px;
   color: var(--xx-ink);
 }
 
@@ -1412,7 +1639,11 @@ button.crumb:hover {
   }
   .app.drawer-open .sidebar {
     transform: translateX(0);
-    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.18);
+    /* 第四轮：抽屉边缘柔和阴影（大半径低浓度，暖色） */
+    box-shadow:
+      1px 0 0 rgba(92, 64, 51, 0.06),
+      16px 0 40px rgba(55, 43, 32, 0.14),
+      40px 0 80px rgba(55, 43, 32, 0.08);
   }
   /* 移动端无物理键盘，搜索框去掉 ⌘K 徽标 */
   .search-box .kbd {
@@ -1425,7 +1656,8 @@ button.crumb:hover {
     display: block;
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.4);
+    /* 第四轮：遮罩减轻一档，暖棕半透明不压黑 */
+    background: rgba(55, 43, 32, 0.26);
     z-index: 25;
     animation: xx-fade 200ms ease;
   }
@@ -1480,12 +1712,13 @@ button.crumb:hover {
   }
 }
 
-/* 中间带（481–720）：内容限宽居中，不再拉伸手机版 */
+/* 中间带（481–720）：编辑列真居中——600px 时列宽 520、内边距 32，
+   标题起始 x=72，左右留白对称，不再贴左拉伸手机版 */
 @media (min-width: 481px) and (max-width: 720px) {
   .editor-wrap {
-    max-width: 560px;
+    max-width: 520px;
     margin: 0 auto;
-    padding: 30px 28px 40vh;
+    padding: 30px 32px 40vh;
   }
   .page-title {
     font-size: 34px;
