@@ -3871,7 +3871,7 @@ td.db-cell .db-checkbox {
     overflow-y: auto;
   }
 
-  /* 底部导航四项（中央新建突出） */
+  /* 底部导航五槽对称（新建居中） */
   .mobile-nav {
     position: fixed;
     left: 0;
@@ -3879,8 +3879,8 @@ td.db-cell .db-checkbox {
     bottom: var(--xx-kb-offset);
     z-index: 40;
     display: grid;
-    grid-template-columns: 1fr 1fr 64px 1fr;
-    align-items: end;
+    grid-template-columns: repeat(5, 1fr);
+    align-items: center;
     height: calc(var(--xx-mobile-nav-h) + env(safe-area-inset-bottom));
     padding: 4px 10px env(safe-area-inset-bottom);
     background: var(--xx-bg-editor);
@@ -3906,26 +3906,73 @@ td.db-cell .db-checkbox {
     background: var(--xx-hover);
   }
   .mobile-nav-create {
-    justify-self: center;
-    width: 52px;
-    height: 52px;
-    margin-bottom: 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 48px;
+    border-radius: var(--xx-radius);
+    color: var(--xx-ink-soft);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  .mobile-nav-create-btn {
+    width: 38px;
+    height: 38px;
     border-radius: 50%;
     background: var(--xx-cinnabar);
     color: #fff;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    box-shadow:
-      0 6px 16px rgba(214, 58, 42, 0.32),
-      var(--xx-shadow-btn);
+    box-shadow: 0 2px 8px rgba(214, 58, 42, 0.28);
     transition:
       background 120ms ease,
       transform 120ms ease;
   }
-  .mobile-nav-create:active {
+  .mobile-nav-create:active .mobile-nav-create-btn {
     background: var(--xx-cinnabar-active);
-    transform: scale(0.96);
+    transform: scale(0.94);
+  }
+  .mobile-fav-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 16px 8px;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--xx-ink);
+  }
+  .mobile-fav-empty {
+    padding: 8px 16px 22px;
+    font-size: 13.5px;
+    line-height: 1.6;
+    color: var(--xx-ink-soft);
+  }
+  .mobile-fav-list {
+    max-height: 52vh;
+    overflow-y: auto;
+    padding: 0 8px 12px;
+  }
+  .mobile-fav-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 46px;
+    padding: 6px 8px;
+    border-radius: var(--xx-radius);
+    text-align: left;
+  }
+  .mobile-fav-row:active {
+    background: var(--xx-hover);
+  }
+  .mobile-fav-star {
+    margin-left: auto;
+    color: var(--xx-cinnabar);
+    fill: currentColor;
+    flex: none;
   }
 
   /* 编辑键盘工具栏：贴底栏上方，键盘弹起随 --xx-kb-offset 上移 */

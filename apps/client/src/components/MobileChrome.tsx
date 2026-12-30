@@ -1,6 +1,6 @@
 /**
  * 移动端外壳（M3a，Notion/wolai 移动式）：
- * - 底部导航四项：主页 / 搜索 / 新建（中央突出）/ 我的
+ * - 底部导航五槽对称：主页 / 搜索 / 新建（居中朱砂圆钮）/ 收藏 / 我的
  * - 编辑键盘工具栏：块类型、加粗/斜体、列表、待办、双链、图片（触控 ≥44px）
  * - 「我的」底部弹层：工作区/同步/主题/连接/设置/安装/关于
  * 仅 ≤720px 渲染（App 按 isMobile 挂载），桌面不受影响。
@@ -28,6 +28,7 @@ import {
   Quote,
   Search,
   Settings,
+  Star,
   SquareCode,
   Type,
   User,
@@ -51,9 +52,11 @@ export interface MobilePageLite {
 
 export function MobileBottomNav(props: {
   homeActive: boolean;
+  favActive: boolean;
   onHome: () => void;
   onSearch: () => void;
   onCreate: () => void;
+  onFavorites: () => void;
   onMe: () => void;
 }) {
   return (
@@ -71,13 +74,70 @@ export function MobileBottomNav(props: {
         <span>搜索</span>
       </button>
       <button className="mobile-nav-create" aria-label="新建页面" onClick={props.onCreate}>
-        <Plus size={26} strokeWidth={2} />
+        <span className="mobile-nav-create-btn">
+          <Plus size={22} strokeWidth={2} />
+        </span>
+        <span>新建</span>
+      </button>
+      <button
+        className={"mobile-nav-item" + (props.favActive ? " active" : "")}
+        aria-label="收藏"
+        onClick={props.onFavorites}
+      >
+        <Star size={22} strokeWidth={1.8} />
+        <span>收藏</span>
       </button>
       <button className="mobile-nav-item" aria-label="我的" onClick={props.onMe}>
         <User size={22} strokeWidth={1.8} />
         <span>我的</span>
       </button>
     </nav>
+  );
+}
+
+/** 收藏弹层：收藏页面列表，点击打开；无收藏给空状态说明。 */
+export function MobileFavoritesSheet(props: {
+  pages: MobilePageLite[];
+  onClose: () => void;
+  onOpen: (id: string) => void;
+}) {
+  return (
+    <div className="mobile-me-backdrop" onClick={props.onClose}>
+      <div
+        className="mobile-me-sheet mobile-fav-sheet"
+        role="dialog"
+        aria-label="收藏"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mobile-fav-head">
+          <span>收藏</span>
+          <button className="icon-btn" aria-label="关闭" onClick={props.onClose}>
+            <X size={18} />
+          </button>
+        </div>
+        {props.pages.length === 0 ? (
+          <div className="mobile-fav-empty">
+            还没有收藏的页面。在页面右上角点星标，就能在这里快速打开。
+          </div>
+        ) : (
+          <div className="mobile-fav-list">
+            {props.pages.map((p) => (
+              <button
+                key={p.id}
+                className="mobile-fav-row"
+                onClick={() => props.onOpen(p.id)}
+              >
+                <span className="mobile-sheet-row-icon">
+                  {p.icon ?? <FileText size={17} strokeWidth={1.7} />}
+                </span>
+                <span className="mobile-sheet-row-title">{p.title || "无标题"}</span>
+                <Star size={15} strokeWidth={1.8} className="mobile-fav-star" />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

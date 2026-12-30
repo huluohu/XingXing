@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-const require = createRequire("/home/hatch/workspace/verify-lab/anchor.js");
+const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/workspace/verify-lab/anchor.js");
 const { chromium } = require("playwright");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const shots = path.join(root, "docs/m0-screenshots");
@@ -52,10 +52,16 @@ try {
     els.map((e) => e.getAttribute("aria-label")),
   );
   check(
-    "底部导航四项",
-    JSON.stringify(navItems) === JSON.stringify(["主页", "搜索", "新建页面", "我的"]),
+    "底部导航五槽对称",
+    JSON.stringify(navItems) ===
+      JSON.stringify(["主页", "搜索", "新建页面", "收藏", "我的"]),
     navItems.join("/"),
   );
+  const createCx = await page.$eval(".mobile-nav-create", (e) => {
+    const r = e.getBoundingClientRect();
+    return r.left + r.width / 2;
+  });
+  check("新建居中", Math.abs(createCx - 195) < 2, `cx=${createCx}`);
   const navBox = await page.$eval(".mobile-nav", (e) => {
     const r = e.getBoundingClientRect();
     return { bottom: r.bottom, h: r.height };
@@ -101,6 +107,13 @@ try {
   const recentText = await page.$eval(".home-recent-item", (e) => e.textContent);
   check("主页最近编辑", recentText.includes("移动端手记"), recentText.trim());
   await page.screenshot({ path: path.join(shots, "27-mobile-home.png") });
+
+  // 收藏弹层：空状态说明
+  await page.tap(".mobile-nav-item[aria-label='收藏']");
+  await page.waitForSelector(".mobile-fav-sheet");
+  const favText = await page.$eval(".mobile-fav-sheet", (e) => e.textContent);
+  check("收藏弹层", favText.includes("收藏"), favText.trim().slice(0, 40));
+  await page.tap(".mobile-fav-sheet .icon-btn[aria-label='关闭']");
 
   // 我的弹层：主题/连接/安装/关于
   await page.tap(".mobile-nav-item[aria-label='我的']");

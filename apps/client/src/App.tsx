@@ -65,6 +65,7 @@ import EditorPane, { type MobileEditorApi } from "./components/EditorPane";
 import {
   MobileBottomNav,
   MobileEditorToolbar,
+  MobileFavoritesSheet,
   MobileMeSheet,
 } from "./components/MobileChrome";
 import SearchPalette from "./components/SearchPalette";
@@ -336,6 +337,7 @@ function MainApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /* M3a 移动端：我的弹层 / 编辑器实例（键盘工具栏）/ 编辑聚焦态 */
   const [mobileMeOpen, setMobileMeOpen] = useState(false);
+  const [mobileFavOpen, setMobileFavOpen] = useState(false);
   const [editorApi, setEditorApi] = useState<MobileEditorApi | null>(null);
   const [editorFocused, setEditorFocused] = useState(false);
   /* M2b 同步状态：事件连接/文档连接/离线队列/在线成员 */
@@ -1818,14 +1820,17 @@ function MainApp() {
       {/* M3a 移动端：底部导航 + 编辑键盘工具栏 + 我的弹层 */}
       {isMobile && (
         <MobileBottomNav
-          homeActive={!selectedId}
+          homeActive={!selectedId && !mobileFavOpen}
+          favActive={mobileFavOpen}
           onHome={() => {
             setSelectedId(null);
             setDrawerOpen(false);
             setMobileMeOpen(false);
+            setMobileFavOpen(false);
           }}
           onSearch={() => setPaletteOpen(true)}
           onCreate={() => void createPage(null)}
+          onFavorites={() => setMobileFavOpen(true)}
           onMe={() => setMobileMeOpen(true)}
         />
       )}
@@ -1846,6 +1851,17 @@ function MainApp() {
             });
           }}
           toast={showToast}
+        />
+      )}
+      {isMobile && mobileFavOpen && (
+        <MobileFavoritesSheet
+          pages={favPages.map((p) => ({ id: p.id, title: p.title, icon: p.icon }))}
+          onClose={() => setMobileFavOpen(false)}
+          onOpen={(id) => {
+            setSelectedId(id);
+            setMobileFavOpen(false);
+            setDrawerOpen(false);
+          }}
         />
       )}
       {isMobile && mobileMeOpen && (
