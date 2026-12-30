@@ -342,6 +342,346 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     );
   };
 
+  /* ---------- P2c Webhook 派发 ----------
+   * 事件：page.created / page.updated / page.deleted / comment.created /
+   * database.row_changed / automation.triggered，另有测试用 ping。
+   * 信封 {event, workspaceId, timestamp, data}，头 X-Xingxing-Event 与
+   * X-Xingxing-Signature: sha256=<HMAC-SHA256(secret, 原始 body) 十六进制>。
+   * 失败（非 2xx / 网络错误 / 5s 超时）重试 3 次，间隔 1s/5s/25s
+   * （共至多 4 次尝试；WEBHOOK_RETRY_DELAYS_MS 可覆盖间隔，逗号分隔毫秒，
+   * 验收脚本用它加速）。重试原样重发同一 body，投递记录累计 attempts。
+   * 派发全程异步且自吞异常，绝不影响主请求成败。
+   * URL 由工作区 admin/owner 配置，允许指向内网（自托管 n8n 等同局域网
+   * 自动化是核心场景），故不做剪藏那套 SSRF 拦截；仅校验 http/https。 */
+  const WEBHOOK_EVENT_TYPES = [
+    "page.created",
+    "page.updated",
+    "page.deleted",
+    "comment.created",
+    "database.row_changed",
+    "automation.triggered",
+    "ping",
+  ] as const;
+  type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
+
+  function webhookRetryDelays(): number[] {
+    const raw = process.env.WEBHOOK_RETRY_DELAYS_MS;
+    if (raw) {
+      const ds = raw
+        .split(",")
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isFinite(n) && n >= 0);
+      if (ds.length) return ds;
+    }
+    return [1000, 5000, 25000];
+  }
+
+  /** 对单个 hook 投递一次事件（建投递记录后异步发送+重试），返回 deliveryId。 */
+  async function deliverWebhook(
+    hook: Row,
+    eventType: WebhookEventType,
+    data: unknown,
+  ): Promise<string> {
+    const deliveryId = randomUUID();
+    const workspaceId = hook.workspace_id as string;
+    const envelope = { event: eventType, workspaceId, timestamp: now(), data };
+    const bodyStr = JSON.stringify(envelope);
+    const t = now();
+    await db.query(
+      `INSERT INTO webhook_deliveries(id,webhook_id,workspace_id,event_type,
+         payload,status,attempts,created_at,updated_at)
+       VALUES($1,$2,$3,$4,$5::jsonb,'pending',0,$6,$6)`,
+      [deliveryId, hook.id, workspaceId, eventType, bodyStr, t],
+    );
+    const signature =
+      "sha256=" +
+      createHmac("sha256", hook.secret as string).update(bodyStr).digest("hex");
+    const delays = webhookRetryDelays();
+    void (async () => {
+      for (let attempt = 1; attempt <= delays.length + 1; attempt++) {
+        let statusCode: number | null = null;
+        let error: string | null = null;
+        let ok = false;
+        try {
+          const res = await fetch(hook.url as string, {
+            method: "POST",
+            redirect: "manual",
+            signal: AbortSignal.timeout(5000),
+            headers: {
+              "content-type": "application/json",
+              "x-xingxing-event": eventType,
+              "x-xingxing-signature": signature,
+              "x-xingxing-delivery": deliveryId,
+            },
+            body: bodyStr,
+          });
+          statusCode = res.status;
+          ok = res.status >= 200 && res.status < 300;
+          await res.text().catch(() => {});
+          if (!ok) error = `HTTP ${res.status}`;
+        } catch (e) {
+          error = (e instanceof Error ? e.message : String(e)).slice(0, 500);
+        }
+        const exhausted = attempt > delays.length;
+        await db
+          .query(
+            `UPDATE webhook_deliveries SET attempts=$1,status=$2,
+               last_status_code=$3,last_error=$4,updated_at=$5 WHERE id=$6`,
+            [
+              attempt,
+              ok ? "success" : exhausted ? "failed" : "pending",
+              statusCode,
+              ok ? null : error,
+              now(),
+              deliveryId,
+            ],
+          )
+          .catch(() => {});
+        if (ok || exhausted) break;
+        await new Promise((r) => setTimeout(r, delays[attempt - 1]));
+      }
+    })().catch(() => {});
+    return deliveryId;
+  }
+
+  /** 向工作区内 enabled 且订阅该事件的全部 hook 派发；永不抛错。 */
+  async function emitWebhook(
+    workspaceId: string,
+    eventType: WebhookEventType,
+    data: unknown,
+  ): Promise<void> {
+    try {
+      const hooks = await db.query<Row>(
+        "SELECT * FROM webhooks WHERE workspace_id=$1 AND enabled=TRUE ORDER BY created_at",
+        [workspaceId],
+      );
+      for (const hook of hooks) {
+        const subscribed = asJson<string[]>(hook.events, []);
+        if (!subscribed.includes(eventType)) continue;
+        await deliverWebhook(hook, eventType, data).catch(() => {});
+      }
+    } catch {
+      /* 派发失败绝不影响主请求 */
+    }
+  }
+  /** 路由成功后调用：fire-and-forget。 */
+  const fireWebhook = (
+    workspaceId: string,
+    eventType: WebhookEventType,
+    data: unknown,
+  ) => {
+    void emitWebhook(workspaceId, eventType, data);
+  };
+
+  /* ---------- P2c 数据库自动化 ----------
+   * 规则 trigger={propertyId, toValue}：行属性由「不等于 toValue」变为
+   * 「等于 toValue」时触发（新建行旧值为空，建行时若已等于也触发——但
+   * 建行接口不带 values，实际经随后 PUT values 触发）。
+   * 值比较语义（row_values.values 为 Record<propertyId, CellValue>，
+   * select 存选项 id、multiSelect/relation 存 id 数组，见 core CellValue）：
+   * 字符串化比较；select 额外允许 toValue 写选项名（按数据库定义把存的
+   * 选项 id 映射回名字再比）；数组值任一元素命中即算等于。
+   * actions：
+   *   {type:"comment", text}        在行页面建评论，作者=规则创建者
+   *   {type:"set_property", propertyId, value}
+   *                                 改行属性（value 同样可写选项名，落库
+   *                                 时换回选项 id）；直接写库、不再触发
+   *                                 规则（深度限制 1，防递归）
+   *   {type:"webhook"}              经工作区 webhook 派发
+   *                                 automation.triggered（不直发任意 URL：
+   *                                 签名/重试/日志统一走 webhook 通道，
+   *                                 订阅该事件的 hook 才会收到）
+   * 执行结果写 automation_logs；全程异步自吞异常，不阻塞主请求。 */
+  interface AutomationCtx {
+    workspaceId: string;
+    databaseId: string;
+    rowPageId: string;
+    rowTitle: string;
+    oldValues: Record<string, unknown>;
+    newValues: Record<string, unknown>;
+  }
+
+  function cellEquals(
+    actual: unknown,
+    expected: unknown,
+    optionNameById: Map<string, string>,
+  ): boolean {
+    if (Array.isArray(actual)) {
+      return actual.some((v) => cellEquals(v, expected, optionNameById));
+    }
+    if (actual === null || actual === undefined) {
+      return expected === null || expected === undefined || expected === "";
+    }
+    const a = String(actual);
+    const e = String(expected ?? "");
+    if (a === e) return true;
+    const name = optionNameById.get(a);
+    return name !== undefined && name === e;
+  }
+
+  async function executeAutomationRule(
+    rule: Row,
+    ctx: AutomationCtx,
+    optionIdByPropAndName: Map<string, Map<string, string>>,
+  ): Promise<void> {
+    const actions = asJson<Record<string, unknown>[]>(rule.actions, []);
+    const notes: string[] = [];
+    let failed = false;
+    for (const action of actions) {
+      const type = typeof action?.type === "string" ? action.type : "?";
+      try {
+        if (type === "comment") {
+          const text =
+            typeof action.text === "string" ? action.text.trim().slice(0, 2000) : "";
+          if (!text) throw new Error("comment 动作缺少 text");
+          const authorId = (rule.created_by as string | null) ?? null;
+          let authorName = "自动化规则";
+          if (authorId) {
+            const u = await db.query<Row>(
+              "SELECT name, email FROM users WHERE id=$1",
+              [authorId],
+            );
+            if (u[0]) {
+              authorName =
+                (u[0].name as string) || (u[0].email as string).split("@")[0];
+            }
+          }
+          const threadId = randomUUID();
+          const t = now();
+          await db.tx(async (tx) => {
+            await tx.query(
+              `INSERT INTO comment_threads(id,page_id,block_id,block_quote,created_at,updated_at)
+               VALUES($1,$2,NULL,NULL,$3,$3)`,
+              [threadId, ctx.rowPageId, t],
+            );
+            await insertCommentRow(tx, {
+              threadId,
+              pageId: ctx.rowPageId,
+              blockId: null,
+              authorId,
+              authorName,
+              body: text,
+              mentions: [],
+            });
+          });
+          events.broadcast(
+            ctx.workspaceId,
+            { kind: "comment", id: ctx.rowPageId },
+            async (userId) => (await pageAccessById(userId, ctx.rowPageId)) !== null,
+          );
+          notes.push("comment:ok");
+        } else if (type === "set_property") {
+          const propertyId =
+            typeof action.propertyId === "string" ? action.propertyId : "";
+          if (!propertyId) throw new Error("set_property 动作缺少 propertyId");
+          let value: unknown = action.value ?? null;
+          // select 选项名 → 选项 id（value 本身已是 id 时不命中名字表，原样落库）
+          if (typeof value === "string") {
+            const byName = optionIdByPropAndName.get(propertyId);
+            if (byName?.has(value)) value = byName.get(value);
+          }
+          const rows = await db.query<Row>(
+            "SELECT values FROM row_values WHERE row_page_id=$1",
+            [ctx.rowPageId],
+          );
+          if (!rows[0]) throw new Error("行不存在");
+          const values = {
+            ...asJson<Record<string, unknown>>(rows[0].values, {}),
+            [propertyId]: value,
+          };
+          await db.query(
+            "UPDATE row_values SET values=$1::jsonb, updated_at=$2 WHERE row_page_id=$3",
+            [JSON.stringify(values), now(), ctx.rowPageId],
+          );
+          events.broadcast(
+            ctx.workspaceId,
+            { kind: "database", id: ctx.databaseId },
+            async (userId) => (await pageAccessById(userId, ctx.databaseId)) !== null,
+          );
+          notes.push("set_property:ok");
+        } else if (type === "webhook") {
+          await emitWebhook(ctx.workspaceId, "automation.triggered", {
+            ruleId: rule.id,
+            ruleName: rule.name,
+            databaseId: ctx.databaseId,
+            rowPageId: ctx.rowPageId,
+            rowTitle: ctx.rowTitle,
+            trigger: asJson(rule.trigger, {}),
+          });
+          notes.push("webhook:ok");
+        } else {
+          throw new Error(`未知动作类型 ${type}`);
+        }
+      } catch (e) {
+        failed = true;
+        notes.push(
+          `${type}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300),
+        );
+      }
+    }
+    await db
+      .query(
+        `INSERT INTO automation_logs(id,rule_id,workspace_id,row_page_id,status,detail,created_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        [
+          randomUUID(),
+          rule.id,
+          ctx.workspaceId,
+          ctx.rowPageId,
+          failed ? "failed" : "success",
+          notes.join("; ").slice(0, 2000),
+          now(),
+        ],
+      )
+      .catch(() => {});
+  }
+
+  /** 行值变更后评估全部 enabled 规则；永不抛错（调用方 fire-and-forget）。 */
+  async function runAutomationRules(ctx: AutomationCtx): Promise<void> {
+    try {
+      const rules = await db.query<Row>(
+        `SELECT * FROM automation_rules
+         WHERE database_id=$1 AND workspace_id=$2 AND enabled=TRUE
+         ORDER BY created_at`,
+        [ctx.databaseId, ctx.workspaceId],
+      );
+      if (!rules.length) return;
+      // 选项 id↔名映射（select 值存 id，规则可写名字）
+      const optionNameById = new Map<string, string>();
+      const optionIdByPropAndName = new Map<string, Map<string, string>>();
+      const defRows = await db.query<Row>(
+        "SELECT def FROM databases WHERE page_id=$1",
+        [ctx.databaseId],
+      );
+      const def = defRows[0]
+        ? asJson<DatabaseDef>(defRows[0].def, defaultDatabaseDef(ctx.databaseId))
+        : null;
+      for (const prop of def?.properties ?? []) {
+        const byName = new Map<string, string>();
+        for (const opt of prop.options ?? []) {
+          optionNameById.set(opt.id, opt.name);
+          byName.set(opt.name, opt.id);
+        }
+        if (byName.size) optionIdByPropAndName.set(prop.id, byName);
+      }
+      for (const rule of rules) {
+        const trigger = asJson<Record<string, unknown>>(rule.trigger, {});
+        const propertyId =
+          typeof trigger.propertyId === "string" ? trigger.propertyId : "";
+        if (!propertyId) continue;
+        const toValue = trigger.toValue;
+        const hit = cellEquals(ctx.newValues[propertyId], toValue, optionNameById);
+        const wasHit = cellEquals(ctx.oldValues[propertyId], toValue, optionNameById);
+        if (!hit || wasHit) continue;
+        await executeAutomationRule(rule, ctx, optionIdByPropAndName).catch(
+          () => {},
+        );
+      }
+    } catch {
+      /* 自动化失败绝不影响主请求 */
+    }
+  }
+
   const attachmentDir = process.env.ATTACHMENT_DIR ?? "./data/attachments";
   let attachmentSecret: string | null = null;
   async function getAttachmentSecret(): Promise<string> {
@@ -1050,6 +1390,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       }),
     );
     emit(req, id, "page", page.id);
+    fireWebhook(id, "page.created", {
+      pageId: page.id, title: page.title, kind: page.kind,
+      parentId: page.parentId, actorId: me(req).id,
+    });
     return reply.code(201).send({ page });
   });
 
@@ -1110,16 +1454,31 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     }
     if (sets.length === 0) return { ok: true };
     params.push(now(), id);
+    let updated: Row = page;
     await db.tx(async (tx) => {
       const rows = await tx.query<Row>(
         `UPDATE pages SET ${sets.join(",")}, updated_at=$${params.length - 1}
          WHERE id=$${params.length} RETURNING *`,
         params,
       );
+      updated = rows[0];
       // 标题/图标/删除状态变化同步搜索索引
       await reindexPage(tx, rows[0], await docContent(tx, id));
     });
     emit(req, page.workspace_id as string, "page", id);
+    // 软删（deletedAt 由空变时间戳）算 page.deleted；恢复/其余修改算 page.updated
+    const softDeleted =
+      typeof b.deletedAt === "number" &&
+      (page.deleted_at === null || page.deleted_at === undefined);
+    fireWebhook(
+      page.workspace_id as string,
+      softDeleted ? "page.deleted" : "page.updated",
+      {
+        pageId: id, title: updated.title, kind: updated.kind,
+        actorId: me(req).id,
+        ...(b.deletedAt === null && page.deleted_at ? { restored: true } : {}),
+      },
+    );
     return { ok: true };
   });
 
@@ -1128,6 +1487,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const page = await requirePageRole(req, id, "member");
     await db.query("DELETE FROM pages WHERE id=$1", [id]);
     emit(req, page.workspace_id as string, "page", id);
+    fireWebhook(page.workspace_id as string, "page.deleted", {
+      pageId: id, title: page.title, kind: page.kind, actorId: me(req).id,
+    });
     return { ok: true };
   });
 
@@ -1177,6 +1539,11 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       await refreshLinks(tx, id, content);
       await reindexPage(tx, { ...page, updated_at: t }, content);
       await maybeSnapshot(tx, page, content);
+    });
+    // PUT doc 高频（自动保存）照发 page.updated，订阅方自行节流
+    fireWebhook(page.workspace_id as string, "page.updated", {
+      pageId: id, title: page.title, kind: page.kind,
+      actorId: me(req).id, doc: true,
     });
     return { ok: true, updatedAt: t };
   });
@@ -1368,6 +1735,18 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       }),
     );
     emit(req, dbPage.workspace_id as string, "database", id);
+    fireWebhook(dbPage.workspace_id as string, "database.row_changed", {
+      databaseId: id, rowPageId: page.id, title: page.title,
+      values: {}, created: true, actorId: me(req).id,
+    });
+    void runAutomationRules({
+      workspaceId: dbPage.workspace_id as string,
+      databaseId: id,
+      rowPageId: page.id,
+      rowTitle: page.title,
+      oldValues: {},
+      newValues: {},
+    });
     return reply.code(201).send({ page });
   });
   app.put("/api/rows/:id/values", async (req) => {
@@ -1377,12 +1756,32 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (!values || typeof values !== "object" || Array.isArray(values)) {
       throw bad("values 不合法");
     }
+    // 自动化触发需变更前旧值（判定「由非 toValue 变为 toValue」）
+    const before = await db.query<Row>(
+      "SELECT values FROM row_values WHERE row_page_id=$1",
+      [id],
+    );
+    const oldValues = before[0]
+      ? asJson<Record<string, unknown>>(before[0].values, {})
+      : {};
     const rows = await db.query<Row>(
       "UPDATE row_values SET values=$1::jsonb, updated_at=$2 WHERE row_page_id=$3 RETURNING row_page_id",
       [JSON.stringify(values), now(), id],
     );
     if (!rows[0]) throw notFound("行");
     emit(req, rowPage.workspace_id as string, "database", rowPage.database_id as string);
+    fireWebhook(rowPage.workspace_id as string, "database.row_changed", {
+      databaseId: rowPage.database_id, rowPageId: id, title: rowPage.title,
+      values, oldValues, actorId: me(req).id,
+    });
+    void runAutomationRules({
+      workspaceId: rowPage.workspace_id as string,
+      databaseId: rowPage.database_id as string,
+      rowPageId: id,
+      rowTitle: rowPage.title as string,
+      oldValues,
+      newValues: values as Record<string, unknown>,
+    });
     return { ok: true };
   });
   app.post("/api/pages/:id/rows/reorder", async (req) => {
@@ -2619,19 +3018,25 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
     const mentions = await validMentions(page.workspace_id as string, b.mentions);
     const threadId = randomUUID();
     const t = now();
+    let createdComment: Comment | null = null;
     await db.tx(async (tx) => {
       await tx.query(
         `INSERT INTO comment_threads(id,page_id,block_id,block_quote,created_at,updated_at)
          VALUES($1,$2,$3,$4,$5,$5)`,
         [threadId, id, blockId, blockQuote, t],
       );
-      await insertCommentRow(tx, {
+      createdComment = await insertCommentRow(tx, {
         threadId, pageId: id, blockId,
         authorId: me(req).id, authorName: authorNameOf(req),
         body: text, mentions,
       });
     });
     emit(req, page.workspace_id as string, "comment", id);
+    fireWebhook(page.workspace_id as string, "comment.created", {
+      pageId: id, pageTitle: page.title, threadId,
+      commentId: (createdComment as Comment | null)?.id, body: text, blockId,
+      authorId: me(req).id, authorName: authorNameOf(req), mentions,
+    });
     const threads = await listCommentThreads(id);
     return reply.code(201).send({ thread: threads.find((x) => x.id === threadId) });
   });
@@ -2664,6 +3069,12 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
       });
     });
     emit(req, page.workspace_id as string, "comment", id);
+    fireWebhook(page.workspace_id as string, "comment.created", {
+      pageId: id, pageTitle: page.title, threadId,
+      commentId: comment.id, body: text, blockId: comment.blockId,
+      authorId: me(req).id, authorName: authorNameOf(req), mentions,
+      reply: true,
+    });
     return reply.code(201).send({ comment });
   });
   app.patch("/api/pages/:id/comments/:threadId", async (req) => {
@@ -3017,6 +3428,481 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
       [String(open)],
     );
     return { ok: true, registrationOpen: open };
+  });
+
+  /* ---------- P2c Webhook 管理（owner/admin） ----------
+   * secret 仅创建（或 PATCH regenerateSecret 轮换）时返回一次，列表不回显；
+   * 创建时可自带 secret（≥8 字符），不带则服务端生成 whsec_ 前缀密钥。 */
+  function mapWebhook(r: Row, includeSecret = false) {
+    return {
+      id: r.id as string,
+      workspaceId: r.workspace_id as string,
+      url: r.url as string,
+      events: asJson<string[]>(r.events, []),
+      enabled: Boolean(r.enabled),
+      createdBy: (r.created_by as string | null) ?? null,
+      createdAt: Number(r.created_at),
+      ...(includeSecret ? { secret: r.secret as string } : {}),
+    };
+  }
+  function validWebhookUrl(raw: unknown): string {
+    if (typeof raw !== "string" || raw.length > 2000) throw bad("url 不合法");
+    let u: URL;
+    try {
+      u = new URL(raw);
+    } catch {
+      throw bad("url 不合法");
+    }
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      throw bad("url 只支持 http/https");
+    }
+    return raw;
+  }
+  function validWebhookEvents(raw: unknown): string[] {
+    if (!Array.isArray(raw) || raw.some((e) => typeof e !== "string")) {
+      throw bad("events 不合法");
+    }
+    const events = [...new Set(raw as string[])];
+    for (const e of events) {
+      if (!(WEBHOOK_EVENT_TYPES as readonly string[]).includes(e)) {
+        throw bad(`未知事件 ${e}`);
+      }
+    }
+    return events;
+  }
+  async function getWebhookRow(id: string): Promise<Row> {
+    const rows = await db.query<Row>("SELECT * FROM webhooks WHERE id=$1", [id]);
+    if (!rows[0]) throw notFound("Webhook");
+    return rows[0];
+  }
+
+  app.get("/api/workspaces/:id/webhooks", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "admin");
+    const rows = await db.query<Row>(
+      "SELECT * FROM webhooks WHERE workspace_id=$1 ORDER BY created_at",
+      [id],
+    );
+    return { webhooks: rows.map((r) => mapWebhook(r)) };
+  });
+  app.post("/api/workspaces/:id/webhooks", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "admin");
+    const b = body(req);
+    const url = validWebhookUrl(b.url);
+    const events =
+      b.events === undefined
+        ? WEBHOOK_EVENT_TYPES.filter((e) => e !== "ping")
+        : validWebhookEvents(b.events);
+    let secret: string;
+    if (b.secret === undefined || b.secret === null || b.secret === "") {
+      secret = "whsec_" + randomBytes(24).toString("base64url");
+    } else if (typeof b.secret === "string" && b.secret.length >= 8 && b.secret.length <= 200) {
+      secret = b.secret;
+    } else {
+      throw bad("secret 须为 8–200 字符");
+    }
+    const rows = await db.query<Row>(
+      `INSERT INTO webhooks(id,workspace_id,url,events,secret,enabled,created_by,created_at)
+       VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8) RETURNING *`,
+      [
+        randomUUID(), id, url, JSON.stringify(events), secret,
+        b.enabled !== false, me(req).id, now(),
+      ],
+    );
+    return reply.code(201).send({ webhook: mapWebhook(rows[0], true) });
+  });
+  app.patch("/api/webhooks/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const hook = await getWebhookRow(id);
+    await requireRole(req, hook.workspace_id as string, "admin");
+    const b = body(req);
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const push = (col: string, val: unknown, jsonb = false) => {
+      params.push(val);
+      sets.push(`${col}=$${params.length}${jsonb ? "::jsonb" : ""}`);
+    };
+    if (b.url !== undefined) push("url", validWebhookUrl(b.url));
+    if (b.events !== undefined) {
+      push("events", JSON.stringify(validWebhookEvents(b.events)), true);
+    }
+    if (b.enabled !== undefined) {
+      if (typeof b.enabled !== "boolean") throw bad("enabled 不合法");
+      push("enabled", b.enabled);
+    }
+    let newSecret: string | null = null;
+    if (b.regenerateSecret === true) {
+      newSecret = "whsec_" + randomBytes(24).toString("base64url");
+      push("secret", newSecret);
+    } else if (b.secret !== undefined) {
+      if (typeof b.secret !== "string" || b.secret.length < 8 || b.secret.length > 200) {
+        throw bad("secret 须为 8–200 字符");
+      }
+      push("secret", b.secret);
+    }
+    if (!sets.length) return { webhook: mapWebhook(hook) };
+    params.push(id);
+    const rows = await db.query<Row>(
+      `UPDATE webhooks SET ${sets.join(",")} WHERE id=$${params.length} RETURNING *`,
+      params,
+    );
+    return { webhook: mapWebhook(rows[0], newSecret !== null) };
+  });
+  app.delete("/api/webhooks/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const hook = await getWebhookRow(id);
+    await requireRole(req, hook.workspace_id as string, "admin");
+    await db.query("DELETE FROM webhooks WHERE id=$1", [id]);
+    return { ok: true };
+  });
+  app.post("/api/webhooks/:id/test", async (req) => {
+    const { id } = req.params as { id: string };
+    const hook = await getWebhookRow(id);
+    await requireRole(req, hook.workspace_id as string, "admin");
+    // 测试投递不受 enabled/订阅限制，方便先验连通与签名再启用
+    const deliveryId = await deliverWebhook(hook, "ping", {
+      webhookId: id, actorId: me(req).id, message: "狌狌 Webhook 测试",
+    });
+    return { ok: true, deliveryId };
+  });
+  app.get("/api/workspaces/:id/webhook-deliveries", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "admin");
+    const q = req.query as Row;
+    const limit = Math.min(200, Math.max(1, Number(q?.limit ?? 50) || 50));
+    const webhookId = typeof q?.webhookId === "string" ? q.webhookId : null;
+    const rows = webhookId
+      ? await db.query<Row>(
+          `SELECT * FROM webhook_deliveries
+           WHERE workspace_id=$1 AND webhook_id=$2
+           ORDER BY created_at DESC LIMIT $3`,
+          [id, webhookId, limit],
+        )
+      : await db.query<Row>(
+          `SELECT * FROM webhook_deliveries WHERE workspace_id=$1
+           ORDER BY created_at DESC LIMIT $2`,
+          [id, limit],
+        );
+    return {
+      deliveries: rows.map((r) => ({
+        id: r.id, webhookId: r.webhook_id, workspaceId: r.workspace_id,
+        eventType: r.event_type, payload: asJson(r.payload, {}),
+        status: r.status, attempts: Number(r.attempts),
+        lastStatusCode: r.last_status_code === null ? null : Number(r.last_status_code),
+        lastError: (r.last_error as string | null) ?? null,
+        createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+      })),
+    };
+  });
+
+  /* ---------- P2c 自动化规则管理（member 可读、admin/owner 可写） ---------- */
+  function mapAutomationRule(r: Row) {
+    return {
+      id: r.id as string,
+      workspaceId: r.workspace_id as string,
+      databaseId: r.database_id as string,
+      name: r.name as string,
+      trigger: asJson(r.trigger, {}),
+      actions: asJson(r.actions, []),
+      enabled: Boolean(r.enabled),
+      createdBy: (r.created_by as string | null) ?? null,
+      createdAt: Number(r.created_at),
+    };
+  }
+  function validTrigger(raw: unknown): { propertyId: string; toValue: unknown } {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw bad("trigger 不合法");
+    }
+    const t = raw as Record<string, unknown>;
+    if (typeof t.propertyId !== "string" || !t.propertyId || t.propertyId.length > 100) {
+      throw bad("trigger.propertyId 不合法");
+    }
+    const v = t.toValue;
+    if (v !== null && !["string", "number", "boolean"].includes(typeof v)) {
+      throw bad("trigger.toValue 只支持字符串/数字/布尔/null");
+    }
+    if (typeof v === "string" && v.length > 1000) throw bad("trigger.toValue 过长");
+    return { propertyId: t.propertyId, toValue: v ?? null };
+  }
+  function validActions(raw: unknown): Record<string, unknown>[] {
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > 20) {
+      throw bad("actions 须为 1–20 个动作的数组");
+    }
+    return raw.map((a) => {
+      if (!a || typeof a !== "object" || Array.isArray(a)) throw bad("action 不合法");
+      const act = a as Record<string, unknown>;
+      if (act.type === "comment") {
+        if (typeof act.text !== "string" || !act.text.trim() || act.text.length > 2000) {
+          throw bad("comment 动作须带 1–2000 字 text");
+        }
+        return { type: "comment", text: act.text };
+      }
+      if (act.type === "set_property") {
+        if (typeof act.propertyId !== "string" || !act.propertyId) {
+          throw bad("set_property 动作须带 propertyId");
+        }
+        const v = act.value ?? null;
+        const scalar = (x: unknown) =>
+          x === null || ["string", "number", "boolean"].includes(typeof x);
+        if (!scalar(v) && !(Array.isArray(v) && v.every(scalar))) {
+          throw bad("set_property.value 不合法");
+        }
+        return { type: "set_property", propertyId: act.propertyId, value: v };
+      }
+      if (act.type === "webhook") {
+        if (act.url !== undefined) {
+          throw bad("webhook 动作不直发 URL，请在工作区 Webhook 里订阅 automation.triggered");
+        }
+        return { type: "webhook" };
+      }
+      throw bad(`未知动作类型 ${String(act.type)}`);
+    });
+  }
+  async function validRuleDatabase(workspaceId: string, databaseId: unknown) {
+    if (typeof databaseId !== "string" || !databaseId) throw bad("databaseId 不合法");
+    const page = await getPageRow(databaseId);
+    if (page.workspace_id !== workspaceId) throw bad("数据库不在本工作区");
+    if (page.kind !== "database") throw bad("databaseId 不是数据库页");
+    return databaseId;
+  }
+
+  app.get("/api/workspaces/:id/automation-rules", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "member");
+    const rows = await db.query<Row>(
+      "SELECT * FROM automation_rules WHERE workspace_id=$1 ORDER BY created_at",
+      [id],
+    );
+    return { rules: rows.map(mapAutomationRule) };
+  });
+  app.post("/api/workspaces/:id/automation-rules", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "admin");
+    const b = body(req);
+    const databaseId = await validRuleDatabase(id, b.databaseId);
+    const name = (optStr(b, "name", 200) ?? "") as string;
+    const trigger = validTrigger(b.trigger);
+    const actions = validActions(b.actions);
+    const rows = await db.query<Row>(
+      `INSERT INTO automation_rules(id,workspace_id,database_id,name,trigger,actions,enabled,created_by,created_at)
+       VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,$9) RETURNING *`,
+      [
+        randomUUID(), id, databaseId, name, JSON.stringify(trigger),
+        JSON.stringify(actions), b.enabled !== false, me(req).id, now(),
+      ],
+    );
+    return reply.code(201).send({ rule: mapAutomationRule(rows[0]) });
+  });
+  app.patch("/api/automation-rules/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const rows0 = await db.query<Row>(
+      "SELECT * FROM automation_rules WHERE id=$1",
+      [id],
+    );
+    if (!rows0[0]) throw notFound("自动化规则");
+    const rule = rows0[0];
+    await requireRole(req, rule.workspace_id as string, "admin");
+    const b = body(req);
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const push = (col: string, val: unknown, jsonb = false) => {
+      params.push(val);
+      sets.push(`${col}=$${params.length}${jsonb ? "::jsonb" : ""}`);
+    };
+    if (b.name !== undefined) {
+      const name = optStr(b, "name", 200);
+      if (name === null) throw bad("name 不合法");
+      push("name", name);
+    }
+    if (b.databaseId !== undefined) {
+      push("database_id", await validRuleDatabase(rule.workspace_id as string, b.databaseId));
+    }
+    if (b.trigger !== undefined) {
+      push("trigger", JSON.stringify(validTrigger(b.trigger)), true);
+    }
+    if (b.actions !== undefined) {
+      push("actions", JSON.stringify(validActions(b.actions)), true);
+    }
+    if (b.enabled !== undefined) {
+      if (typeof b.enabled !== "boolean") throw bad("enabled 不合法");
+      push("enabled", b.enabled);
+    }
+    if (!sets.length) return { rule: mapAutomationRule(rule) };
+    params.push(id);
+    const rows = await db.query<Row>(
+      `UPDATE automation_rules SET ${sets.join(",")} WHERE id=$${params.length} RETURNING *`,
+      params,
+    );
+    return { rule: mapAutomationRule(rows[0]) };
+  });
+  app.delete("/api/automation-rules/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const rows = await db.query<Row>(
+      "SELECT workspace_id FROM automation_rules WHERE id=$1",
+      [id],
+    );
+    if (!rows[0]) throw notFound("自动化规则");
+    await requireRole(req, rows[0].workspace_id as string, "admin");
+    await db.query("DELETE FROM automation_rules WHERE id=$1", [id]);
+    return { ok: true };
+  });
+  app.get("/api/workspaces/:id/automation-logs", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "member");
+    const limit = Math.min(
+      200,
+      Math.max(1, Number((req.query as Row)?.limit ?? 50) || 50),
+    );
+    const rows = await db.query<Row>(
+      `SELECT * FROM automation_logs WHERE workspace_id=$1
+       ORDER BY created_at DESC LIMIT $2`,
+      [id, limit],
+    );
+    return {
+      logs: rows.map((r) => ({
+        id: r.id, ruleId: r.rule_id, workspaceId: r.workspace_id,
+        rowPageId: (r.row_page_id as string | null) ?? null,
+        status: r.status, detail: r.detail,
+        createdAt: Number(r.created_at),
+      })),
+    };
+  });
+
+  /* ---------- P2c 联机向量索引 ----------
+   * 向量以 JSON 数组落 page_embeddings（pgvector 需扩展、PGlite 不支持），
+   * 搜索时服务端拉取工作区全部块做余弦排序并按页面级权限过滤；
+   * 工作区量级（万块内）足够，量大后可换 pgvector 而接口不变。
+   * 写入整页全量替换（member+ 页面权限）；搜索/状态 viewer 可用。 */
+  function validEmbedding(raw: unknown): number[] {
+    if (
+      !Array.isArray(raw) ||
+      raw.length === 0 ||
+      raw.length > 8192 ||
+      raw.some((n) => typeof n !== "number" || !Number.isFinite(n))
+    ) {
+      throw bad("embedding 须为 1–8192 个有限数字的数组");
+    }
+    return raw as number[];
+  }
+
+  app.post("/api/pages/:id/embeddings", async (req) => {
+    const { id } = req.params as { id: string };
+    const page = await requirePageRole(req, id, "member");
+    const b = body(req);
+    const model = reqStr(b, "model", 200).trim();
+    if (!model) throw bad("model 不能为空");
+    if (!Array.isArray(b.chunks) || b.chunks.length > 1000) {
+      throw bad("chunks 须为至多 1000 块的数组");
+    }
+    const chunks = (b.chunks as unknown[]).map((c) => {
+      if (!c || typeof c !== "object" || Array.isArray(c)) throw bad("chunk 不合法");
+      const chunk = c as Record<string, unknown>;
+      if (typeof chunk.text !== "string" || chunk.text.length > 20000) {
+        throw bad("chunk.text 不合法");
+      }
+      return { text: chunk.text, embedding: validEmbedding(chunk.embedding) };
+    });
+    const dim = chunks[0]?.embedding.length;
+    if (chunks.some((c) => c.embedding.length !== dim)) {
+      throw bad("同一页各块向量维度须一致");
+    }
+    const t = now();
+    await db.tx(async (tx) => {
+      await tx.query("DELETE FROM page_embeddings WHERE page_id=$1", [id]);
+      for (let i = 0; i < chunks.length; i++) {
+        await tx.query(
+          `INSERT INTO page_embeddings(page_id,workspace_id,chunk_index,chunk_text,embedding,model,updated_at)
+           VALUES($1,$2,$3,$4,$5::jsonb,$6,$7)`,
+          [
+            id, page.workspace_id, i, chunks[i].text,
+            JSON.stringify(chunks[i].embedding), model, t,
+          ],
+        );
+      }
+    });
+    return { ok: true, pageId: id, chunks: chunks.length, model };
+  });
+  app.delete("/api/pages/:id/embeddings", async (req) => {
+    const { id } = req.params as { id: string };
+    await requirePageRole(req, id, "member");
+    const rows = await db.query<Row>(
+      "DELETE FROM page_embeddings WHERE page_id=$1 RETURNING page_id",
+      [id],
+    );
+    return { ok: true, deleted: rows.length };
+  });
+  app.post("/api/workspaces/:id/embeddings/search", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "viewer");
+    const b = body(req);
+    const query = validEmbedding(b.embedding);
+    const limit = Math.min(50, Math.max(1, Number(b.limit ?? 10) || 10));
+    const model =
+      typeof b.model === "string" && b.model ? b.model.slice(0, 200) : null;
+    const rows = model
+      ? await db.query<Row>(
+          `SELECT e.page_id, e.chunk_index, e.chunk_text, e.embedding, e.model, p.title
+           FROM page_embeddings e JOIN pages p ON p.id = e.page_id
+           WHERE e.workspace_id=$1 AND e.model=$2 AND p.deleted_at IS NULL`,
+          [id, model],
+        )
+      : await db.query<Row>(
+          `SELECT e.page_id, e.chunk_index, e.chunk_text, e.embedding, e.model, p.title
+           FROM page_embeddings e JOIN pages p ON p.id = e.page_id
+           WHERE e.workspace_id=$1 AND p.deleted_at IS NULL`,
+          [id],
+        );
+    const acc = await accessMap(me(req).id, id);
+    const queryNorm = Math.sqrt(query.reduce((s, n) => s + n * n, 0));
+    const hits: {
+      pageId: string; title: string; chunkText: string;
+      chunkIndex: number; model: string; score: number;
+    }[] = [];
+    if (queryNorm > 0) {
+      for (const r of rows) {
+        if (!acc.get(r.page_id as string)) continue;
+        const vec = asJson<number[]>(r.embedding, []);
+        if (vec.length !== query.length) continue;
+        let dot = 0;
+        let norm = 0;
+        for (let i = 0; i < vec.length; i++) {
+          dot += vec[i] * query[i];
+          norm += vec[i] * vec[i];
+        }
+        if (norm === 0) continue;
+        hits.push({
+          pageId: r.page_id as string,
+          title: r.title as string,
+          chunkText: r.chunk_text as string,
+          chunkIndex: Number(r.chunk_index),
+          model: r.model as string,
+          score: dot / (Math.sqrt(norm) * queryNorm),
+        });
+      }
+    }
+    hits.sort((a, b2) => b2.score - a.score);
+    return { hits: hits.slice(0, limit) };
+  });
+  app.get("/api/workspaces/:id/embeddings/status", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "viewer");
+    // 按页面级权限过滤计数，不泄露无权页的存在
+    const rows = await db.query<Row>(
+      `SELECT page_id, model, COUNT(*)::int AS chunks
+       FROM page_embeddings WHERE workspace_id=$1
+       GROUP BY page_id, model`,
+      [id],
+    );
+    const acc = await accessMap(me(req).id, id);
+    const visible = rows.filter((r) => acc.get(r.page_id as string));
+    const models = [...new Set(visible.map((r) => r.model as string))].sort();
+    return {
+      pages: new Set(visible.map((r) => r.page_id as string)).size,
+      chunks: visible.reduce((s, r) => s + Number(r.chunks), 0),
+      models,
+      model: models[0] ?? null,
+    };
   });
 
   /* ---------- 远程 MCP（Streamable HTTP，/mcp；API Key 鉴权） ---------- */

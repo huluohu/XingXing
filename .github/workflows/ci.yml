@@ -67,6 +67,7 @@ jobs:
         run: |
           node apps/server/scripts/verify-m2a.mjs
           node apps/server/scripts/verify-m2c.mjs
+          node apps/server/scripts/verify-p2c-server.mjs
       - name: 联机与实时同步验收
         env:
           PLAYWRIGHT_ANCHOR: ${{ github.workspace }}/anchor.js
