@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Calendar,
   Check,
+  ChevronUp,
+  Clock,
+  Hash,
+  Type,
+  Upload,
   ArrowLeft,
   ArrowRight,
   ChevronDown,
@@ -23,7 +29,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { PageMeta, Storage, Workspace } from "@xingxing/core";
+import type { Backlink, PageMeta, Storage, Workspace } from "@xingxing/core";
 import { IdbStorage } from "./storage/idb";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
@@ -52,6 +58,55 @@ const THEME_OPTIONS: {
   { id: "warm", name: "暖纸", side: "#f3ede1", main: "#fbf7ef", line: "#43372b" },
   { id: "eye", name: "护眼", side: "#e7f0e0", main: "#f2f7ee", line: "#2f3d2c" },
 ];
+
+/** 内置封面库：CSS 渐变/纯色，质感对齐 Notion 封面（柔和、低饱和）。 */
+const COVER_PRESETS: { id: string; name: string; css: string }[] = [
+  { id: "cinnabar", name: "朱砂", css: "linear-gradient(120deg,#e8b4a0,#d63a2a 55%,#8f2318)" },
+  { id: "dawn", name: "晨曦", css: "linear-gradient(120deg,#f6d365,#fda085)" },
+  { id: "peach", name: "桃粉", css: "linear-gradient(120deg,#ffecd2,#fcb69f)" },
+  { id: "rose", name: "玫瑰", css: "linear-gradient(120deg,#ee9ca7,#ffdde1)" },
+  { id: "lavender", name: "薰衣草", css: "linear-gradient(120deg,#a18cd1,#fbc2eb)" },
+  { id: "iris", name: "鸢尾", css: "linear-gradient(120deg,#667eea,#764ba2)" },
+  { id: "ocean", name: "深海", css: "linear-gradient(120deg,#1e3c72,#2a5298 60%,#7fb2d9)" },
+  { id: "lake", name: "湖蓝", css: "linear-gradient(120deg,#89f7fe,#66a6ff)" },
+  { id: "mint", name: "薄荷", css: "linear-gradient(120deg,#a8edea,#fed6e3)" },
+  { id: "forest", name: "松林", css: "linear-gradient(120deg,#134e5e,#71b280)" },
+  { id: "bamboo", name: "竹青", css: "linear-gradient(120deg,#d4fc79,#96e6a1)" },
+  { id: "sand", name: "暖沙", css: "linear-gradient(120deg,#e6d3a3,#c9a86a)" },
+  { id: "ink", name: "墨色", css: "linear-gradient(120deg,#232526,#414345)" },
+  { id: "paper", name: "宣纸", css: "linear-gradient(120deg,#fdfbf7,#e8e0d0)" },
+];
+
+function coverStyle(cover: string | null): React.CSSProperties | undefined {
+  if (!cover) return undefined;
+  if (cover.startsWith("preset:")) {
+    const preset = COVER_PRESETS.find((c) => c.id === cover.slice(7));
+    return preset ? { background: preset.css } : undefined;
+  }
+  return {
+    backgroundImage: `url(${cover})`,
+    backgroundSize: "cover",
+    backgroundPosition: "center",
+  };
+}
+
+/** 标签浅底色轮换（Notion 多选 chip 同款低饱和）。 */
+const TAG_COLORS = [
+  ["#fde8e0", "#9a3b26"],
+  ["#fef3c7", "#92600a"],
+  ["#dcfce7", "#166534"],
+  ["#dbeafe", "#1e40af"],
+  ["#ede9fe", "#5b21b6"],
+  ["#fce7f3", "#9d174d"],
+  ["#e0f2fe", "#075985"],
+  ["#f3f4f6", "#374151"],
+] as const;
+
+function tagColor(tag: string): readonly [string, string] {
+  let h = 0;
+  for (const ch of tag) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  return TAG_COLORS[h % TAG_COLORS.length];
+}
 
 function resolveTheme(choice: ThemeChoice): ResolvedTheme {
   if (choice !== "system") return choice;
@@ -200,6 +255,13 @@ export default function App() {
     ),
   );
   const [themePop, setThemePop] = useState<{ x: number; y: number } | null>(null);
+  const [coverPop, setCoverPop] = useState<{ x: number; y: number } | null>(null);
+  const [propsOpen, setPropsOpen] = useState(
+    () => localStorage.getItem("xx-props-open") !== "0",
+  );
+  const [tagDraft, setTagDraft] = useState("");
+  const [backlinks, setBacklinks] = useState<Backlink[]>([]);
+  const coverFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const apply = () => {
@@ -244,15 +306,16 @@ export default function App() {
 
   /* 点击空白关闭浮层 */
   useEffect(() => {
-    if (!iconPicker && !topMenu && !themePop) return;
+    if (!iconPicker && !topMenu && !themePop && !coverPop) return;
     const close = () => {
       setIconPicker(null);
       setTopMenu(null);
       setThemePop(null);
+      setCoverPop(null);
     };
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
-  }, [iconPicker, topMenu, themePop]);
+  }, [iconPicker, topMenu, themePop, coverPop]);
 
   const toggleFavorite = (id: string) => {
     setFavorites((prev) => {
@@ -270,6 +333,55 @@ export default function App() {
     await storage.updatePage(selectedId, { icon });
     setIconPicker(null);
   };
+
+  const setPageCover = async (cover: string | null) => {
+    if (!selectedId) return;
+    setPages((prev) =>
+      prev.map((p) => (p.id === selectedId ? { ...p, cover } : p)),
+    );
+    await storage.updatePage(selectedId, { cover });
+    setCoverPop(null);
+  };
+
+  /** 上传封面：canvas 压缩限宽 1600 后存本地库（data URL 随页面元数据）。 */
+  const onCoverFile = (file: File) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const scale = Math.min(1, 1600 / img.naturalWidth);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.naturalWidth * scale);
+      canvas.height = Math.round(img.naturalHeight * scale);
+      canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
+      void setPageCover(canvas.toDataURL("image/jpeg", 0.82));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      showToast("这张图片读不出来，换一张试试");
+    };
+    img.src = url;
+  };
+
+  const setPageTags = async (tags: string[]) => {
+    if (!selectedId) return;
+    setPages((prev) =>
+      prev.map((p) => (p.id === selectedId ? { ...p, tags } : p)),
+    );
+    await storage.updatePage(selectedId, { tags });
+  };
+
+  /* 反链真数据：打开面板/切页/保存落盘后刷新 */
+  useEffect(() => {
+    if (!selectedId || railPanel !== "backlinks" || saveState !== "saved") return;
+    let cancelled = false;
+    void storage.getBacklinks(selectedId).then((rows) => {
+      if (!cancelled) setBacklinks(rows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, railPanel, saveState]);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= 720);
@@ -756,7 +868,29 @@ export default function App() {
               });
             }}
           >
-            <div className="editor-wrap">
+            {selected.cover && (
+              <div className="page-cover" style={coverStyle(selected.cover)}>
+                <div className="cover-actions">
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                      setCoverPop({ x: rect.right - 340, y: rect.bottom + 6 });
+                    }}
+                  >
+                    更换封面
+                  </button>
+                  <button onClick={() => void setPageCover(null)}>移除</button>
+                </div>
+              </div>
+            )}
+            <div
+              className={
+                "editor-wrap" +
+                (selected.cover ? " has-cover" : "") +
+                (selected.icon ? " has-icon" : "")
+              }
+            >
               <div className="title-controls">
                 <button
                   onClick={(e) => {
@@ -767,8 +901,15 @@ export default function App() {
                 >
                   <Smile size={16} strokeWidth={1.8} /> {selected.icon ? "更换图标" : "添加图标"}
                 </button>
-                <button disabled title="封面图在 M1 落地">
-                  <ImageIcon size={16} strokeWidth={1.8} /> 添加封面
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                    setCoverPop({ x: rect.left, y: rect.bottom + 6 });
+                  }}
+                >
+                  <ImageIcon size={16} strokeWidth={1.8} />{" "}
+                  {selected.cover ? "更换封面" : "添加封面"}
                 </button>
                 <button disabled title="评论在二期落地">
                   <MessageSquare size={15} /> 添加评论
@@ -815,10 +956,116 @@ export default function App() {
                   }
                 }}
               />
+              <div className="page-props">
+                <button
+                  className="props-toggle"
+                  aria-expanded={propsOpen}
+                  onClick={() => {
+                    setPropsOpen((v) => {
+                      localStorage.setItem("xx-props-open", v ? "0" : "1");
+                      return !v;
+                    });
+                  }}
+                >
+                  {propsOpen ? (
+                    <ChevronUp size={14} strokeWidth={1.8} />
+                  ) : (
+                    <ChevronDown size={14} strokeWidth={1.8} />
+                  )}
+                  属性
+                </button>
+                {propsOpen && (
+                  <div className="props-rows">
+                    <div className="prop-row">
+                      <span className="prop-name">
+                        <Hash size={15} strokeWidth={1.8} /> 标签
+                      </span>
+                      <span className="prop-value tag-editor">
+                        {(selected.tags ?? []).map((tag) => {
+                          const [bg, fg] = tagColor(tag);
+                          return (
+                            <span
+                              key={tag}
+                              className="tag-chip"
+                              style={{ background: bg, color: fg }}
+                            >
+                              {tag}
+                              <button
+                                aria-label={`删除标签 ${tag}`}
+                                title="删除标签"
+                                onClick={() =>
+                                  void setPageTags(
+                                    (selected.tags ?? []).filter((t) => t !== tag),
+                                  )
+                                }
+                              >
+                                <X size={12} strokeWidth={2} />
+                              </button>
+                            </span>
+                          );
+                        })}
+                        <input
+                          className="tag-input"
+                          placeholder={(selected.tags ?? []).length ? "" : "添加标签，回车确认"}
+                          value={tagDraft}
+                          aria-label="添加标签"
+                          onChange={(e) => setTagDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
+                            if (e.key === "Enter" || e.key === ",") {
+                              e.preventDefault();
+                              const tag = tagDraft.trim().replace(/,$/, "");
+                              if (tag && !(selected.tags ?? []).includes(tag)) {
+                                void setPageTags([...(selected.tags ?? []), tag]);
+                              }
+                              setTagDraft("");
+                            } else if (
+                              e.key === "Backspace" &&
+                              !tagDraft &&
+                              (selected.tags ?? []).length
+                            ) {
+                              void setPageTags((selected.tags ?? []).slice(0, -1));
+                            }
+                          }}
+                        />
+                      </span>
+                    </div>
+                    <div className="prop-row">
+                      <span className="prop-name">
+                        <Calendar size={15} strokeWidth={1.8} /> 创建时间
+                      </span>
+                      <span className="prop-value">{formatTime(selected.createdAt)}</span>
+                    </div>
+                    <div className="prop-row">
+                      <span className="prop-name">
+                        <Clock size={15} strokeWidth={1.8} /> 更新时间
+                      </span>
+                      <span className="prop-value">
+                        {formatTime(
+                          Math.max(selected.updatedAt, pageStats.docUpdatedAt ?? 0),
+                        )}
+                      </span>
+                    </div>
+                    <div className="prop-row">
+                      <span className="prop-name">
+                        <Type size={15} strokeWidth={1.8} /> 字数
+                      </span>
+                      <span className="prop-value">
+                        {pageStats.chars.toLocaleString("zh-CN")} 字 · {pageStats.blocks} 块
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
               <EditorPane
                 key={selected.id}
                 dark={resolvedTheme === "dark"}
                 pageId={selected.id}
+                pages={pages}
+                onNavigate={(id) => {
+                  setSelectedId(id);
+                  setDrawerOpen(false);
+                }}
                 initialContent={docContent}
                 onChange={handleDocChange}
                 onHeadings={setHeadings}
@@ -860,7 +1107,7 @@ export default function App() {
               ? headings.length > 0
                 ? `共 ${headings.length} 个标题`
                 : "暂无标题"
-              : "0 个页面引用本页"}
+              : `${backlinks.length} 个页面引用本页`}
           </div>
           <div className="panel-body">
             {railPanel === "outline" ? (
@@ -894,12 +1141,12 @@ export default function App() {
                   </button>
                 ))
               )
-            ) : (
+            ) : backlinks.length === 0 ? (
               <div className="panel-empty">
                 <div className="tile">
                   <Link2 size={20} strokeWidth={1.7} />
                 </div>
-                <p>还没有页面引用本页。双链与反链在 M1 落地，届时这里会列出来源页面与引用上下文。</p>
+                <p>还没有页面引用本页。在其他页面里链接到本页后，这里会列出来源页面与引用上下文。</p>
                 <div className="panel-steps">
                   <div className="steps-title">如何引用本页</div>
                   <ol>
@@ -912,7 +1159,26 @@ export default function App() {
                     <li>引用后自动出现在这里</li>
                   </ol>
                 </div>
-                <span className="hint">双链 M1 落地</span>
+              </div>
+            ) : (
+              <div className="backlink-list">
+                {backlinks.map((b) => (
+                  <button
+                    key={b.pageId}
+                    className="backlink-item"
+                    title={b.title || "无标题"}
+                    onClick={() => setSelectedId(b.pageId)}
+                  >
+                    <span className="b-head">
+                      <span className="b-icon">
+                        {b.icon ?? <FileText size={15} strokeWidth={1.8} />}
+                      </span>
+                      <span className="b-title">{b.title || "无标题"}</span>
+                      <span className="b-time">{formatTime(b.updatedAt)}</span>
+                    </span>
+                    {b.snippet && <span className="b-snippet">{b.snippet}</span>}
+                  </button>
+                ))}
               </div>
             )}
             {recentPages.length > 0 && (
@@ -1034,6 +1300,63 @@ export default function App() {
               )}
             </button>
           ))}
+        </div>
+      )}
+
+      {/* 封面选择：内置渐变库 + 上传本地图片 */}
+      {coverPop && selected && (
+        <div
+          className="cover-pop"
+          style={{
+            left: Math.max(8, Math.min(coverPop.x, window.innerWidth - 356)),
+            top: Math.min(coverPop.y, window.innerHeight - 340),
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="cover-pop-head">
+            <span>封面</span>
+            <button
+              className="cover-upload-btn"
+              onClick={() => coverFileRef.current?.click()}
+            >
+              <Upload size={14} strokeWidth={1.8} /> 上传图片
+            </button>
+          </div>
+          <div className="cover-grid">
+            {COVER_PRESETS.map((c) => (
+              <button
+                key={c.id}
+                className={
+                  "cover-swatch" +
+                  (selected.cover === `preset:${c.id}` ? " active" : "")
+                }
+                style={{ background: c.css }}
+                title={c.name}
+                aria-label={`封面 ${c.name}`}
+                onClick={() => void setPageCover(`preset:${c.id}`)}
+              />
+            ))}
+          </div>
+          {selected.cover && (
+            <button
+              className="cover-remove"
+              onClick={() => void setPageCover(null)}
+            >
+              移除封面
+            </button>
+          )}
+          <input
+            ref={coverFileRef}
+            type="file"
+            accept="image/*"
+            hidden
+            aria-label="上传封面图片"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onCoverFile(file);
+              e.target.value = "";
+            }}
+          />
         </div>
       )}
 

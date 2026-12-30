@@ -24,6 +24,13 @@ export interface PageMeta {
   title: string;
   /** 页面图标（emoji 或内置标识），可空。 */
   icon: string | null;
+  /**
+   * 页头封面：`preset:<id>` 内置渐变/纯色，或 `data:image/...` 上传图
+   * （客户端压缩限宽后存本地库）；null 表示无封面。
+   */
+  cover: string | null;
+  /** 页面标签（属性行多选 chip）。 */
+  tags: string[];
   /** 同级排序键，数值越小越靠前。 */
   sortOrder: number;
   createdAt: number;
@@ -56,9 +63,21 @@ export interface CreatePageInput {
 export interface PagePatch {
   title?: string;
   icon?: string | null;
+  cover?: string | null;
+  tags?: string[];
   parentId?: string | null;
   sortOrder?: number;
   deletedAt?: number | null;
+}
+
+/** 反向链接一条：引用本页的来源页面 + 引用处上下文片段。 */
+export interface Backlink {
+  pageId: string;
+  title: string;
+  icon: string | null;
+  /** 引用所在块的纯文本（页面链接以目标标题呈现）。 */
+  snippet: string;
+  updatedAt: number;
 }
 
 /**
@@ -88,6 +107,12 @@ export interface Storage {
    * 索引由实现内部增量维护（保存/改名/删除时更新），调用方只管查。
    */
   searchPages(query: string, limit?: number): Promise<SearchHit[]>;
+
+  /**
+   * 反向链接：列出正文里以双链 [[ / @ 提及引用本页的来源页面。
+   * 关系由实现内部在保存时从文档提取增量维护；已删除来源不返回。
+   */
+  getBacklinks(pageId: string): Promise<Backlink[]>;
 }
 
 /** 搜索命中：高亮区间相对 title / snippet 字符串。 */

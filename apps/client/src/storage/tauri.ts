@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  Backlink,
   CreatePageInput,
   PageDoc,
   PageMeta,
@@ -63,7 +64,12 @@ export class TauriStorage implements Storage {
     await invoke("update_workspace", { patch });
   }
   async listPages(workspaceId: string): Promise<PageMeta[]> {
-    const pages = await invoke<PageMeta[]>("list_pages", { workspaceId });
+    const raw = await invoke<PageMeta[]>("list_pages", { workspaceId });
+    const pages = raw.map((p) => ({
+      ...p,
+      cover: p.cover ?? null,
+      tags: Array.isArray(p.tags) ? p.tags : [],
+    }));
     for (const p of pages) this.metaCache.set(p.id, p);
     return pages;
   }
@@ -141,6 +147,12 @@ export class TauriStorage implements Storage {
         updatedAt: record.updatedAt,
       },
     });
+  }
+
+  async getBacklinks(pageId: string): Promise<Backlink[]> {
+    // 等增量索引/关系刷新落盘再查（save_page_doc 在 Rust 侧同步提取出链）
+    await Promise.all([...this.pendingWork]);
+    return invoke("get_backlinks", { pageId });
   }
 
   async searchPages(query: string, limit = 20): Promise<SearchHit[]> {

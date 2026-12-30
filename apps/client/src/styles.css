@@ -2305,3 +2305,347 @@ button.crumb:hover {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------- M1a：双链 / 封面 / 属性行 / 反链 ---------- */
+
+/* 双链内联：图标+标题，底线弱、hover 底（Notion 提及式） */
+.page-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 3px;
+  margin: 0 1px;
+  border-radius: 4px;
+  color: var(--xx-ink);
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: inset 0 -1px 0 var(--xx-border-strong);
+  transition: background-color 120ms ease;
+  user-select: none;
+  vertical-align: baseline;
+}
+.page-link:hover {
+  background: var(--xx-hover-strong);
+}
+.page-link-icon {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.92em;
+  line-height: 1;
+  color: var(--xx-ink-soft);
+}
+.page-link.dead {
+  color: var(--xx-ink-faint);
+  font-weight: 400;
+  cursor: default;
+  box-shadow: none;
+  text-decoration: line-through;
+  text-decoration-color: var(--xx-ink-ghost);
+}
+.page-link.dead:hover {
+  background: none;
+}
+.link-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--xx-ink-soft);
+}
+
+/* 封面：全幅 200px，hover 右下显更换/移除（Notion 式） */
+.page-cover {
+  position: relative;
+  height: 200px;
+  flex: none;
+}
+.cover-actions {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--xx-bg-raised);
+  box-shadow: var(--xx-shadow-menu);
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.page-cover:hover .cover-actions,
+.cover-actions:focus-within {
+  opacity: 1;
+}
+.cover-actions button {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--xx-ink-soft);
+}
+.cover-actions button:hover {
+  background: var(--xx-hover);
+  color: var(--xx-ink);
+}
+/* 有封面时图标压封面下缘（Notion 叠放，无底色），控件行让到图标右侧 */
+.editor-wrap.has-cover {
+  padding-top: 0;
+}
+.editor-wrap.has-cover .title-controls {
+  margin-top: 12px;
+}
+.editor-wrap.has-cover.has-icon .title-controls {
+  margin-left: 68px;
+  margin-bottom: -26px;
+}
+.editor-wrap.has-cover .page-icon-big {
+  margin-top: -42px;
+  position: relative;
+  z-index: 1;
+}
+.editor-wrap.has-cover .page-icon-big:hover {
+  background: var(--xx-hover);
+}
+
+/* 封面选择浮层 */
+.cover-pop {
+  position: fixed;
+  z-index: 90;
+  width: 340px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--xx-bg-raised);
+  box-shadow: var(--xx-shadow-modal);
+  animation: xx-pop 140ms var(--xx-ease);
+}
+.cover-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--xx-ink-soft);
+}
+.cover-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--xx-ink-soft);
+  border: 1px solid var(--xx-border);
+}
+.cover-upload-btn:hover {
+  background: var(--xx-hover);
+  color: var(--xx-ink);
+}
+.cover-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.cover-swatch {
+  height: 44px;
+  border-radius: 8px;
+  border: 1px solid var(--xx-border);
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+.cover-swatch:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--xx-shadow-btn);
+}
+.cover-swatch.active {
+  box-shadow: 0 0 0 2px var(--xx-bg-raised), 0 0 0 4px var(--xx-cinnabar);
+}
+.cover-remove {
+  width: 100%;
+  height: 30px;
+  margin-top: 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--xx-ink-soft);
+}
+.cover-remove:hover {
+  background: var(--xx-hover);
+  color: var(--xx-cinnabar);
+}
+
+/* 属性行：左名弱灰图标、右值，Notion 数据库属性式 */
+.page-props {
+  margin: 2px 0 14px;
+  border-bottom: 1px solid var(--xx-border);
+  padding-bottom: 10px;
+}
+.props-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 6px 0 2px;
+  margin-left: -2px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--xx-ink-faint);
+}
+.props-toggle:hover {
+  background: var(--xx-hover);
+  color: var(--xx-ink-soft);
+}
+.props-rows {
+  margin-top: 2px;
+}
+.prop-row {
+  display: flex;
+  align-items: flex-start;
+  min-height: 32px;
+  padding: 3px 0;
+}
+.prop-name {
+  flex: none;
+  width: 132px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px 4px 2px;
+  font-size: 13.5px;
+  color: var(--xx-ink-faint);
+}
+.prop-value {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--xx-ink);
+  font-variant-numeric: tabular-nums;
+}
+.tag-editor {
+  flex: 0 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  border-radius: 6px;
+}
+.tag-editor:focus-within {
+  background: var(--xx-hover);
+}
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 4px 0 8px;
+  border-radius: 5px;
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.tag-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: inherit;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+.tag-chip:hover button {
+  opacity: 0.75;
+}
+.tag-chip button:hover {
+  opacity: 1;
+  background: rgba(55, 53, 47, 0.1);
+}
+.tag-input {
+  flex: 0 1 130px;
+  min-width: 60px;
+  height: 22px;
+  border: none;
+  outline: none;
+  background: none;
+  font-size: 14px;
+  color: var(--xx-ink);
+}
+.tag-input::placeholder {
+  color: var(--xx-ink-ghost);
+}
+
+/* 反链列表 */
+.backlink-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.backlink-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: var(--xx-radius);
+  transition: background-color 120ms ease;
+}
+.backlink-item:hover {
+  background: var(--xx-hover);
+}
+.b-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.b-icon {
+  display: inline-flex;
+  flex: none;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--xx-ink-soft);
+}
+.b-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--xx-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.b-time {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--xx-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+.b-snippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 3px;
+  padding-left: 21px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--xx-ink-soft);
+}
+
+@media (max-width: 720px) {
+  .page-cover {
+    height: 140px;
+  }
+  .editor-wrap.has-cover .page-icon-big {
+    margin-top: -34px;
+  }
+  .prop-name {
+    width: 104px;
+  }
+  .cover-pop {
+    width: calc(100vw - 24px);
+  }
+}

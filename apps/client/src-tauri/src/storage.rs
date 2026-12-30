@@ -35,6 +35,10 @@ pub struct PageMeta {
     pub parent_id: Option<String>,
     pub title: String,
     pub icon: Option<String>,
+    /// 封面：preset:<id> 或 data URL（M1a）
+    pub cover: Option<String>,
+    /// 标签 JSON 数组（M1a）
+    pub tags: Vec<String>,
     pub sort_order: f64,
     pub created_at: i64,
     pub updated_at: i64,
@@ -155,6 +159,25 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate v2: {e}"))?;
     }
+    if version < 3 {
+        conn.execute_batch(
+            "BEGIN;
+             -- M1a：封面/标签 + 双链关系表（保存时从文档提取维护）
+             ALTER TABLE pages ADD COLUMN cover TEXT;
+             ALTER TABLE pages ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';
+             CREATE TABLE page_links (
+                 source_id TEXT NOT NULL,
+                 target_id TEXT NOT NULL,
+                 context TEXT NOT NULL DEFAULT '',
+                 PRIMARY KEY (source_id, target_id, context)
+             );
+             CREATE INDEX idx_page_links_target ON page_links(target_id);
+             CREATE INDEX idx_page_links_source ON page_links(source_id);
+             PRAGMA user_version = 3;
+             COMMIT;",
+        )
+        .map_err(|e| format!("migrate v3: {e}"))?;
+    }
     Ok(())
 }
 
@@ -176,6 +199,11 @@ fn row_to_page(row: &rusqlite::Row) -> rusqlite::Result<PageMeta> {
         parent_id: row.get("parent_id")?,
         title: row.get("title")?,
         icon: row.get("icon")?,
+        cover: row.get("cover")?,
+        tags: {
+            let raw: String = row.get("tags_json")?;
+            serde_json::from_str(&raw).unwrap_or_default()
+        },
         sort_order: row.get("sort_order")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
@@ -294,21 +322,25 @@ pub fn create_page(state: State<'_, DbState>, input: CreatePageInput) -> CmdResu
         parent_id: input.parent_id,
         title: input.title.unwrap_or_default(),
         icon: None,
+        cover: None,
+        tags: Vec::new(),
         sort_order: max_order.map(|m| m + 1.0).unwrap_or(0.0),
         created_at: now,
         updated_at: now,
         deleted_at: None,
     };
     conn.execute(
-        "INSERT INTO pages (id, workspace_id, parent_id, title, icon, sort_order,
-                            created_at, updated_at, deleted_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO pages (id, workspace_id, parent_id, title, icon, cover, tags_json,
+                            sort_order, created_at, updated_at, deleted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             page.id,
             page.workspace_id,
             page.parent_id,
             page.title,
             page.icon,
+            page.cover,
+            serde_json::to_string(&page.tags).unwrap_or_else(|_| "[]".to_string()),
             page.sort_order,
             page.created_at,
             page.updated_at,
@@ -324,6 +356,8 @@ pub fn create_page(state: State<'_, DbState>, input: CreatePageInput) -> CmdResu
 pub struct PagePatch {
     pub title: Option<String>,
     pub icon: Option<Option<String>>,
+    pub cover: Option<Option<String>>,
+    pub tags: Option<Vec<String>>,
     pub parent_id: Option<Option<String>>,
     pub sort_order: Option<f64>,
     pub deleted_at: Option<Option<i64>>,
@@ -343,6 +377,12 @@ pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> C
     if let Some(icon) = patch.icon {
         page.icon = icon;
     }
+    if let Some(cover) = patch.cover {
+        page.cover = cover;
+    }
+    if let Some(tags) = patch.tags {
+        page.tags = tags;
+    }
     if let Some(parent_id) = patch.parent_id {
         page.parent_id = parent_id;
     }
@@ -353,12 +393,15 @@ pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> C
         page.deleted_at = deleted_at;
     }
     conn.execute(
-        "UPDATE pages SET title = ?1, icon = ?2, parent_id = ?3, sort_order = ?4,
-                          deleted_at = ?5, updated_at = ?6
-         WHERE id = ?7",
+        "UPDATE pages SET title = ?1, icon = ?2, cover = ?3, tags_json = ?4,
+                          parent_id = ?5, sort_order = ?6, deleted_at = ?7,
+                          updated_at = ?8
+         WHERE id = ?9",
         params![
             page.title,
             page.icon,
+            page.cover,
+            serde_json::to_string(&page.tags).unwrap_or_else(|_| "[]".to_string()),
             page.parent_id,
             page.sort_order,
             page.deleted_at,
@@ -380,6 +423,11 @@ pub fn purge_page(state: State<'_, DbState>, id: String) -> CmdResult<()> {
         .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM search_meta WHERE page_id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM page_links WHERE source_id = ?1 OR target_id = ?1",
+        params![id],
+    )
+    .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM pages WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -408,11 +456,144 @@ pub fn get_page_doc(state: State<'_, DbState>, page_id: String) -> CmdResult<Opt
     }
 }
 
+/// 从 BlockNote 文档 JSON 提取双链（pageLink 内联内容），
+/// 与 TS links.ts 同规则：存 pageId，context 占位符 \u{1} 查询时替换标题。
+fn extract_links(content: &serde_json::Value) -> Vec<(String, String)> {
+    fn inline_text(content: &serde_json::Value) -> String {
+        let mut out = String::new();
+        if let Some(items) = content.as_array() {
+            for item in items {
+                match item.get("type").and_then(|t| t.as_str()) {
+                    Some("pageLink") => out.push('\u{1}'),
+                    _ => {
+                        if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
+                            out.push_str(text);
+                        } else if let Some(inner) = item.get("content") {
+                            out.push_str(&inline_text(inner));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+    fn collect(
+        content: &serde_json::Value,
+        context: &str,
+        out: &mut Vec<(String, String)>,
+    ) {
+        if let Some(items) = content.as_array() {
+            for item in items {
+                if item.get("type").and_then(|t| t.as_str()) == Some("pageLink") {
+                    if let Some(page_id) = item
+                        .get("props")
+                        .and_then(|p| p.get("pageId"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if !page_id.is_empty() {
+                            out.push((page_id.to_string(), context.to_string()));
+                        }
+                    }
+                } else if let Some(inner) = item.get("content") {
+                    collect(inner, context, out);
+                }
+            }
+        }
+    }
+    fn walk(list: &serde_json::Value, out: &mut Vec<(String, String)>) {
+        if let Some(blocks) = list.as_array() {
+            for block in blocks {
+                if let Some(content) = block.get("content") {
+                    if content.is_array() {
+                        let context = inline_text(content).trim().to_string();
+                        collect(content, &context, out);
+                    }
+                }
+                if let Some(children) = block.get("children") {
+                    walk(children, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(content, &mut out);
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Backlink {
+    pub page_id: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub snippet: String,
+    pub updated_at: i64,
+}
+
+#[tauri::command]
+pub fn get_backlinks(state: State<'_, DbState>, page_id: String) -> CmdResult<Vec<Backlink>> {
+    let conn = lock(&state)?;
+    let target_title: String = conn
+        .query_row(
+            "SELECT title FROM pages WHERE id = ?1",
+            params![page_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let target_title = if target_title.is_empty() {
+        "无标题".to_string()
+    } else {
+        target_title
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.id, p.title, p.icon, l.context, p.updated_at
+             FROM page_links l JOIN pages p ON p.id = l.source_id
+             WHERE l.target_id = ?1 AND l.source_id != ?1
+               AND p.deleted_at IS NULL
+             ORDER BY p.updated_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![page_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, title, icon, context, updated_at) = row.map_err(|e| e.to_string())?;
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        out.push(Backlink {
+            page_id: id,
+            title,
+            icon,
+            snippet: context.replace('\u{1}', &target_title),
+            updated_at,
+        });
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 pub fn save_page_doc(state: State<'_, DbState>, doc: PageDoc) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let mut conn = lock(&state)?;
     let content_json = serde_json::to_string(&doc.content).map_err(|e| e.to_string())?;
-    conn.execute(
+    let links = extract_links(&doc.content);
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
         "INSERT INTO page_docs (page_id, content_json, yjs_state, updated_at)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(page_id) DO UPDATE SET
@@ -422,6 +603,20 @@ pub fn save_page_doc(state: State<'_, DbState>, doc: PageDoc) -> CmdResult<()> {
         params![doc.page_id, content_json, doc.yjs_state, doc.updated_at],
     )
     .map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM page_links WHERE source_id = ?1",
+        params![doc.page_id],
+    )
+    .map_err(|e| e.to_string())?;
+    for (target_id, context) in links {
+        tx.execute(
+            "INSERT OR IGNORE INTO page_links (source_id, target_id, context)
+             VALUES (?1, ?2, ?3)",
+            params![doc.page_id, target_id, context],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }
 

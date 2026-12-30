@@ -1,17 +1,97 @@
-import { useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useRef } from "react";
 import {
   SuggestionMenuController,
+  createReactInlineContentSpec,
   getDefaultReactSlashMenuItems,
   useCreateBlockNote,
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
-import { filterSuggestionItems } from "@blocknote/core";
+import {
+  BlockNoteSchema,
+  defaultInlineContentSpecs,
+  filterSuggestionItems,
+} from "@blocknote/core";
+import { FileText } from "lucide-react";
 import { zh } from "@blocknote/core/locales";
 import type { PartialBlock } from "@blocknote/core";
 import "@blocknote/mantine/style.css";
 
+export interface LinkablePage {
+  id: string;
+  title: string;
+  icon: string | null;
+  deletedAt: number | null;
+}
+
+interface PageLinkCtx {
+  pages: Map<string, LinkablePage>;
+  onNavigate: (pageId: string) => void;
+}
+
+/** pageLink 渲染时按 pageId 查当前标题/图标：改名同步、删除变灰都靠它。 */
+const PageLinkContext = createContext<PageLinkCtx>({
+  pages: new Map(),
+  onNavigate: () => undefined,
+});
+
+/**
+ * 双链内联内容（BlockNote 0.59 自定义 inline content）：
+ * 只存 pageId，不存标题快照。content: "none" 为原子节点，
+ * 光标整块跳过、退格整块删除（Notion 提及同款行为）。
+ */
+const pageLinkSpec = createReactInlineContentSpec(
+  {
+    type: "pageLink",
+    propSchema: { pageId: { default: "" } },
+    content: "none",
+  },
+  {
+    render: ({ inlineContent }) => {
+      // eslint-disable-next-line react-hooks/rules-of-hooks
+      const { pages, onNavigate } = useContext(PageLinkContext);
+      const target = pages.get(inlineContent.props.pageId);
+      if (!target || target.deletedAt !== null) {
+        return (
+          <span className="page-link dead" title="目标页面已删除">
+            <FileText size={15} strokeWidth={1.8} />
+            已删除页面
+          </span>
+        );
+      }
+      return (
+        <span
+          className="page-link"
+          role="link"
+          title={target.title || "无标题"}
+          onMouseDown={(e) => {
+            // mousedown 抢在编辑器选区变化前跳转，避免先落光标再跳
+            e.preventDefault();
+            e.stopPropagation();
+            onNavigate(target.id);
+          }}
+        >
+          <span className="page-link-icon">
+            {target.icon ?? <FileText size={15} strokeWidth={1.8} />}
+          </span>
+          {target.title || "无标题"}
+        </span>
+      );
+    },
+  },
+);
+
+const schema = BlockNoteSchema.create({
+  inlineContentSpecs: {
+    ...defaultInlineContentSpecs,
+    pageLink: pageLinkSpec,
+  },
+});
+
 interface Props {
   pageId: string;
+  /** 全部页面（含已删除，双链渲染查状态用）。 */
+  pages: LinkablePage[];
+  onNavigate: (pageId: string) => void;
   /** 深色主题时 BlockNote 切 dark（菜单/工具栏/块底色随之）；暖纸/护眼走 light + CSS 变量。 */
   dark?: boolean;
   /** BlockNote 文档 JSON；null 表示新页面。 */
@@ -60,8 +140,17 @@ SLASH_GROUPS.forEach(({ group, titles }, gi) =>
  * BlockNote 编辑器。key=pageId 由父组件保证切页重建实例，
  * initialContent 只在挂载时读一次。
  */
-export default function EditorPane({ initialContent, onChange, onHeadings, dark }: Props) {
+export default function EditorPane({
+  pageId,
+  pages,
+  onNavigate,
+  initialContent,
+  onChange,
+  onHeadings,
+  dark,
+}: Props) {
   const editor = useCreateBlockNote({
+    schema,
     dictionary: zh,
     initialContent:
       Array.isArray(initialContent) && initialContent.length > 0
@@ -263,8 +352,38 @@ export default function EditorPane({ initialContent, onChange, onHeadings, dark 
     onHeadings(headings);
   };
 
+  /* [[ 与 @ 页面选择：标题过滤、键盘导航由 SuggestionMenu 提供，
+     回车/点击插入 pageLink + 空格（空格让光标能继续打字）。 */
+  const getPageLinkItems = async (query: string) => {
+    const q = query.trim().toLowerCase();
+    return pages
+      .filter((p) => p.deletedAt === null && p.id !== pageId)
+      .filter((p) => !q || (p.title || "无标题").toLowerCase().includes(q))
+      .sort((a, b) => (a.title || "").localeCompare(b.title || "", "zh-CN"))
+      .slice(0, 12)
+      .map((p) => ({
+        title: p.title || "无标题",
+        subtext: "页面",
+        group: "链接到页面",
+        icon: (
+          <span className="link-menu-icon">
+            {p.icon ?? <FileText size={16} strokeWidth={1.7} />}
+          </span>
+        ),
+        onItemClick: () => {
+          editor.insertInlineContent([
+            { type: "pageLink", props: { pageId: p.id } },
+            " ",
+          ] as never);
+        },
+      }));
+  };
+
   return (
     <div data-testid="editor" ref={wrapRef}>
+      <PageLinkContext.Provider
+        value={{ pages: new Map(pages.map((p) => [p.id, p])), onNavigate }}
+      >
       <BlockNoteView
         editor={editor}
         theme={dark ? "dark" : "light"}
@@ -295,7 +414,16 @@ export default function EditorPane({ initialContent, onChange, onHeadings, dark 
             )
           }
         />
+        <SuggestionMenuController
+          triggerCharacter="[["
+          getItems={getPageLinkItems}
+        />
+        <SuggestionMenuController
+          triggerCharacter="@"
+          getItems={getPageLinkItems}
+        />
       </BlockNoteView>
+      </PageLinkContext.Provider>
     </div>
   );
 }

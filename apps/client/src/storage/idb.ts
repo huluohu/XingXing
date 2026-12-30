@@ -1,6 +1,7 @@
 import { openDB, type IDBPDatabase } from "idb";
 import {
   newId,
+  type Backlink,
   type CreatePageInput,
   type PageDoc,
   type PageMeta,
@@ -19,6 +20,23 @@ import {
   titleHighlights,
   type PageIndexRecord,
 } from "../search/core";
+import { LINK_PLACEHOLDER, extractLinks } from "../links";
+
+/** 旧数据补默认值（cover/tags 为 M1a 新增字段，迁移不丢页）。 */
+function normalizePage(page: PageMeta): PageMeta {
+  return {
+    ...page,
+    cover: page.cover ?? null,
+    tags: Array.isArray(page.tags) ? page.tags : [],
+  };
+}
+
+interface LinkRecord {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  context: string;
+}
 
 /** 持久化形态：剥离 terms（靠标题+正文重算，省一半体积）。 */
 function persisted(record: PageIndexRecord): PageIndexRecord {
@@ -51,7 +69,7 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  * - 首次建索引走 Web Worker 全量算，主线程只写库；之后保存/改名/删除增量更新单页。
  */
 const DB_NAME = "xingxing";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 interface TermRecord {
   term: string;
@@ -64,6 +82,7 @@ export class IdbStorage implements Storage {
   private cacheByIdx = new Map<number, PageIndexRecord>();
   private nextIdx = 0;
   private ready: Promise<void> = Promise.resolve();
+  private linksReady: Promise<void> = Promise.resolve();
   private pendingTimers = new Map<string, number>();
   private pendingWork = new Set<Promise<void>>();
 
@@ -80,6 +99,12 @@ export class IdbStorage implements Storage {
           db.createObjectStore("search_terms", { keyPath: "term" });
           db.createObjectStore("search_pages", { keyPath: "pageId" });
           db.createObjectStore("search_meta", { keyPath: "key" });
+        }
+        if (oldVersion < 3) {
+          // 双链关系表：source 页正文引用 target 页（保存时提取维护）
+          const links = db.createObjectStore("page_links", { keyPath: "id" });
+          links.createIndex("by-source", "sourceId");
+          links.createIndex("by-target", "targetId");
         }
       },
     });
@@ -101,6 +126,13 @@ export class IdbStorage implements Storage {
     if (meta?.version !== INDEXER_VERSION || records.length !== alive.length) {
       // 不阻塞首屏：后台建索引，searchPages 时等它完成
       this.ready = this.buildAll(alive);
+    }
+    const linksMeta = (await this.store.get("search_meta", "links")) as
+      | { key: string; version: number }
+      | undefined;
+    if (linksMeta?.version !== 1) {
+      // 旧库无关系表：从全部文档一次性提取（不阻塞首屏）
+      this.linksReady = this.rebuildAllLinks(alive);
     }
   }
 
@@ -292,6 +324,80 @@ export class IdbStorage implements Storage {
     if (old.idx !== undefined) this.cacheByIdx.delete(old.idx);
   }
 
+  /* ---------- 双链关系维护 ---------- */
+
+  private async rebuildAllLinks(alive: PageMeta[]): Promise<void> {
+    const docs = (await this.store.getAll("docs")) as PageDoc[];
+    const aliveIds = new Set(alive.map((p) => p.id));
+    const tx = this.store.transaction("page_links", "readwrite");
+    await tx.objectStore("page_links").clear();
+    for (const doc of docs) {
+      if (!aliveIds.has(doc.pageId)) continue;
+      for (const link of extractLinks(doc.content)) {
+        void tx.objectStore("page_links").put({
+          id: `${doc.pageId}->${link.targetId}->${link.context}`,
+          sourceId: doc.pageId,
+          targetId: link.targetId,
+          context: link.context,
+        } satisfies LinkRecord);
+      }
+    }
+    await tx.done;
+    await this.store.put("search_meta", { key: "links", version: 1 });
+  }
+
+  /** 保存后增量刷新单页的出链（防抖与搜索索引同节奏由调用方触发）。 */
+  private async refreshLinks(pageId: string, content: unknown): Promise<void> {
+    await this.linksReady;
+    const tx = this.store.transaction("page_links", "readwrite");
+    const store = tx.objectStore("page_links");
+    const old = (await store.index("by-source").getAllKeys(pageId)) as string[];
+    for (const key of old) void store.delete(key);
+    for (const link of extractLinks(content)) {
+      void store.put({
+        id: `${pageId}->${link.targetId}->${link.context}`,
+        sourceId: pageId,
+        targetId: link.targetId,
+        context: link.context,
+      } satisfies LinkRecord);
+    }
+    await tx.done;
+  }
+
+  async getBacklinks(pageId: string): Promise<Backlink[]> {
+    await this.linksReady;
+    await this.flushPending();
+    const rows = (await this.store.getAllFromIndex(
+      "page_links",
+      "by-target",
+      pageId,
+    )) as LinkRecord[];
+    const target = (await this.store.get("pages", pageId)) as
+      | PageMeta
+      | undefined;
+    const targetTitle = target?.title || "无标题";
+    const bySource = new Map<string, LinkRecord>();
+    for (const row of rows) {
+      if (row.sourceId === pageId) continue;
+      if (!bySource.has(row.sourceId)) bySource.set(row.sourceId, row);
+    }
+    const out: Backlink[] = [];
+    for (const row of bySource.values()) {
+      const source = (await this.store.get("pages", row.sourceId)) as
+        | PageMeta
+        | undefined;
+      if (!source || source.deletedAt !== null) continue;
+      out.push({
+        pageId: source.id,
+        title: source.title,
+        icon: source.icon,
+        snippet: row.context.split(LINK_PLACEHOLDER).join(targetTitle),
+        updatedAt: source.updatedAt,
+      });
+    }
+    return out.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
   async searchPages(query: string, limit = 20): Promise<SearchHit[]> {
     await this.ready;
     await this.flushPending();
@@ -398,11 +504,12 @@ export class IdbStorage implements Storage {
   }
 
   async listPages(workspaceId: string): Promise<PageMeta[]> {
-    return (await this.store.getAllFromIndex(
+    const pages = (await this.store.getAllFromIndex(
       "pages",
       "by-workspace",
       workspaceId,
     )) as PageMeta[];
+    return pages.map(normalizePage);
   }
 
   async createPage(input: CreatePageInput): Promise<PageMeta> {
@@ -416,6 +523,8 @@ export class IdbStorage implements Storage {
       parentId: input.parentId,
       title: input.title ?? "",
       icon: null,
+      cover: null,
+      tags: [],
       sortOrder: siblings.length
         ? Math.max(...siblings.map((p) => p.sortOrder)) + 1
         : 0,
@@ -442,9 +551,17 @@ export class IdbStorage implements Storage {
   }
 
   async purgePage(id: string): Promise<void> {
-    const tx = this.store.transaction(["pages", "docs"], "readwrite");
+    const tx = this.store.transaction(
+      ["pages", "docs", "page_links"],
+      "readwrite",
+    );
     await tx.objectStore("pages").delete(id);
     await tx.objectStore("docs").delete(id);
+    const linkStore = tx.objectStore("page_links");
+    for (const index of ["by-source", "by-target"] as const) {
+      const keys = (await linkStore.index(index).getAllKeys(id)) as string[];
+      for (const key of keys) void linkStore.delete(key);
+    }
     await tx.done;
     await this.removeFromIndex(id);
   }
@@ -456,5 +573,6 @@ export class IdbStorage implements Storage {
   async savePageDoc(doc: PageDoc): Promise<void> {
     await this.store.put("docs", doc);
     this.scheduleReindex(doc.pageId);
+    await this.refreshLinks(doc.pageId, doc.content);
   }
 }
