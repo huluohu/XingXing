@@ -172,3 +172,13 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:${{ env.TAG }}
             ghcr.io/${{ github.repository }}:latest
+
+  publish-release:
+    name: 转正式发布（全部资产就绪后）
+    needs: [desktop, android, web, docker]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 草稿转正式
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${TAG}" --repo "${{ github.repository }}" --draft=false

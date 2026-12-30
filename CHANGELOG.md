@@ -5,7 +5,7 @@ Cargo.toml 与 tauri.conf.json、前端 `src/version.ts`），发版时一起改
 
 ## 0.1.0 — 2026-12-30
 
-首个可发布基线（M0–M2 + M3a）：
+首个正式版本（M0–M3 + AI/MCP + 二期 P2a–P2c）：
 
 - 单机完整：页面树、BlockNote 块编辑、双链 `[[`/`@` 与反链、封面/属性标签、
   数据库表格视图（七型属性、筛选/排序/分组）、中文全文搜索（bigram+拼音，
@@ -19,3 +19,17 @@ Cargo.toml 与 tauri.conf.json、前端 `src/version.ts`），发版时一起改
   Win/Mac 靠 CI 构建）。
 - 移动端与 PWA：底部导航、编辑键盘工具栏、安全区/手势适配；
   PWA manifest + Service Worker 离线应用壳，可安装到桌面/主屏幕。
+- AI 与集成：AI 写作辅助（BYOK，OpenAI 兼容接口 / Ollama 本地，Key 只存
+  本机；选中菜单润色/扩写/缩写/翻译/续写/总结、斜杠 AI 写作、流式预览）、
+  知识库问答 RAG（BYOK 嵌入、引用来源跳转、无依据明说、未配嵌入降级
+  关键词检索并明示）、MCP Server 双端（服务端远程 `/mcp` API Key 鉴权 +
+  桌面本地 `xingxing mcp` stdio 直连 SQLite）、MCP Client（外部工具桥接、
+  调用前确认）、官方 Skill 包、Webhook（HMAC 签名/重试/投递日志）与
+  数据库自动化规则。
+- 二期功能：数据库四视图（表格/看板/日历/画廊，多视图独立保存）、
+  关联/汇总属性、页面与块级评论（@成员、解决/重开、公开页匿名评论）、
+  网页/公众号剪藏（正文提取、图片转附件、原文快照防失效）、快速记录收件箱。
+- 已知限制：桌面安装包未做 Windows 代码签名与 macOS 公证；Android 为
+  debug 签名（可安装、不能上架）；iOS 无安装包，用 PWA 添加到主屏幕；
+  S3 附件后端预留未启用（附件走本地文件系统）；真实 AI 供应商/Ollama、
+  真实 MCP 客户端、真机移动端尚未实测（协议层 mock/harness 已验）。
