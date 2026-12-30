@@ -9,7 +9,7 @@
     "dev:server": "npm run dev -w @xingxing/server",
     "start:server": "npm run start -w @xingxing/server"
   },
-  "version": "0.0.1",
+  "version": "0.1.0",
   "workspaces": [
     "apps/client",
     "apps/server",

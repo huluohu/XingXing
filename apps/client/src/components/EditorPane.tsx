@@ -115,6 +115,30 @@ interface Props {
   } | null;
   /** 图片/文件上传（联机走服务端附件接口；单机不传，保持本地 data URL）。 */
   uploadFile?: (file: File) => Promise<string>;
+  /** 移动端键盘工具栏拿编辑器实例（切页重建时重新回调，卸载回调 null）。 */
+  onEditorReady?: (editor: MobileEditorApi | null) => void;
+}
+
+/** 移动工具栏用到的编辑器子集（避免把 BlockNote 全类型泄到 App）。 */
+export interface MobileEditorApi {
+  focus: () => void;
+  toggleBold: () => void;
+  toggleItalic: () => void;
+  setBlockType: (
+    type:
+      | "paragraph"
+      | "heading1"
+      | "heading2"
+      | "heading3"
+      | "bulletListItem"
+      | "numberedListItem"
+      | "checkListItem"
+      | "quote"
+      | "codeBlock",
+  ) => void;
+  insertPageLink: (pageId: string) => void;
+  insertImage: (url: string) => void;
+  insertText: (text: string) => void;
 }
 
 /* 斜杠菜单分组（Notion 式）：BlockNote zh 字典的「标题/副标题/基本块/基础/
@@ -166,6 +190,7 @@ export default function EditorPane({
   dark,
   collab,
   uploadFile,
+  onEditorReady,
 }: Props) {
   /* 协作会话随页面创建/销毁（父组件 key=pageId 保证切页重建） */
   const [session] = useState<PageCollab | null>(() =>
@@ -248,6 +273,75 @@ export default function EditorPane({
   }, [editor, pageId]);
   const first = useRef(true);
   const wrapRef = useRef<HTMLDivElement>(null);
+
+  /* 移动工具栏 API：包一层 BlockNote 调用，组合输入中不执行（防 IME 误触） */
+  useEffect(() => {
+    if (!onEditorReady) return;
+    const composing = () =>
+      wrapRef.current?.querySelector("[contenteditable='true']")?.getAttribute(
+        "data-xx-composing",
+      ) === "1";
+    const api: MobileEditorApi = {
+      focus: () => editor.focus(),
+      toggleBold: () => {
+        if (!composing()) editor.toggleStyles({ bold: true });
+      },
+      toggleItalic: () => {
+        if (!composing()) editor.toggleStyles({ italic: true });
+      },
+      setBlockType: (type) => {
+        if (composing()) return;
+        const block = editor.getTextCursorPosition().block;
+        if (type.startsWith("heading")) {
+          editor.updateBlock(block, {
+            type: "heading",
+            props: { level: Number(type.slice(-1)) as 1 | 2 | 3 },
+          } as never);
+        } else {
+          editor.updateBlock(block, { type } as never);
+        }
+        editor.focus();
+      },
+      insertPageLink: (pageId) => {
+        editor.insertInlineContent([
+          { type: "pageLink", props: { pageId } },
+          " ",
+        ] as never);
+        editor.focus();
+      },
+      insertImage: (url) => {
+        const block = editor.getTextCursorPosition().block;
+        editor.insertBlocks(
+          [{ type: "image", props: { url } } as never],
+          block,
+          "after",
+        );
+        editor.focus();
+      },
+      insertText: (text) => {
+        if (!composing()) editor.insertInlineContent(text);
+      },
+    };
+    onEditorReady(api);
+    return () => onEditorReady(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor]);
+
+  /* IME 组合状态标记：工具栏/快捷键据此避让，中文输入不误触 */
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const editable = () =>
+      wrap.querySelector<HTMLElement>("[contenteditable='true']");
+    const onStart = () => editable()?.setAttribute("data-xx-composing", "1");
+    const onEnd = () => editable()?.removeAttribute("data-xx-composing");
+    wrap.addEventListener("compositionstart", onStart);
+    wrap.addEventListener("compositionend", onEnd);
+    return () => {
+      wrap.removeEventListener("compositionstart", onStart);
+      wrap.removeEventListener("compositionend", onEnd);
+    };
+  }, []);
 
   useEffect(() => {
     // 挂载后先报一次大纲（不触发保存）

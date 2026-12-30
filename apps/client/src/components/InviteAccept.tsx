@@ -91,7 +91,7 @@ export default function InviteAccept({ token }: { token: string }) {
               <input placeholder="邮箱" value={email} onChange={(e) => setEmail(e.target.value)} />
               <input type="password" placeholder="密码（至少 8 位）" value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") void submit(); }} />
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
               {error && <p className="err-text">{error}</p>}
               <button className="primary-btn" disabled={busy || !email || password.length < 8}
                 onClick={() => void submit()}>

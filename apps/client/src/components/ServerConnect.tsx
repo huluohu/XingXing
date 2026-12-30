@@ -305,7 +305,7 @@ export default function ServerConnect({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") void submit();
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit();
                 }}
               />
             </label>

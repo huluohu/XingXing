@@ -61,7 +61,12 @@ import SettingsPanel from "./components/SettingsPanel";
 import InviteAccept from "./components/InviteAccept";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
-import EditorPane from "./components/EditorPane";
+import EditorPane, { type MobileEditorApi } from "./components/EditorPane";
+import {
+  MobileBottomNav,
+  MobileEditorToolbar,
+  MobileMeSheet,
+} from "./components/MobileChrome";
 import SearchPalette from "./components/SearchPalette";
 import DatabaseView from "./components/DatabaseView";
 import { contentToHtml } from "./io/markdown";
@@ -329,6 +334,10 @@ function MainApp() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /* M3a 移动端：我的弹层 / 编辑器实例（键盘工具栏）/ 编辑聚焦态 */
+  const [mobileMeOpen, setMobileMeOpen] = useState(false);
+  const [editorApi, setEditorApi] = useState<MobileEditorApi | null>(null);
+  const [editorFocused, setEditorFocused] = useState(false);
   /* M2b 同步状态：事件连接/文档连接/离线队列/在线成员 */
   const [eventsOnline, setEventsOnline] = useState(false);
   const [collabOnline, setCollabOnline] = useState(false);
@@ -507,6 +516,48 @@ function MainApp() {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  /* M3a 移动键盘：visualViewport 算键盘高度，工具栏/底栏随之上移
+     （--xx-kb-offset），真机软键盘不遮工具栏；桌面恒 0。 */
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const apply = () => {
+      const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      document.documentElement.style.setProperty(
+        "--xx-kb-offset",
+        `${kb > 60 ? kb : 0}px`,
+      );
+    };
+    apply();
+    vv.addEventListener("resize", apply);
+    vv.addEventListener("scroll", apply);
+    return () => {
+      vv.removeEventListener("resize", apply);
+      vv.removeEventListener("scroll", apply);
+      document.documentElement.style.removeProperty("--xx-kb-offset");
+    };
+  }, []);
+
+  /* M3a 移动手势：左缘右滑开抽屉（页面树）、抽屉开时左滑关；
+     横向位移占优且 >56px 才触发，不抢纵向滚动与块拖拽。 */
+  const touchRef = useRef<{ x: number; y: number; edge: boolean } | null>(null);
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (!isMobile) return;
+    const t = e.touches[0];
+    touchRef.current = { x: t.clientX, y: t.clientY, edge: t.clientX <= 28 };
+  };
+  const onTouchEnd = (e: React.TouchEvent) => {
+    const start = touchRef.current;
+    touchRef.current = null;
+    if (!isMobile || !start) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+    if (dx > 0 && start.edge && !drawerOpen) setDrawerOpen(true);
+    else if (dx < 0 && drawerOpen) setDrawerOpen(false);
+  };
 
   const saveTimer = useRef<number | null>(null);
   const pendingDoc = useRef<{ pageId: string; content: unknown } | null>(null);
@@ -927,7 +978,11 @@ function MainApp() {
     (drawerOpen ? " drawer-open" : "");
 
   return (
-    <div className={appClass}>
+    <div
+      className={appClass + (isMobile ? " is-mobile" : "")}
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
+    >
       {drawerOpen && <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)} />}
 
       {/* 左栏：Notion 式导航行 + 分组 + 页面树 */}
@@ -1083,11 +1138,9 @@ function MainApp() {
               {THEME_OPTIONS.find((t) => t.id === themeChoice)?.name}
             </span>
           </button>
-          {serverSession && (
-            <button className="foot-row" onClick={() => setSettingsOpen(true)}>
-              <Settings size={16} strokeWidth={1.8} /> 设置
-            </button>
-          )}
+          <button className="foot-row" onClick={() => setSettingsOpen(true)}>
+            <Settings size={16} strokeWidth={1.8} /> 设置
+          </button>
           <button className="foot-row" onClick={() => setConnectOpen(true)}>
             <Cloud size={16} strokeWidth={1.8} />{" "}
             {serverSession
@@ -1254,6 +1307,12 @@ function MainApp() {
           <div
             className="editor-scroll"
             ref={editorScrollRef}
+            onFocus={() => setEditorFocused(true)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setEditorFocused(false);
+              }
+            }}
             onScroll={() => {
               if (scrollRaf.current) return;
               scrollRaf.current = window.requestAnimationFrame(() => {
@@ -1495,6 +1554,7 @@ function MainApp() {
                     ? (file) => linkedStorage.api.uploadAttachment(file)
                     : undefined
                 }
+                onEditorReady={setEditorApi}
               />
               </>
               )}
@@ -1511,8 +1571,32 @@ function MainApp() {
               之后绑定服务端即可多端同步，同一个工作区不用迁移。
             </p>
             <button className="primary-btn" onClick={() => void createPage(null)}>
-              <Plus size={16} /> 新建第一页
+              <Plus size={16} /> {alivePages.length > 0 ? "新建页面" : "新建第一页"}
             </button>
+            {alivePages.length > 0 && (
+              <div className="home-recent">
+                <div className="home-recent-title">最近编辑</div>
+                {[...alivePages]
+                  .filter((p) => p.kind !== "row")
+                  .sort((x, y) => y.updatedAt - x.updatedAt)
+                  .slice(0, 8)
+                  .map((p) => (
+                    <button
+                      key={p.id}
+                      className="home-recent-item"
+                      onClick={() => setSelectedId(p.id)}
+                    >
+                      <span className="home-recent-icon">
+                        {p.icon ?? <FileText size={17} strokeWidth={1.7} />}
+                      </span>
+                      <span className="home-recent-name">{p.title || "无标题"}</span>
+                      <span className="home-recent-time">
+                        {formatTime(p.updatedAt)}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            )}
           </div>
         )}
       </main>
@@ -1729,6 +1813,73 @@ function MainApp() {
           <History size={19} strokeWidth={1.9} />
         </button>
       </nav>
+      )}
+
+      {/* M3a 移动端：底部导航 + 编辑键盘工具栏 + 我的弹层 */}
+      {isMobile && (
+        <MobileBottomNav
+          homeActive={!selectedId}
+          onHome={() => {
+            setSelectedId(null);
+            setDrawerOpen(false);
+            setMobileMeOpen(false);
+          }}
+          onSearch={() => setPaletteOpen(true)}
+          onCreate={() => void createPage(null)}
+          onMe={() => setMobileMeOpen(true)}
+        />
+      )}
+      {isMobile && selected && selected.kind !== "database" && editorFocused && (
+        <MobileEditorToolbar
+          editor={editorApi}
+          pages={alivePages
+            .filter((p) => p.kind !== "row")
+            .map((p) => ({ id: p.id, title: p.title, icon: p.icon }))}
+          currentPageId={selected.id}
+          uploadImage={async (file) => {
+            if (linkedStorage) return linkedStorage.api.uploadAttachment(file);
+            return new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result as string);
+              reader.onerror = () => reject(new Error("read failed"));
+              reader.readAsDataURL(file);
+            });
+          }}
+          toast={showToast}
+        />
+      )}
+      {isMobile && mobileMeOpen && (
+        <MobileMeSheet
+          workspaceName={workspace?.name ?? "狌狌"}
+          syncLabel={
+            !serverSession
+              ? "本地工作区 · 数据只在这台设备"
+              : !eventsOnline
+                ? "离线 · 改动保存在本地"
+                : pendingSync > 0
+                  ? `同步中 · 还剩 ${pendingSync} 项`
+                  : "已同步"
+          }
+          themeName={
+            THEME_OPTIONS.find((t) => t.id === themeChoice)?.name ?? "跟随系统"
+          }
+          serverLabel={
+            serverSession
+              ? serverSession.bound
+                ? "已绑定"
+                : "已连接"
+              : "未连接"
+          }
+          hasServer={Boolean(serverSession)}
+          onClose={() => setMobileMeOpen(false)}
+          onTheme={(el) => {
+            const rect = el.getBoundingClientRect();
+            setThemePop({ x: rect.left, y: rect.top - 8 });
+          }}
+          onConnect={() => setConnectOpen(true)}
+          onSettings={() => setSettingsOpen(true)}
+          toast={showToast}
+        />
       )}
 
       {paletteOpen && (
@@ -1953,9 +2104,9 @@ function MainApp() {
         </>
       )}
 
-      {settingsOpen && serverSession && linkedStorage && workspace && (
+      {settingsOpen && workspace && (
         <SettingsPanel
-          api={linkedStorage.api}
+          api={linkedStorage?.api ?? null}
           workspaceId={workspace.id}
           onClose={() => setSettingsOpen(false)}
           toast={showToast}

@@ -264,6 +264,7 @@ function RenameInput({
       onClick={(e) => e.stopPropagation()}
       onBlur={() => onDone(value.trim())}
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
         if (e.key === "Enter") (e.target as HTMLInputElement).blur();
         if (e.key === "Escape") onDone(initial);
       }}

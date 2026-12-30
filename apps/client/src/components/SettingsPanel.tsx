@@ -1,7 +1,15 @@
-// 设置面板（M2c）：API Key 管理 + 实例管理员后台（用户/注册开关）。
+// 设置面板（M2c API Key/管理员 + M3a 关于/安装）：单机模式只有「关于」页签。
 import { useCallback, useEffect, useState } from "react";
-import { Copy, KeyRound, ShieldCheck, Trash2, X } from "lucide-react";
+import { Copy, Download, Info, KeyRound, ShieldCheck, Trash2, X } from "lucide-react";
 import type { ApiStorage } from "../storage/api";
+import { APP_NAME, APP_VERSION } from "../version";
+import {
+  canInstall,
+  isIosSafari,
+  isStandalone,
+  onInstallAvailabilityChange,
+  promptInstall,
+} from "../pwa";
 
 interface ApiKeyRow {
   id: string; name: string; prefix: string; scope: string;
@@ -13,13 +21,21 @@ interface AdminUser {
 }
 
 export default function SettingsPanel(props: {
-  api: ApiStorage;
+  /** 单机模式为 null：只显示「关于」页签。 */
+  api: ApiStorage | null;
   workspaceId: string;
   onClose: () => void;
   toast: (msg: string) => void;
 }) {
   const { api } = props;
-  const [tab, setTab] = useState<"keys" | "admin">("keys");
+  const [tab, setTab] = useState<"about" | "keys" | "admin">(
+    api ? "keys" : "about",
+  );
+  const [, forceInstall] = useState(0);
+  useEffect(
+    () => onInstallAvailabilityChange(() => forceInstall((v) => v + 1)),
+    [],
+  );
   const [keys, setKeys] = useState<ApiKeyRow[]>([]);
   const [keyName, setKeyName] = useState("");
   const [keyScope, setKeyScope] = useState("read");
@@ -30,12 +46,14 @@ export default function SettingsPanel(props: {
   const [busy, setBusy] = useState(false);
 
   const loadKeys = useCallback(async () => {
+    if (!api) return;
     try {
       const r = await api.call<{ keys: ApiKeyRow[] }>("GET", "/api/api-keys");
       setKeys(r.keys);
     } catch (e) { props.toast((e as Error).message); }
   }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
   const loadAdmin = useCallback(async () => {
+    if (!api) return;
     try {
       const r = await api.call<{ users: AdminUser[] }>("GET", "/api/admin/users");
       setUsers(r.users);
@@ -46,6 +64,7 @@ export default function SettingsPanel(props: {
   useEffect(() => { void loadKeys(); void loadAdmin(); }, [loadKeys, loadAdmin]);
 
   const createKey = async () => {
+    if (!api) return;
     setBusy(true);
     try {
       const r = await api.call<{ secret: string }>("POST", "/api/api-keys", {
@@ -67,15 +86,57 @@ export default function SettingsPanel(props: {
           <button className="icon-btn" aria-label="关闭" onClick={props.onClose}><X size={16} /></button>
         </div>
         <div className="settings-tabs">
-          <button className={tab === "keys" ? "active" : ""} onClick={() => setTab("keys")}>
-            <KeyRound size={14} /> API Key
+          <button className={tab === "about" ? "active" : ""} onClick={() => setTab("about")}>
+            <Info size={14} /> 关于
           </button>
+          {api && (
+            <button className={tab === "keys" ? "active" : ""} onClick={() => setTab("keys")}>
+              <KeyRound size={14} /> API Key
+            </button>
+          )}
           {users && (
             <button className={tab === "admin" ? "active" : ""} onClick={() => setTab("admin")}>
               <ShieldCheck size={14} /> 管理员
             </button>
           )}
         </div>
+
+        {tab === "about" && (
+          <div className="about-pane">
+            <img src="/icon-512.png" alt="" className="about-icon" />
+            <div className="about-name">{APP_NAME}</div>
+            <div className="about-version">版本 {APP_VERSION}</div>
+            <p className="share-hint">
+              本地优先知识库：不注册、不联网功能完整；绑定服务端即可多端同步，
+              同一个工作区不用迁移。
+            </p>
+            {!isStandalone() && (
+              <button
+                className="primary-btn"
+                onClick={() => {
+                  if (canInstall()) {
+                    void promptInstall().then((ok) =>
+                      props.toast(ok ? "已安装到桌面" : "已取消安装"),
+                    );
+                  } else if (isIosSafari()) {
+                    props.toast("点浏览器分享按钮，选择「添加到主屏幕」");
+                  } else {
+                    props.toast("在浏览器菜单里选择「安装应用 / 添加到主屏幕」");
+                  }
+                }}
+              >
+                <Download size={15} /> 安装到桌面
+              </button>
+            )}
+            {isStandalone() && (
+              <p className="share-hint">已作为应用安装，离线可打开，数据保存在本机。</p>
+            )}
+            <p className="share-hint">
+              检查更新：发布渠道（GitHub Release / 应用商店）就绪后开启自动更新，
+              当前版本请手动更新。
+            </p>
+          </div>
+        )}
 
         {tab === "keys" && (
           <div>
@@ -118,7 +179,7 @@ export default function SettingsPanel(props: {
                   </span>
                   {!k.revoked && (
                     <button className="icon-btn" aria-label="吊销" title="吊销"
-                      onClick={() => void api.call("DELETE", `/api/api-keys/${k.id}`).then(loadKeys)}>
+                      onClick={() => void api?.call("DELETE", `/api/api-keys/${k.id}`).then(loadKeys)}>
                       <Trash2 size={15} />
                     </button>
                   )}
@@ -136,7 +197,7 @@ export default function SettingsPanel(props: {
               <button
                 className={"switch" + (regOpen ? " on" : "")}
                 role="switch" aria-checked={Boolean(regOpen)} aria-label="开放注册开关"
-                onClick={() => void api.call("PUT", "/api/admin/settings", { registrationOpen: !regOpen })
+                onClick={() => void api?.call("PUT", "/api/admin/settings", { registrationOpen: !regOpen })
                   .then(() => { setRegOpen(!regOpen); props.toast(!regOpen ? "已开放注册" : "已关闭注册（邀请仍可注册）"); })}
               ><span /></button>
             </div>
@@ -152,7 +213,7 @@ export default function SettingsPanel(props: {
                   </span>
                   {!u.isAdmin && (
                     <button className="ghost-btn small"
-                      onClick={() => void api.call("PATCH", `/api/admin/users/${u.id}`, { disabled: !u.disabled })
+                      onClick={() => void api?.call("PATCH", `/api/admin/users/${u.id}`, { disabled: !u.disabled })
                         .then(() => { props.toast(u.disabled ? "已启用" : "已禁用"); return loadAdmin(); })
                         .catch((e) => props.toast((e as Error).message))}>
                       {u.disabled ? "启用" : "禁用"}
