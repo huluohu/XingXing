@@ -4645,3 +4645,384 @@ td.db-cell .db-checkbox {
   .settings-tabs { overflow-x: auto; }
   .settings-tabs button { flex: none; }
 }
+
+/* ---------- 数据库多视图（P2a：看板/日历/画廊/关联/汇总） ---------- */
+.db-view-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.db-view-tabs::-webkit-scrollbar { display: none; }
+.db-view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 14px;
+  color: var(--xx-ink-soft);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  cursor: pointer;
+  white-space: nowrap;
+  border-radius: 6px 6px 0 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+.db-view-tab:hover { background: var(--xx-hover); color: var(--xx-ink); }
+.db-view-tab.active {
+  font-weight: 500;
+  color: var(--xx-ink);
+  border-bottom-color: var(--xx-ink);
+}
+.db-view-menu-btn {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--xx-ink-faint);
+}
+.db-view-menu-btn:hover { background: var(--xx-hover-strong); color: var(--xx-ink); }
+.db-view-rename {
+  width: 96px;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  outline: 2px solid var(--xx-cinnabar);
+  outline-offset: -2px;
+  border-radius: 4px;
+  background: var(--xx-bg-input);
+  font: inherit;
+  font-size: 14px;
+  color: var(--xx-ink);
+}
+.db-view-add {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 30px;
+  align-self: center;
+  border-radius: var(--xx-radius-sm);
+  color: var(--xx-ink-faint);
+}
+.db-view-add:hover { background: var(--xx-hover); color: var(--xx-ink); }
+.db-menu-note { margin-left: auto; font-size: 12px; color: var(--xx-ink-faint); }
+.db-view-empty {
+  padding: 40px 0;
+  text-align: center;
+  color: var(--xx-ink-faint);
+  font-size: 14px;
+}
+
+/* 看板 */
+.db-kanban {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  overflow-x: auto;
+  margin: 0 -44px;
+  padding: 16px 44px 8px;
+  scrollbar-width: thin;
+}
+.db-kanban-col {
+  flex: 0 0 272px;
+  width: 272px;
+  border-radius: 10px;
+  padding: 4px 4px 8px;
+  transition: background 120ms ease;
+}
+.db-kanban-col.drop { background: var(--xx-hover); outline: 1.5px dashed var(--xx-cinnabar); outline-offset: -1.5px; }
+.db-kanban-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 6px;
+}
+.db-kanban-add {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--xx-ink-faint);
+  opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+.db-kanban-col:hover .db-kanban-add { opacity: 1; }
+.db-kanban-add:hover { background: var(--xx-hover-strong); color: var(--xx-ink); }
+.db-kanban-cards { display: flex; flex-direction: column; gap: 8px; min-height: 12px; }
+.db-card {
+  background: var(--xx-bg-raised);
+  border: 1px solid var(--xx-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.05);
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+.db-card:hover { background: var(--xx-table-hover); box-shadow: 0 2px 8px rgba(15, 15, 15, 0.08); }
+.db-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--xx-ink);
+  overflow-wrap: anywhere;
+}
+.db-card-props {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  align-items: center;
+}
+.db-card-prop {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--xx-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.db-kanban-empty {
+  padding: 10px 6px;
+  font-size: 13px;
+  color: var(--xx-ink-ghost);
+}
+.db-kanban-new {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 32px;
+  margin-top: 6px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  color: var(--xx-ink-faint);
+  text-align: left;
+}
+.db-kanban-new:hover { background: var(--xx-hover); color: var(--xx-ink-soft); }
+
+/* 日历 */
+.db-calendar { padding-top: 14px; }
+.db-cal-head { display: flex; align-items: center; gap: 4px; margin-bottom: 10px; }
+.db-cal-title { font-size: 16px; font-weight: 600; color: var(--xx-ink); }
+.db-cal-nav, .db-cal-today {
+  display: grid;
+  place-items: center;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--xx-ink-soft);
+}
+.db-cal-nav:hover, .db-cal-today:hover { background: var(--xx-hover); color: var(--xx-ink); }
+.db-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  border-bottom: 1px solid var(--xx-border-strong);
+}
+.db-cal-weekdays span {
+  padding: 6px 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--xx-ink-faint);
+}
+.db-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); }
+.db-cal-cell {
+  min-height: 104px;
+  padding: 6px;
+  border-bottom: 1px solid var(--xx-border);
+  border-right: 1px solid var(--xx-border);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+  transition: background 120ms ease;
+}
+.db-cal-cell:nth-child(7n) { border-right: none; }
+.db-cal-cell:hover { background: var(--xx-table-hover); }
+.db-cal-cell.out { opacity: 0.42; }
+.db-cal-day {
+  align-self: flex-start;
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 50%;
+  font-size: 13px;
+  color: var(--xx-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.db-cal-cell.today .db-cal-day {
+  background: var(--xx-cinnabar);
+  color: #fff;
+  font-weight: 600;
+}
+.db-cal-event {
+  display: block;
+  width: 100%;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.db-cal-event:hover { filter: brightness(0.97); }
+.db-cal-more { font-size: 12px; color: var(--xx-ink-faint); padding-left: 4px; }
+.db-cal-nodate { padding: 10px 2px; font-size: 13px; color: var(--xx-ink-faint); }
+
+/* 画廊 */
+.db-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 16px;
+  padding-top: 16px;
+}
+.db-gallery-card {
+  border: 1px solid var(--xx-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--xx-bg-raised);
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.05);
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+.db-gallery-card:hover { background: var(--xx-table-hover); box-shadow: 0 4px 14px rgba(15, 15, 15, 0.09); }
+.db-gallery-cover {
+  height: 120px;
+  background: var(--xx-side);
+  display: grid;
+  place-items: center;
+}
+.db-gallery-cover-icon { color: var(--xx-ink-ghost); font-size: 30px; }
+.db-gallery-body { padding: 10px 12px 12px; }
+.db-gallery-new {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 120px;
+  border: 1.5px dashed var(--xx-border-strong);
+  border-radius: 10px;
+  font-size: 14px;
+  color: var(--xx-ink-faint);
+}
+.db-gallery-new:hover { background: var(--xx-hover); color: var(--xx-ink-soft); }
+
+/* 关联/汇总 */
+.db-relation-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px 0 5px;
+  border-radius: 5px;
+  background: var(--xx-hover);
+  color: var(--xx-ink);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.db-relation-icon { display: inline-flex; color: var(--xx-ink-faint); font-size: 13px; }
+.db-rollup { font-weight: 500; }
+.db-relation-editor { width: 300px; max-width: calc(100vw - 24px); }
+.db-relation-search {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  margin: 4px 0 6px;
+  border: 1px solid var(--xx-border-strong);
+  border-radius: var(--xx-radius-sm);
+  background: var(--xx-bg-input);
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--xx-ink);
+  outline: none;
+}
+.db-relation-search:focus { border-color: var(--xx-cinnabar); }
+.db-relation-list { max-height: 280px; overflow-y: auto; scrollbar-width: thin; }
+.db-relation-row { display: flex; align-items: center; }
+.db-relation-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 14px;
+  color: var(--xx-ink);
+  text-align: left;
+}
+.db-relation-main:hover { background: var(--xx-hover); }
+.db-relation-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-relation-open {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  color: var(--xx-ink-faint);
+  opacity: 0;
+}
+.db-relation-row:hover .db-relation-open { opacity: 1; }
+.db-relation-open:hover { background: var(--xx-hover-strong); color: var(--xx-ink); }
+.db-rollup-config { width: 320px; }
+.db-rollup-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px;
+  font-size: 13.5px;
+  color: var(--xx-ink-soft);
+}
+.db-rollup-field span { width: 64px; flex: none; }
+.db-rollup-field select {
+  flex: 1;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--xx-border-strong);
+  border-radius: var(--xx-radius-sm);
+  background: var(--xx-bg-input);
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--xx-ink);
+}
+.db-rollup-create {
+  width: 100%;
+  height: 34px;
+  margin-top: 8px;
+  border-radius: var(--xx-radius-sm);
+  background: var(--xx-cinnabar);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+}
+.db-rollup-create:disabled { opacity: 0.45; cursor: default; }
+
+/* 移动端：看板横滑、日历可读、工具栏可滚 */
+@media (max-width: 720px) {
+  .db-toolbar { overflow-x: auto; scrollbar-width: none; }
+  .db-toolbar::-webkit-scrollbar { display: none; }
+  .db-tool-btn span { display: none; }
+  .db-kanban { margin: 0 -16px; padding: 14px 16px 8px; }
+  .db-kanban-col { flex-basis: 78vw; width: 78vw; }
+  .db-cal-cell { min-height: 76px; padding: 4px; }
+  .db-cal-event { font-size: 11.5px; padding: 2px 5px; }
+  .db-gallery { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .db-gallery-cover { height: 88px; }
+}

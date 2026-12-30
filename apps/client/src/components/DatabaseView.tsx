@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownWideNarrow,
+  ArrowLeftRight,
+  CalendarDays,
+  ChevronLeft,
+  Copy,
+  LayoutGrid,
+  Sigma,
+  SquareKanban,
   ArrowUpDown,
   ArrowUpWideNarrow,
   Calendar,
@@ -29,9 +36,15 @@ import {
 } from "lucide-react";
 import {
   newId,
+  normalizeDatabaseDef,
   type CellValue,
   type DatabaseDef,
+  type DatabaseData,
   type DatabaseRow,
+  type DbView,
+  type DbViewType,
+  type PageMeta,
+  type RollupAggregation,
   type DbFilter,
   type FilterOp,
   type PropertyDef,
@@ -67,6 +80,41 @@ const TYPE_META: Record<
     icon: <SquareCheckBig size={15} strokeWidth={1.8} />,
   },
   url: { name: "链接", icon: <Link2 size={15} strokeWidth={1.8} /> },
+  relation: { name: "关联", icon: <ArrowLeftRight size={15} strokeWidth={1.8} /> },
+  rollup: { name: "汇总", icon: <Sigma size={15} strokeWidth={1.8} /> },
+};
+
+const VIEW_META: Record<DbViewType, { name: string; icon: React.ReactNode }> = {
+  table: { name: "表格", icon: <Table2 size={16} strokeWidth={1.8} /> },
+  kanban: { name: "看板", icon: <SquareKanban size={16} strokeWidth={1.8} /> },
+  calendar: { name: "日历", icon: <CalendarDays size={16} strokeWidth={1.8} /> },
+  gallery: { name: "画廊", icon: <LayoutGrid size={16} strokeWidth={1.8} /> },
+};
+
+const AGG_META: Record<RollupAggregation, string> = {
+  sum: "求和",
+  count: "计数",
+  average: "平均",
+  max: "最大",
+  min: "最小",
+};
+
+/** 画廊封面渐变（与 App 封面库同 id 对齐的子集）。 */
+const COVER_CSS: Record<string, string> = {
+  cinnabar: "linear-gradient(120deg,#e8b4a0,#d63a2a 55%,#8f2318)",
+  dawn: "linear-gradient(120deg,#f6d365,#fda085)",
+  peach: "linear-gradient(120deg,#ffecd2,#fcb69f)",
+  rose: "linear-gradient(120deg,#ee9ca7,#ffdde1)",
+  lavender: "linear-gradient(120deg,#a18cd1,#fbc2eb)",
+  iris: "linear-gradient(120deg,#667eea,#764ba2)",
+  ocean: "linear-gradient(120deg,#1e3c72,#2a5298 60%,#7fb2d9)",
+  lake: "linear-gradient(120deg,#89f7fe,#66a6ff)",
+  mint: "linear-gradient(120deg,#a8edea,#fed6e3)",
+  forest: "linear-gradient(120deg,#134e5e,#71b280)",
+  bamboo: "linear-gradient(120deg,#d4fc79,#96e6a1)",
+  sand: "linear-gradient(120deg,#e6d3a3,#c9a86a)",
+  ink: "linear-gradient(120deg,#232526,#414345)",
+  paper: "linear-gradient(120deg,#fdfbf7,#e8e0d0)",
 };
 
 const OPS_BY_TYPE: Record<PropertyType | "title", { op: FilterOp; name: string }[]> = {
@@ -120,12 +168,26 @@ const OPS_BY_TYPE: Record<PropertyType | "title", { op: FilterOp; name: string }
     { op: "checked", name: "已勾选" },
     { op: "unchecked", name: "未勾选" },
   ],
+  relation: [
+    { op: "contains", name: "包含" },
+    { op: "notContains", name: "不包含" },
+    { op: "isEmpty", name: "为空" },
+    { op: "isNotEmpty", name: "不为空" },
+  ],
+  rollup: [
+    { op: "equals", name: "等于" },
+    { op: "gt", name: "大于" },
+    { op: "lt", name: "小于" },
+    { op: "isEmpty", name: "为空" },
+    { op: "isNotEmpty", name: "不为空" },
+  ],
 };
 
 const NO_VALUE_OPS: FilterOp[] = ["isEmpty", "isNotEmpty", "checked", "unchecked"];
 
 interface Props {
   pageId: string;
+  workspaceId: string;
   storage: Storage;
   onOpenRow: (pageId: string) => void;
   /** 行增删/改名后通知 App 刷新页面列表（搜索/双链/面包屑靠它）。 */
@@ -140,10 +202,14 @@ type Pop =
   | { kind: "column"; propId: string; x: number; y: number }
   | { kind: "addColumn"; x: number; y: number }
   | { kind: "filter" | "sort" | "group" | "props"; x: number; y: number }
+  | { kind: "addView" | "viewMenu"; viewId?: string; x: number; y: number }
+  | { kind: "relationTarget" | "rollupConfig"; x: number; y: number }
+  | { kind: "dateProp"; x: number; y: number }
   | null;
 
 export default function DatabaseView({
   pageId,
+  workspaceId,
   storage,
   onOpenRow,
   onMutate,
@@ -159,15 +225,42 @@ export default function DatabaseView({
   const [dragRowId, setDragRowId] = useState<string | null>(null);
   const [dropHint, setDropHint] = useState<{ id: string; pos: "before" | "after" } | null>(null);
   const [renamingCol, setRenamingCol] = useState<string | null>(null);
+  /** 全工作区数据库（关联目标/汇总/反向关联计算用）。 */
+  const [allDbs, setAllDbs] = useState<Map<string, DatabaseData>>(new Map());
+  const [dbPages, setDbPages] = useState<PageMeta[]>([]);
+  const [calMonth, setCalMonth] = useState(() => {
+    const d = new Date();
+    return { y: d.getFullYear(), m: d.getMonth() };
+  });
+  const [dragCardId, setDragCardId] = useState<string | null>(null);
+  const [dropCol, setDropCol] = useState<string | null>(null);
+  const [renamingView, setRenamingView] = useState<string | null>(null);
   const saveDefTimer = useRef<number | null>(null);
+
+  const loadAllDbs = useCallback(async () => {
+    try {
+      const pages = await storage.listPages(workspaceId);
+      const dbs = pages.filter((p) => p.kind === "database" && !p.deletedAt);
+      setDbPages(dbs);
+      const map = new Map<string, DatabaseData>();
+      for (const db of dbs) {
+        const data = await storage.getDatabase(db.id);
+        if (data) map.set(db.id, { def: normalizeDatabaseDef(data.def), rows: data.rows });
+      }
+      setAllDbs(map);
+    } catch {
+      /* 关联数据加载失败不阻塞表格本体 */
+    }
+  }, [storage, workspaceId]);
 
   const load = useCallback(async () => {
     const data = await storage.getDatabase(pageId);
     if (data) {
-      setDef(data.def);
+      setDef(normalizeDatabaseDef(data.def));
       setRows(data.rows);
     }
-  }, [pageId, storage]);
+    void loadAllDbs();
+  }, [pageId, storage, loadAllDbs]);
 
   useEffect(() => {
     void load();
@@ -182,7 +275,15 @@ export default function DatabaseView({
   }, [pop]);
 
   const persistDef = useCallback(
-    (next: DatabaseDef, immediate = false) => {
+    (rawNext: DatabaseDef, immediate = false) => {
+      /* 旧字段 filters/sorts/groupBy 的改动同步进活动视图，再镜像回来 */
+      const base = normalizeDatabaseDef(rawNext);
+      const views = (base.views ?? []).map((v) =>
+        v.id === base.activeViewId
+          ? { ...v, filters: rawNext.filters, sorts: rawNext.sorts, groupBy: rawNext.groupBy }
+          : v,
+      );
+      const next = normalizeDatabaseDef({ ...base, views });
       setDef(next);
       if (saveDefTimer.current) window.clearTimeout(saveDefTimer.current);
       if (immediate) {
@@ -197,13 +298,69 @@ export default function DatabaseView({
     [storage],
   );
 
-  const visibleProps = useMemo(
-    () => (def ? def.properties.filter((p) => !p.hidden) : []),
+  const view: DbView | null = useMemo(
+    () => def?.views?.find((v) => v.id === def.activeViewId) ?? def?.views?.[0] ?? null,
     [def],
+  );
+  const visibleProps = useMemo(
+    () =>
+      def
+        ? def.properties.filter((p) => !(view?.hidden ?? []).includes(p.id))
+        : [],
+    [def, view],
   );
   const propById = useMemo(
     () => new Map((def?.properties ?? []).map((p) => [p.id, p])),
     [def],
+  );
+
+  /** 关联目标行（目标库全部行，含本库自关联时用最新 rows）。 */
+  const targetRowsOf = useCallback(
+    (prop: PropertyDef): DatabaseRow[] => {
+      if (!prop.relationDatabaseId) return [];
+      if (prop.relationDatabaseId === pageId) return rows;
+      return allDbs.get(prop.relationDatabaseId)?.rows ?? [];
+    },
+    [allDbs, pageId, rows],
+  );
+
+  const relationTitles = useCallback(
+    (prop: PropertyDef, value: CellValue): { id: string; title: string; icon: string | null }[] => {
+      if (!Array.isArray(value)) return [];
+      const byId = new Map(targetRowsOf(prop).map((r) => [r.page.id, r.page]));
+      return value
+        .map((id) => byId.get(id))
+        .filter((pg): pg is PageMeta => !!pg && !pg.deletedAt)
+        .map((pg) => ({ id: pg.id, title: pg.title || "无标题", icon: pg.icon }));
+    },
+    [targetRowsOf],
+  );
+
+  /** 汇总实时计算：经关联列取目标行数值聚合；无关联行返回 null（计数为 0）。 */
+  const rollupValue = useCallback(
+    (row: DatabaseRow, prop: PropertyDef): number | null => {
+      const cfg = prop.rollup;
+      if (!cfg || !def) return null;
+      const relProp = def.properties.find((x) => x.id === cfg.relationPropertyId);
+      if (!relProp) return null;
+      const ids = Array.isArray(row.values[relProp.id])
+        ? (row.values[relProp.id] as string[])
+        : [];
+      const targets = targetRowsOf(relProp).filter((r) => ids.includes(r.page.id));
+      if (cfg.aggregation === "count") return targets.length;
+      const nums = targets
+        .map((r) => r.values[cfg.targetPropertyId])
+        .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+      if (!nums.length) return null;
+      switch (cfg.aggregation) {
+        case "sum": return nums.reduce((a, b) => a + b, 0);
+        case "average": return nums.reduce((a, b) => a + b, 0) / nums.length;
+        case "max": return Math.max(...nums);
+        case "min": return Math.min(...nums);
+        default: return null;
+      }
+    },
+    [def, targetRowsOf],
   );
 
   const cellText = useCallback(
@@ -221,9 +378,16 @@ export default function DatabaseView({
           .filter(Boolean)
           .join(" ");
       }
+      if (prop?.type === "relation") {
+        return relationTitles(prop, v).map((t) => t.title).join(" ");
+      }
+      if (prop?.type === "rollup") {
+        const n = rollupValue(row, prop);
+        return n === null ? "" : String(Math.round(n * 100) / 100);
+      }
       return String(v);
     },
-    [propById],
+    [propById, relationTitles, rollupValue],
   );
 
   const matchFilter = useCallback(
@@ -231,22 +395,28 @@ export default function DatabaseView({
       const prop = f.propertyId === "title" ? null : propById.get(f.propertyId);
       const v = f.propertyId === "title" ? row.page.title : row.values[f.propertyId];
       const empty =
-        v === null || v === undefined || v === "" ||
-        (Array.isArray(v) && v.length === 0);
+        prop?.type === "rollup"
+          ? rollupValue(row, prop) === null
+          : v === null || v === undefined || v === "" ||
+            (Array.isArray(v) && v.length === 0);
       switch (f.op) {
         case "isEmpty": return empty;
         case "isNotEmpty": return !empty;
         case "checked": return v === true;
         case "unchecked": return v !== true;
         case "contains":
-          if (prop?.type === "multiSelect")
-            return Array.isArray(v) && v.includes(f.value ?? "");
+          if (prop?.type === "multiSelect" || prop?.type === "relation")
+            return cellText(row, f.propertyId)
+              .toLowerCase()
+              .includes((f.value ?? "").toLowerCase());
           return cellText(row, f.propertyId)
             .toLowerCase()
             .includes((f.value ?? "").toLowerCase());
         case "notContains":
-          if (prop?.type === "multiSelect")
-            return !(Array.isArray(v) && v.includes(f.value ?? ""));
+          if (prop?.type === "multiSelect" || prop?.type === "relation")
+            return !cellText(row, f.propertyId)
+              .toLowerCase()
+              .includes((f.value ?? "").toLowerCase());
           return !cellText(row, f.propertyId)
             .toLowerCase()
             .includes((f.value ?? "").toLowerCase());
@@ -257,22 +427,39 @@ export default function DatabaseView({
         case "notEquals":
           if (prop?.type === "select") return v !== f.value;
           return cellText(row, f.propertyId) !== (f.value ?? "");
-        case "gt": return typeof v === "number" && v > Number(f.value);
-        case "lt": return typeof v === "number" && v < Number(f.value);
+        case "gt": {
+          const n = prop?.type === "rollup" ? rollupValue(row, prop) : v;
+          return typeof n === "number" && n > Number(f.value);
+        }
+        case "lt": {
+          const n = prop?.type === "rollup" ? rollupValue(row, prop) : v;
+          return typeof n === "number" && n < Number(f.value);
+        }
         case "before": return typeof v === "string" && v !== "" && v < (f.value ?? "");
         case "after": return typeof v === "string" && v !== "" && v > (f.value ?? "");
         default: return true;
       }
     },
-    [propById, cellText],
+    [propById, cellText, rollupValue],
   );
 
   const compareRows = useCallback(
     (a: DatabaseRow, b: DatabaseRow): number => {
       if (!def) return 0;
       for (const sort of def.sorts) {
-        const va = sort.propertyId === "title" ? a.page.title : a.values[sort.propertyId];
-        const vb = sort.propertyId === "title" ? b.page.title : b.values[sort.propertyId];
+        const sortProp = propById.get(sort.propertyId);
+        const va =
+          sort.propertyId === "title"
+            ? a.page.title
+            : sortProp?.type === "rollup"
+              ? rollupValue(a, sortProp)
+              : a.values[sort.propertyId];
+        const vb =
+          sort.propertyId === "title"
+            ? b.page.title
+            : sortProp?.type === "rollup"
+              ? rollupValue(b, sortProp)
+              : b.values[sort.propertyId];
         const ea = va === null || va === undefined || va === "" || (Array.isArray(va) && !va.length);
         const eb = vb === null || vb === undefined || vb === "" || (Array.isArray(vb) && !vb.length);
         if (ea && eb) continue;
@@ -291,7 +478,7 @@ export default function DatabaseView({
       }
       return a.sortOrder - b.sortOrder || a.page.createdAt - b.page.createdAt;
     },
-    [def, cellText],
+    [def, cellText, propById, rollupValue],
   );
 
   const displayRows = useMemo(() => {
@@ -340,7 +527,12 @@ export default function DatabaseView({
       },
     ]);
     onMutate();
-    setEditing({ rowId: page.id, propId: "title" });
+    if (view && view.type !== "table") {
+      /* 看板/日历/画廊新建直接打开行页命名（Notion peek 同款心智） */
+      onOpenRow(page.id);
+    } else {
+      setEditing({ rowId: page.id, propId: "title" });
+    }
   };
 
   const setCell = async (rowId: string, propId: string, value: CellValue) => {
@@ -351,6 +543,53 @@ export default function DatabaseView({
       prev.map((r) => (r.page.id === rowId ? { ...r, values } : r)),
     );
     await storage.updateRowValues(rowId, values);
+    /* 关联双向：同步目标行上的反向关联值 */
+    const prop = propById.get(propId);
+    if (prop?.type === "relation" && prop.relationDatabaseId && prop.reversePropertyId) {
+      const before = Array.isArray(row.values[propId]) ? (row.values[propId] as string[]) : [];
+      const after = Array.isArray(value) ? value : [];
+      const added = after.filter((id) => !before.includes(id));
+      const removed = before.filter((id) => !after.includes(id));
+      if (added.length || removed.length) {
+        const targetId = prop.relationDatabaseId;
+        const fresh =
+          targetId === pageId ? null : await storage.getDatabase(targetId);
+        const targetRows = targetId === pageId ? rows : (fresh?.rows ?? []);
+        const revId = prop.reversePropertyId;
+        const updates = new Map<string, Record<string, CellValue>>();
+        for (const tid of [...added, ...removed]) {
+          const tRow =
+            tid === rowId
+              ? { ...row, values }
+              : targetRows.find((r) => r.page.id === tid);
+          if (!tRow) continue;
+          const cur = Array.isArray(tRow.values[revId])
+            ? [...(tRow.values[revId] as string[])]
+            : [];
+          const next = added.includes(tid)
+            ? [...new Set([...cur, rowId])]
+            : cur.filter((id) => id !== rowId);
+          updates.set(tid, { ...tRow.values, [revId]: next });
+        }
+        for (const [tid, vals] of updates) {
+          if (tid === rowId) {
+            const merged = { ...values, [revId]: vals[revId] };
+            setRows((prev) =>
+              prev.map((r) => (r.page.id === rowId ? { ...r, values: merged } : r)),
+            );
+            await storage.updateRowValues(rowId, merged);
+          } else {
+            await storage.updateRowValues(tid, vals);
+            if (targetId === pageId) {
+              setRows((prev) =>
+                prev.map((r) => (r.page.id === tid ? { ...r, values: vals } : r)),
+              );
+            }
+          }
+        }
+        void loadAllDbs();
+      }
+    }
   };
 
   const renameRow = async (rowId: string, title: string) => {
@@ -389,8 +628,22 @@ export default function DatabaseView({
 
   /* ---------- 列操作 ---------- */
 
-  const addColumn = (type: PropertyType) => {
+  const addColumn = (type: PropertyType, at?: { x: number; y: number }) => {
     if (!def) return;
+    if (type === "relation") {
+      void loadAllDbs();
+      setPop({ kind: "relationTarget", x: at?.x ?? window.innerWidth - 320, y: at?.y ?? 140 });
+      return;
+    }
+    if (type === "rollup") {
+      if (!def.properties.some((p) => p.type === "relation")) {
+        showToast("先添加一个关联列，汇总才能计算");
+        setPop(null);
+        return;
+      }
+      setPop({ kind: "rollupConfig", x: at?.x ?? window.innerWidth - 360, y: at?.y ?? 140 });
+      return;
+    }
     const base = TYPE_META[type].name;
     let name = base;
     let n = 2;
@@ -405,6 +658,74 @@ export default function DatabaseView({
         type === "select" || type === "multiSelect"
           ? [{ id: newId(), name: "选项 1", color: "gray" }]
           : undefined,
+    };
+    persistDef({ ...def, properties: [...def.properties, prop] }, true);
+    setPop(null);
+    setRenamingCol(prop.id);
+  };
+
+  /** 建关联列：目标库自动生成反向关联列，双向落库。 */
+  const createRelationColumn = async (targetDbId: string) => {
+    if (!def) return;
+    const targetPage = dbPages.find((d) => d.id === targetDbId);
+    const myTitle = dbPages.find((d) => d.id === pageId)?.title || "关联";
+    const relId = newId();
+    const revId = newId();
+    const prop: PropertyDef = {
+      id: relId,
+      name: targetPage?.title || "关联",
+      type: "relation",
+      width: 200,
+      hidden: false,
+      relationDatabaseId: targetDbId,
+      reversePropertyId: revId,
+    };
+    const reverse: PropertyDef = {
+      id: revId,
+      name: myTitle,
+      type: "relation",
+      width: 200,
+      hidden: false,
+      relationDatabaseId: pageId,
+      reversePropertyId: relId,
+    };
+    if (targetDbId === pageId) {
+      persistDef({ ...def, properties: [...def.properties, prop, reverse] }, true);
+    } else {
+      const target = await storage.getDatabase(targetDbId);
+      if (target) {
+        await storage.saveDatabaseDef(
+          normalizeDatabaseDef({
+            ...target.def,
+            properties: [...target.def.properties, reverse],
+          }),
+        );
+      }
+      persistDef({ ...def, properties: [...def.properties, prop] }, true);
+    }
+    setPop(null);
+    setRenamingCol(relId);
+    void loadAllDbs();
+    onMutate();
+  };
+
+  const createRollupColumn = (cfg: NonNullable<PropertyDef["rollup"]>) => {
+    if (!def) return;
+    const rel = def.properties.find((p) => p.id === cfg.relationPropertyId);
+    const targetDef = rel?.relationDatabaseId
+      ? allDbs.get(rel.relationDatabaseId)?.def
+      : undefined;
+    const targetName =
+      cfg.targetPropertyId === "title"
+        ? "名称"
+        : (targetDef?.properties.find((p) => p.id === cfg.targetPropertyId)?.name ?? "");
+    const prop: PropertyDef = {
+      id: newId(),
+      name: `${targetName}${AGG_META[cfg.aggregation]}`,
+      type: "rollup",
+      width: 140,
+      hidden: false,
+      rollup: cfg,
     };
     persistDef({ ...def, properties: [...def.properties, prop] }, true);
     setPop(null);
@@ -426,6 +747,11 @@ export default function DatabaseView({
 
   const changePropType = async (prop: PropertyDef, type: PropertyType) => {
     if (!def || prop.type === type) return;
+    if (prop.type === "relation" || prop.type === "rollup" || type === "relation" || type === "rollup") {
+      showToast("关联/汇总列不能转换类型，请删除后重建");
+      setPop(null);
+      return;
+    }
     /* 值转换：尽量保留可读文本；转单选/多选时按文本建选项 */
     const options: SelectOption[] =
       type === "select" || type === "multiSelect" ? [...(prop.options ?? [])] : [];
@@ -471,6 +797,11 @@ export default function DatabaseView({
         ),
         groupBy: def.groupBy === prop.id && type !== "select" ? null : def.groupBy,
         filters: def.filters.filter((f) => f.propertyId !== prop.id),
+        views: (def.views ?? []).map((v) => ({
+          ...v,
+          groupBy: v.groupBy === prop.id && type !== "select" ? null : v.groupBy,
+          filters: v.filters.filter((f) => f.propertyId !== prop.id),
+        })),
       },
       true,
     );
@@ -479,24 +810,68 @@ export default function DatabaseView({
 
   const deleteColumn = async (propId: string) => {
     if (!def) return;
+    const prop = propById.get(propId);
+    /* 删关联列时同步删目标库反向列；删汇总依赖的关联列时汇总列一并删 */
+    const extraDelete = new Set<string>();
+    if (prop?.type === "relation") {
+      for (const p of def.properties) {
+        if (p.type === "rollup" && p.rollup?.relationPropertyId === propId)
+          extraDelete.add(p.id);
+      }
+      if (prop.relationDatabaseId && prop.reversePropertyId) {
+        if (prop.relationDatabaseId === pageId) {
+          extraDelete.add(prop.reversePropertyId);
+        } else {
+          const target = await storage.getDatabase(prop.relationDatabaseId);
+          if (target) {
+            await storage.saveDatabaseDef(
+              normalizeDatabaseDef({
+                ...target.def,
+                properties: target.def.properties.filter(
+                  (p) => p.id !== prop.reversePropertyId,
+                ),
+              }),
+            );
+            for (const r of target.rows) {
+              if (prop.reversePropertyId in r.values) {
+                const vals = { ...r.values };
+                delete vals[prop.reversePropertyId];
+                await storage.updateRowValues(r.page.id, vals);
+              }
+            }
+          }
+        }
+      }
+    }
+    const gone = new Set([propId, ...extraDelete]);
     persistDef(
       {
         ...def,
-        properties: def.properties.filter((p) => p.id !== propId),
-        filters: def.filters.filter((f) => f.propertyId !== propId),
-        sorts: def.sorts.filter((s) => s.propertyId !== propId),
-        groupBy: def.groupBy === propId ? null : def.groupBy,
+        properties: def.properties.filter((p) => !gone.has(p.id)),
+        filters: def.filters.filter((f) => !gone.has(f.propertyId)),
+        sorts: def.sorts.filter((s) => !gone.has(s.propertyId)),
+        groupBy: def.groupBy && gone.has(def.groupBy) ? null : def.groupBy,
+        views: (def.views ?? []).map((v) => ({
+          ...v,
+          filters: v.filters.filter((f) => !gone.has(f.propertyId)),
+          sorts: v.sorts.filter((s) => !gone.has(s.propertyId)),
+          groupBy: v.groupBy && gone.has(v.groupBy) ? null : v.groupBy,
+          datePropertyId:
+            v.datePropertyId && gone.has(v.datePropertyId) ? null : v.datePropertyId,
+          hidden: v.hidden.filter((id) => !gone.has(id)),
+        })),
       },
       true,
     );
     const nextRows = rows.map((r) => {
       const values = { ...r.values };
-      delete values[propId];
+      for (const id of gone) delete values[id];
       return { ...r, values };
     });
     setRows(nextRows);
     for (const r of nextRows) await storage.updateRowValues(r.page.id, r.values);
     setPop(null);
+    void loadAllDbs();
   };
 
   const startResize = (e: React.MouseEvent, propId: string, startWidth: number) => {
@@ -594,7 +969,29 @@ export default function DatabaseView({
       );
     }
     let content: React.ReactNode = null;
-    if (prop.type === "select" && typeof v === "string") {
+    if (prop.type === "relation") {
+      const titles = relationTitles(prop, v);
+      content = titles.length ? (
+        <span className="db-chips">
+          {titles.map((t) => (
+            <span key={t.id} className="db-relation-chip">
+              <span className="db-relation-icon">
+                {t.icon ?? <FileText size={13} strokeWidth={1.7} />}
+              </span>
+              {t.title}
+            </span>
+          ))}
+        </span>
+      ) : null;
+    } else if (prop.type === "rollup") {
+      const n = rollupValue(row, prop);
+      content =
+        n === null ? null : (
+          <span className="db-number db-rollup">
+            {Number.isInteger(n) ? n : Math.round(n * 100) / 100}
+          </span>
+        );
+    } else if (prop.type === "select" && typeof v === "string") {
       const opt = prop.options?.find((o) => o.id === v);
       if (opt) content = <span className={`db-chip chip-${opt.color}`}>{opt.name}</span>;
     } else if (prop.type === "multiSelect" && Array.isArray(v)) {
@@ -643,7 +1040,16 @@ export default function DatabaseView({
         tabIndex={0}
         aria-label={`编辑${prop.name}`}
         onClick={(e) => {
-          if (prop.type === "select" || prop.type === "multiSelect" || prop.type === "date") {
+          if (prop.type === "rollup") {
+            showToast("汇总列为实时计算，只读");
+            return;
+          }
+          if (
+            prop.type === "select" ||
+            prop.type === "multiSelect" ||
+            prop.type === "date" ||
+            prop.type === "relation"
+          ) {
             const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
             openPop(e, {
               kind: "cell",
@@ -772,18 +1178,495 @@ export default function DatabaseView({
   const colSpan = 2 + visibleProps.length + 1;
   const groupProp = def.groupBy ? propById.get(def.groupBy) : undefined;
 
+  /* ---------- 多视图（P2a） ---------- */
+  const switchView = (viewId: string) => {
+    const target = (def.views ?? []).find((v) => v.id === viewId);
+    persistDef(
+      {
+        ...def,
+        activeViewId: viewId,
+        filters: target?.filters ?? [],
+        sorts: target?.sorts ?? [],
+        groupBy: target?.groupBy ?? null,
+      },
+      true,
+    );
+  };
+  const addView = (type: DbViewType) => {
+    const firstSelect = def.properties.find((p) => p.type === "select");
+    const firstDate = def.properties.find((p) => p.type === "date");
+    const nv: DbView = {
+      id: newId(),
+      name: VIEW_META[type].name,
+      type,
+      filters: [],
+      sorts: [],
+      groupBy: type === "kanban" ? (firstSelect?.id ?? null) : null,
+      datePropertyId: type === "calendar" ? (firstDate?.id ?? null) : null,
+      hidden: [],
+    };
+    persistDef(
+      {
+        ...def,
+        views: [...(def.views ?? []), nv],
+        activeViewId: nv.id,
+        filters: nv.filters,
+        sorts: nv.sorts,
+        groupBy: nv.groupBy,
+      },
+      true,
+    );
+    setPop(null);
+  };
+  const patchView = (viewId: string, patch: Partial<DbView>) => {
+    const target = (def.views ?? []).find((v) => v.id === viewId);
+    const merged = target ? { ...target, ...patch } : null;
+    persistDef(
+      {
+        ...def,
+        views: (def.views ?? []).map((v) =>
+          v.id === viewId ? { ...v, ...patch } : v,
+        ),
+        ...(viewId === def.activeViewId && merged
+          ? { filters: merged.filters, sorts: merged.sorts, groupBy: merged.groupBy }
+          : {}),
+      },
+      true,
+    );
+  };
+  const deleteView = (viewId: string) => {
+    const views = (def.views ?? []).filter((v) => v.id !== viewId);
+    if (!views.length) return;
+    const deletedIdx = (def.views ?? []).findIndex((v) => v.id === viewId);
+    const nextActive =
+      def.activeViewId === viewId
+        ? views[Math.max(0, deletedIdx - 1)]
+        : views.find((v) => v.id === def.activeViewId) ?? views[0];
+    persistDef(
+      {
+        ...def,
+        views,
+        activeViewId: nextActive.id,
+        filters: nextActive.filters,
+        sorts: nextActive.sorts,
+        groupBy: nextActive.groupBy,
+      },
+      true,
+    );
+    setPop(null);
+  };
+
+  const renderCardProps = (row: DatabaseRow, excludeId?: string | null) => {
+    const props = visibleProps.filter((p) => p.id !== excludeId);
+    const items = props
+      .map((prop) => {
+        if (prop.type === "select") {
+          const opt = prop.options?.find((o) => o.id === row.values[prop.id]);
+          return opt ? (
+            <span key={prop.id} className={`db-chip chip-${opt.color}`}>
+              {opt.name}
+            </span>
+          ) : null;
+        }
+        if (prop.type === "multiSelect" && Array.isArray(row.values[prop.id])) {
+          return (row.values[prop.id] as string[]).map((id) => {
+            const opt = prop.options?.find((o) => o.id === id);
+            return opt ? (
+              <span key={prop.id + id} className={`db-chip chip-${opt.color}`}>
+                {opt.name}
+              </span>
+            ) : null;
+          });
+        }
+        if (prop.type === "relation") {
+          const titles = relationTitles(prop, row.values[prop.id]);
+          return titles.length ? (
+            <span key={prop.id} className="db-card-prop">
+              <ArrowLeftRight size={12} strokeWidth={1.8} />
+              {titles.map((t) => t.title).join("、")}
+            </span>
+          ) : null;
+        }
+        if (prop.type === "checkbox") {
+          return row.values[prop.id] === true ? (
+            <span key={prop.id} className="db-card-prop">
+              <Check size={12} strokeWidth={2.4} /> {prop.name}
+            </span>
+          ) : null;
+        }
+        const text = cellText(row, prop.id);
+        return text ? (
+          <span key={prop.id} className="db-card-prop">
+            {prop.type === "date"
+              ? text.replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$2月$3日")
+              : text}
+          </span>
+        ) : null;
+      })
+      .filter(Boolean);
+    return items.length ? <div className="db-card-props">{items}</div> : null;
+  };
+
+  const renderKanban = () => {
+    const prop = view?.groupBy ? propById.get(view.groupBy) : undefined;
+    if (!prop || prop.type !== "select") {
+      return (
+        <div className="db-view-empty">
+          看板需要一个单选列分列。
+          {def.properties.some((p) => p.type === "select") ? (
+            <span>点上方「分组」选择单选列。</span>
+          ) : (
+            <span>先在表格视图添加一列单选。</span>
+          )}
+        </div>
+      );
+    }
+    const cols = [
+      ...(prop.options ?? []).map((o) => ({ key: o.id, option: o })),
+      { key: "__none__", option: null as SelectOption | null },
+    ];
+    return (
+      <div className="db-kanban" data-testid="kanban-view">
+        {cols.map(({ key, option }) => {
+          const list = displayRows.filter((r) => {
+            const v = r.values[prop.id];
+            return option ? v === option.id : typeof v !== "string" || !prop.options?.some((o) => o.id === v);
+          });
+          if (!option && list.length === 0 && dragCardId === null) {
+            /* 无状态列常驻（拖放目标），空时也显示 */
+          }
+          return (
+            <section
+              key={key}
+              className={"db-kanban-col" + (dropCol === key ? " drop" : "")}
+              data-col={option?.name ?? "无状态"}
+              onDragOver={(e) => {
+                if (!dragCardId) return;
+                e.preventDefault();
+                setDropCol(key);
+              }}
+              onDragLeave={() => setDropCol((c) => (c === key ? null : c))}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (dragCardId) void setCell(dragCardId, prop.id, option?.id ?? null);
+                setDragCardId(null);
+                setDropCol(null);
+              }}
+            >
+              <header className="db-kanban-head">
+                {option ? (
+                  <span className={`db-chip chip-${option.color}`}>{option.name}</span>
+                ) : (
+                  <span className="db-group-none">无状态</span>
+                )}
+                <span className="db-group-count">{list.length}</span>
+                <button
+                  className="db-kanban-add"
+                  aria-label={`在${option?.name ?? "无状态"}新建`}
+                  onClick={() =>
+                    void addRow(
+                      option ? { propId: prop.id, value: option.id } : undefined,
+                    )
+                  }
+                >
+                  <Plus size={15} strokeWidth={1.8} />
+                </button>
+              </header>
+              <div className="db-kanban-cards">
+                {list.map((row) => (
+                  <article
+                    key={row.page.id}
+                    className="db-card"
+                    data-card-id={row.page.id}
+                    draggable
+                    onDragStart={(e) => {
+                      setDragCardId(row.page.id);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", row.page.id);
+                    }}
+                    onDragEnd={() => {
+                      setDragCardId(null);
+                      setDropCol(null);
+                    }}
+                    onClick={() => onOpenRow(row.page.id)}
+                  >
+                    <div className="db-card-title">
+                      <span className="db-title-icon">
+                        {row.page.icon ?? <FileText size={15} strokeWidth={1.7} />}
+                      </span>
+                      <span>{row.page.title || "无标题"}</span>
+                    </div>
+                    {renderCardProps(row, prop.id)}
+                  </article>
+                ))}
+                {list.length === 0 && <div className="db-kanban-empty">暂无卡片</div>}
+              </div>
+              <button
+                className="db-kanban-new"
+                onClick={() =>
+                  void addRow(option ? { propId: prop.id, value: option.id } : undefined)
+                }
+              >
+                <Plus size={14} strokeWidth={1.8} /> 新建
+              </button>
+            </section>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderCalendar = () => {
+    const prop = view?.datePropertyId
+      ? propById.get(view.datePropertyId)
+      : def.properties.find((p) => p.type === "date");
+    if (!prop || prop.type !== "date") {
+      return (
+        <div className="db-view-empty">
+          日历需要一个日期列。先在表格视图添加一列日期。
+        </div>
+      );
+    }
+    const { y, m } = calMonth;
+    const first = new Date(y, m, 1);
+    const startOffset = (first.getDay() + 6) % 7; // 周一为首列
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const cells: { date: string; day: number; inMonth: boolean }[] = [];
+    for (let i = 0; i < 42; i++) {
+      const d = new Date(y, m, 1 - startOffset + i);
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      cells.push({ date: iso, day: d.getDate(), inMonth: d.getMonth() === m });
+      if (i >= startOffset + daysInMonth - 1 && cells.length % 7 === 0) break;
+    }
+    const todayIso = (() => {
+      const t = new Date();
+      return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+    })();
+    const byDate = new Map<string, DatabaseRow[]>();
+    let noDate = 0;
+    for (const row of displayRows) {
+      const v = row.values[prop.id];
+      if (typeof v === "string" && v) {
+        byDate.set(v, [...(byDate.get(v) ?? []), row]);
+      } else noDate++;
+    }
+    const statusProp = def.properties.find((p) => p.type === "select");
+    const move = (delta: number) => {
+      const d = new Date(y, m + delta, 1);
+      setCalMonth({ y: d.getFullYear(), m: d.getMonth() });
+    };
+    return (
+      <div className="db-calendar" data-testid="calendar-view">
+        <div className="db-cal-head">
+          <span className="db-cal-title">
+            {y}年{m + 1}月
+          </span>
+          <span className="db-toolbar-spacer" />
+          <button className="db-cal-nav" aria-label="上个月" onClick={() => move(-1)}>
+            <ChevronLeft size={16} strokeWidth={1.8} />
+          </button>
+          <button
+            className="db-cal-today"
+            onClick={() => {
+              const t = new Date();
+              setCalMonth({ y: t.getFullYear(), m: t.getMonth() });
+            }}
+          >
+            今天
+          </button>
+          <button className="db-cal-nav" aria-label="下个月" onClick={() => move(1)}>
+            <ChevronRight size={16} strokeWidth={1.8} />
+          </button>
+        </div>
+        <div className="db-cal-weekdays">
+          {["一", "二", "三", "四", "五", "六", "日"].map((d) => (
+            <span key={d}>周{d}</span>
+          ))}
+        </div>
+        <div className="db-cal-grid">
+          {cells.map((cell) => {
+            const events = byDate.get(cell.date) ?? [];
+            return (
+              <div
+                key={cell.date}
+                className={
+                  "db-cal-cell" +
+                  (cell.inMonth ? "" : " out") +
+                  (cell.date === todayIso ? " today" : "")
+                }
+                data-date={cell.date}
+                onClick={() => void addRow({ propId: prop.id, value: cell.date })}
+                title="点击新建带日期的行"
+              >
+                <span className="db-cal-day">{cell.day}</span>
+                {events.slice(0, 3).map((row) => {
+                  const opt = statusProp?.options?.find(
+                    (o) => o.id === row.values[statusProp.id],
+                  );
+                  return (
+                    <button
+                      key={row.page.id}
+                      className={`db-cal-event chip-${opt?.color ?? "gray"}`}
+                      data-event-id={row.page.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenRow(row.page.id);
+                      }}
+                    >
+                      {row.page.title || "无标题"}
+                    </button>
+                  );
+                })}
+                {events.length > 3 && (
+                  <span className="db-cal-more">+{events.length - 3} 更多</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {noDate > 0 && (
+          <div className="db-cal-nodate">{noDate} 行未设置{prop.name}</div>
+        )}
+      </div>
+    );
+  };
+
+  const renderGallery = () => (
+    <div className="db-gallery" data-testid="gallery-view">
+      {displayRows.map((row) => {
+        const cover = row.page.cover;
+        const coverCss =
+          cover?.startsWith("preset:")
+            ? COVER_CSS[cover.slice(7)]
+            : cover && !cover.startsWith("attachment:")
+              ? undefined
+              : undefined;
+        return (
+          <article
+            key={row.page.id}
+            className="db-gallery-card"
+            data-card-id={row.page.id}
+            onClick={() => onOpenRow(row.page.id)}
+          >
+            <div
+              className="db-gallery-cover"
+              style={
+                coverCss
+                  ? { background: coverCss }
+                  : cover && cover.startsWith("data:")
+                    ? { backgroundImage: `url(${cover})`, backgroundSize: "cover", backgroundPosition: "center" }
+                    : undefined
+              }
+            >
+              {!cover && (
+                <span className="db-gallery-cover-icon">
+                  {row.page.icon ?? <FileText size={26} strokeWidth={1.4} />}
+                </span>
+              )}
+            </div>
+            <div className="db-gallery-body">
+              <div className="db-card-title">
+                <span className="db-title-icon">
+                  {row.page.icon ?? <FileText size={15} strokeWidth={1.7} />}
+                </span>
+                <span>{row.page.title || "无标题"}</span>
+              </div>
+              {renderCardProps(row)}
+            </div>
+          </article>
+        );
+      })}
+      <button className="db-gallery-new" onClick={() => void addRow()}>
+        <Plus size={18} strokeWidth={1.8} /> 新建
+      </button>
+    </div>
+  );
+
   return (
     <div className="db-view" data-testid="database-view">
       {/* 工具栏：视图签 + 筛选/排序/分组/属性 + 新建（Notion 式） */}
       <div className="db-toolbar">
-        <span className="db-view-tab">
-          <Table2 size={16} strokeWidth={1.8} /> 表格
-        </span>
+        <div className="db-view-tabs" role="tablist" aria-label="数据库视图">
+          {(def.views ?? []).map((v) =>
+            renamingView === v.id ? (
+              <span key={v.id} className="db-view-tab active renaming">
+                {VIEW_META[v.type].icon}
+                <input
+                  className="db-view-rename"
+                  defaultValue={v.name}
+                  aria-label="视图名称"
+                  autoFocus
+                  onBlur={(e) => {
+                    setRenamingView(null);
+                    const name = e.target.value.trim();
+                    if (name && name !== v.name) patchView(v.id, { name });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing)
+                      (e.target as HTMLInputElement).blur();
+                    if (e.key === "Escape") setRenamingView(null);
+                  }}
+                />
+              </span>
+            ) : (
+              <span
+                key={v.id}
+                className={"db-view-tab" + (v.id === view?.id ? " active" : "")}
+                role="tab"
+                aria-selected={v.id === view?.id}
+                data-view-type={v.type}
+                onClick={() => switchView(v.id)}
+                onDoubleClick={() => setRenamingView(v.id)}
+              >
+                {VIEW_META[v.type].icon} {v.name}
+                {v.id === view?.id && (
+                  <button
+                    className="db-view-menu-btn"
+                    aria-label="视图菜单"
+                    onClick={(e) => {
+                      const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                      openPop(e, { kind: "viewMenu", viewId: v.id, x: rect.left, y: rect.bottom + 6 });
+                    }}
+                  >
+                    <ChevronDown size={13} strokeWidth={2} />
+                  </button>
+                )}
+              </span>
+            ),
+          )}
+          <button
+            className="db-view-add"
+            aria-label="添加视图"
+            title="添加视图"
+            onClick={(e) => {
+              const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+              openPop(e, { kind: "addView", x: rect.left, y: rect.bottom + 6 });
+            }}
+          >
+            <Plus size={15} strokeWidth={1.8} />
+          </button>
+        </div>
         <span className="db-toolbar-spacer" />
         {toolbarBtn("filter", <Filter size={16} strokeWidth={1.8} />, "筛选", def.filters.length > 0)}
         {toolbarBtn("sort", <ArrowUpDown size={16} strokeWidth={1.8} />, "排序", def.sorts.length > 0)}
-        {toolbarBtn("group", <Layers size={16} strokeWidth={1.8} />, "分组", !!def.groupBy)}
-        {toolbarBtn("props", <Columns3 size={16} strokeWidth={1.8} />, "属性", def.properties.some((p) => p.hidden))}
+        {(view?.type === "table" || view?.type === "kanban") &&
+          toolbarBtn("group", <Layers size={16} strokeWidth={1.8} />, view?.type === "kanban" ? "分列" : "分组", !!def.groupBy)}
+        {view?.type === "calendar" && (
+          <button
+            className="db-tool-btn"
+            aria-label="日期列"
+            onClick={(e) => {
+              const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+              openPop(e, { kind: "dateProp", x: rect.right, y: rect.bottom + 6 });
+            }}
+          >
+            <CalendarDays size={16} strokeWidth={1.8} />
+            <span>
+              {propById.get(view.datePropertyId ?? "")?.name ?? "日期列"}
+            </span>
+          </button>
+        )}
+        {toolbarBtn("props", <Columns3 size={16} strokeWidth={1.8} />, "属性", (view?.hidden.length ?? 0) > 0)}
         <button className="db-new-btn" onClick={() => void addRow()}>
           新建
         </button>
@@ -837,7 +1720,7 @@ export default function DatabaseView({
               </button>
             </span>
           ))}
-          {def.groupBy && groupProp && (
+          {view?.type === "table" && def.groupBy && groupProp && (
             <span className="db-active-chip">
               <Layers size={13} strokeWidth={1.8} />
               按{groupProp.name}分组
@@ -852,6 +1735,14 @@ export default function DatabaseView({
         </div>
       )}
 
+      {view?.type === "kanban" ? (
+        renderKanban()
+      ) : view?.type === "calendar" ? (
+        renderCalendar()
+      ) : view?.type === "gallery" ? (
+        renderGallery()
+      ) : (
+      <>
       <div className="db-table-scroll">
         <table className="db-table" style={{ width: totalWidth }}>
           <colgroup>
@@ -1006,6 +1897,8 @@ export default function DatabaseView({
           <div className="db-empty-filter">没有符合筛选条件的行</div>
         )}
       </div>
+      </>
+      )}
 
       {checked.size > 0 && (
         <div className="db-selection-bar">
@@ -1032,7 +1925,21 @@ export default function DatabaseView({
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            {prop.type === "date" ? (
+            {prop.type === "relation" ? (
+              <RelationEditor
+                rows={targetRowsOf(prop)}
+                value={row.values[prop.id]}
+                dbTitle={
+                  dbPages.find((d) => d.id === prop.relationDatabaseId)?.title ??
+                  "关联"
+                }
+                onChange={(v) => void setCell(row.page.id, prop.id, v)}
+                onOpen={(id) => {
+                  setPop(null);
+                  onOpenRow(id);
+                }}
+              />
+            ) : prop.type === "date" ? (
               <DateEditor
                 value={typeof row.values[prop.id] === "string" ? (row.values[prop.id] as string) : ""}
                 onPick={(v) => {
@@ -1115,7 +2022,13 @@ export default function DatabaseView({
         >
           <div className="db-menu-title">添加属性</div>
           {(Object.keys(TYPE_META) as PropertyType[]).map((type) => (
-            <button key={type} onClick={() => addColumn(type)}>
+            <button
+              key={type}
+              onClick={(e) => {
+                const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                addColumn(type, { x: rect.left - 40, y: rect.top });
+              }}
+            >
               {TYPE_META[type].icon} {TYPE_META[type].name}
             </button>
           ))}
@@ -1194,11 +2107,25 @@ export default function DatabaseView({
                 {TYPE_META[p.type].icon} {p.name}
               </span>
               <button
-                aria-label={p.hidden ? `显示${p.name}` : `隐藏${p.name}`}
-                title={p.hidden ? "显示" : "隐藏"}
-                onClick={() => updateProp(p.id, { hidden: !p.hidden })}
+                aria-label={(view?.hidden ?? []).includes(p.id) ? `显示${p.name}` : `隐藏${p.name}`}
+                title={(view?.hidden ?? []).includes(p.id) ? "显示" : "隐藏"}
+                onClick={() => {
+                  if (!view) return;
+                  const hidden = view.hidden.includes(p.id)
+                    ? view.hidden.filter((id) => id !== p.id)
+                    : [...view.hidden, p.id];
+                  persistDef(
+                    {
+                      ...def,
+                      views: (def.views ?? []).map((v) =>
+                        v.id === view.id ? { ...v, hidden } : v,
+                      ),
+                    },
+                    true,
+                  );
+                }}
               >
-                {p.hidden ? (
+                {(view?.hidden ?? []).includes(p.id) ? (
                   <EyeOff size={16} strokeWidth={1.8} />
                 ) : (
                   <Eye size={16} strokeWidth={1.8} />
@@ -1206,6 +2133,124 @@ export default function DatabaseView({
               </button>
             </div>
           ))}
+        </div>
+      )}
+
+      {pop?.kind === "addView" && (
+        <div
+          className="db-pop db-menu"
+          style={{ left: Math.max(8, pop.x), top: pop.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="db-menu-title">添加视图</div>
+          {(Object.keys(VIEW_META) as DbViewType[]).map((type) => (
+            <button key={type} onClick={() => addView(type)}>
+              {VIEW_META[type].icon} {VIEW_META[type].name}视图
+            </button>
+          ))}
+        </div>
+      )}
+      {pop?.kind === "viewMenu" && pop.viewId && (
+        <div
+          className="db-pop db-menu"
+          style={{ left: Math.max(8, pop.x), top: pop.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              setRenamingView(pop.viewId!);
+              setPop(null);
+            }}
+          >
+            <Type size={15} strokeWidth={1.8} /> 重命名视图
+          </button>
+          <button
+            onClick={() => {
+              const src = (def.views ?? []).find((v) => v.id === pop.viewId);
+              if (src) {
+                const copy: DbView = {
+                  ...src,
+                  id: newId(),
+                  name: `${src.name} 副本`,
+                  filters: src.filters.map((f) => ({ ...f, id: newId() })),
+                  sorts: [...src.sorts],
+                  hidden: [...src.hidden],
+                };
+                persistDef(
+                  {
+                    ...def,
+                    views: [...(def.views ?? []), copy],
+                    activeViewId: copy.id,
+                    filters: copy.filters,
+                    sorts: copy.sorts,
+                    groupBy: copy.groupBy,
+                  },
+                  true,
+                );
+              }
+              setPop(null);
+            }}
+          >
+            <Copy size={15} strokeWidth={1.8} /> 复制视图
+          </button>
+          {(def.views ?? []).length > 1 && (
+            <button className="danger" onClick={() => deleteView(pop.viewId!)}>
+              <Trash2 size={15} strokeWidth={1.8} /> 删除视图
+            </button>
+          )}
+        </div>
+      )}
+      {pop?.kind === "relationTarget" && (
+        <div
+          className="db-pop db-menu"
+          style={{ left: Math.max(8, Math.min(pop.x, window.innerWidth - 260)), top: Math.min(pop.y, window.innerHeight - 360) }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="db-menu-title">关联到哪个数据库</div>
+          {dbPages.map((db) => (
+            <button key={db.id} onClick={() => void createRelationColumn(db.id)}>
+              <Table2 size={15} strokeWidth={1.8} /> {db.title || "无标题"}
+              {db.id === pageId && <span className="db-menu-note">本库</span>}
+            </button>
+          ))}
+          {dbPages.length === 0 && <div className="db-menu-empty">还没有其他数据库</div>}
+        </div>
+      )}
+      {pop?.kind === "rollupConfig" && (
+        <RollupConfig
+          x={pop.x}
+          y={pop.y}
+          def={def}
+          allDbs={allDbs}
+          onCreate={createRollupColumn}
+        />
+      )}
+      {pop?.kind === "dateProp" && view && (
+        <div
+          className="db-pop db-menu"
+          style={{ left: Math.max(8, pop.x - 220), top: pop.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="db-menu-title">日历日期列</div>
+          {def.properties
+            .filter((p) => p.type === "date")
+            .map((p) => (
+              <button
+                key={p.id}
+                onClick={() => {
+                  patchView(view.id, { datePropertyId: p.id });
+                  setPop(null);
+                }}
+              >
+                <span className="db-menu-check">
+                  {view.datePropertyId === p.id && <Check size={15} strokeWidth={2} />}
+                </span>
+                <Calendar size={15} strokeWidth={1.8} /> {p.name}
+              </button>
+            ))}
+          {def.properties.every((p) => p.type !== "date") && (
+            <div className="db-menu-empty">还没有日期列</div>
+          )}
         </div>
       )}
     </div>
@@ -1512,7 +2557,7 @@ function ColumnMenu({
           <Type size={15} strokeWidth={1.8} /> 重命名
         </button>
       )}
-      {!isTitle && prop && (
+      {!isTitle && prop && prop.type !== "relation" && prop.type !== "rollup" && (
         <>
           <button onClick={() => setTypeOpen((v) => !v)} aria-expanded={typeOpen}>
             {TYPE_META[prop.type].icon} 类型：{TYPE_META[prop.type].name}
@@ -1524,7 +2569,7 @@ function ColumnMenu({
           </button>
           {typeOpen &&
             (Object.keys(TYPE_META) as PropertyType[])
-              .filter((t) => t !== prop.type)
+              .filter((t) => t !== prop.type && t !== "relation" && t !== "rollup")
               .map((type) => (
                 <button key={type} className="db-menu-indent" onClick={() => onChangeType(type)}>
                   {TYPE_META[type].icon} 改为{TYPE_META[type].name}
@@ -1742,6 +2787,187 @@ function SortPanel({
         }}
       >
         <Plus size={15} strokeWidth={1.8} /> 添加排序
+      </button>
+    </div>
+  );
+}
+
+function RelationEditor({
+  rows,
+  value,
+  dbTitle,
+  onChange,
+  onOpen,
+}: {
+  rows: DatabaseRow[];
+  value: CellValue;
+  dbTitle: string;
+  onChange: (v: CellValue) => void;
+  onOpen: (id: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const selected = Array.isArray(value) ? value : [];
+  const list = rows.filter(
+    (r) =>
+      !r.page.deletedAt &&
+      (r.page.title || "无标题").toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const toggle = (id: string) =>
+    onChange(
+      selected.includes(id)
+        ? selected.filter((x) => x !== id)
+        : [...selected, id],
+    );
+  return (
+    <div className="db-relation-editor">
+      <div className="db-menu-title">关联「{dbTitle}」的行</div>
+      <input
+        className="db-relation-search"
+        placeholder="搜索行…"
+        aria-label="搜索关联行"
+        value={query}
+        autoFocus
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      <div className="db-relation-list">
+        {list.map((r) => (
+          <div key={r.page.id} className="db-relation-row">
+            <button
+              className="db-relation-main"
+              aria-label={`关联 ${r.page.title || "无标题"}`}
+              aria-pressed={selected.includes(r.page.id)}
+              onClick={() => toggle(r.page.id)}
+            >
+              <span
+                className={
+                  "db-checkbox" + (selected.includes(r.page.id) ? " checked" : "")
+                }
+              >
+                {selected.includes(r.page.id) && <Check size={13} strokeWidth={3} />}
+              </span>
+              <span className="db-title-icon">
+                {r.page.icon ?? <FileText size={15} strokeWidth={1.7} />}
+              </span>
+              <span className="db-relation-title">{r.page.title || "无标题"}</span>
+            </button>
+            <button
+              className="db-relation-open"
+              aria-label={`打开 ${r.page.title || "无标题"}`}
+              title="打开页面"
+              onClick={() => onOpen(r.page.id)}
+            >
+              <SquareArrowOutUpRight size={14} strokeWidth={1.8} />
+            </button>
+          </div>
+        ))}
+        {list.length === 0 && <div className="db-menu-empty">没有匹配的行</div>}
+      </div>
+      {selected.length > 0 && (
+        <button className="db-clear-btn" onClick={() => onChange([])}>
+          清除关联
+        </button>
+      )}
+    </div>
+  );
+}
+
+function RollupConfig({
+  x,
+  y,
+  def,
+  allDbs,
+  onCreate,
+}: {
+  x: number;
+  y: number;
+  def: DatabaseDef;
+  allDbs: Map<string, DatabaseData>;
+  onCreate: (cfg: NonNullable<PropertyDef["rollup"]>) => void;
+}) {
+  const relations = def.properties.filter((p) => p.type === "relation");
+  const [relId, setRelId] = useState(relations[0]?.id ?? "");
+  const rel = relations.find((p) => p.id === relId) ?? relations[0];
+  const targetDef = rel?.relationDatabaseId
+    ? allDbs.get(rel.relationDatabaseId)?.def
+    : undefined;
+  const numericProps = (targetDef?.properties ?? []).filter(
+    (p) => p.type === "number" || p.type === "rollup",
+  );
+  const [targetId, setTargetId] = useState("");
+  const [agg, setAgg] = useState<RollupAggregation>("sum");
+  const effectiveTarget =
+    agg === "count"
+      ? "title"
+      : numericProps.some((p) => p.id === targetId)
+        ? targetId
+        : (numericProps[0]?.id ?? "");
+  return (
+    <div
+      className="db-pop db-panel db-rollup-config"
+      style={{ left: Math.max(8, Math.min(x, window.innerWidth - 340)), top: Math.min(y, window.innerHeight - 340) }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="db-menu-title">新建汇总列</div>
+      <label className="db-rollup-field">
+        <span>关联列</span>
+        <select
+          aria-label="汇总关联列"
+          value={rel?.id ?? ""}
+          onChange={(e) => setRelId(e.target.value)}
+        >
+          {relations.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="db-rollup-field">
+        <span>计算方式</span>
+        <select
+          aria-label="汇总计算方式"
+          value={agg}
+          onChange={(e) => setAgg(e.target.value as RollupAggregation)}
+        >
+          {(Object.keys(AGG_META) as RollupAggregation[]).map((a) => (
+            <option key={a} value={a}>
+              {AGG_META[a]}
+            </option>
+          ))}
+        </select>
+      </label>
+      {agg !== "count" && (
+        <label className="db-rollup-field">
+          <span>目标列</span>
+          <select
+            aria-label="汇总目标列"
+            value={effectiveTarget}
+            onChange={(e) => setTargetId(e.target.value)}
+          >
+            {numericProps.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {agg !== "count" && numericProps.length === 0 && (
+        <div className="db-menu-empty">目标库还没有数字列，先给它加一列数字</div>
+      )}
+      <button
+        className="db-rollup-create"
+        disabled={!rel || (agg !== "count" && !effectiveTarget)}
+        onClick={() =>
+          rel &&
+          onCreate({
+            relationPropertyId: rel.id,
+            targetPropertyId: effectiveTarget,
+            aggregation: agg,
+          })
+        }
+      >
+        创建汇总列
       </button>
     </div>
   );

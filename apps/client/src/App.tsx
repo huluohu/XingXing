@@ -1446,6 +1446,7 @@ function MainApp() {
                 <DatabaseView
                   key={selected.id}
                   pageId={selected.id}
+                  workspaceId={workspace?.id ?? ""}
                   storage={storage}
                   onOpenRow={(id) => {
                     setSelectedId(id);

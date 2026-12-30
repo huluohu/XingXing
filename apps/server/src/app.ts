@@ -148,8 +148,22 @@ function mapPage(r: Row): PageMeta {
 }
 
 function defaultDatabaseDef(pageId: string): DatabaseDef {
+  const viewId = randomUUID();
   return {
     pageId,
+    views: [
+      {
+        id: viewId,
+        name: "表格",
+        type: "table",
+        filters: [],
+        sorts: [],
+        groupBy: null,
+        datePropertyId: null,
+        hidden: [],
+      },
+    ],
+    activeViewId: viewId,
     titleWidth: 280,
     properties: [
       {

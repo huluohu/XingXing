@@ -154,7 +154,7 @@ export async function exportWorkspace(
         const rows = data.rows.map((row) => [
           row.page.title,
           ...data.def.properties.map((prop) =>
-            cellToText(row.values[prop.id], prop),
+            cellToText(row.values[prop.id], prop, pageTitle),
           ),
         ]);
         entries.push({
@@ -186,7 +186,11 @@ export async function exportWorkspace(
   };
 }
 
-function cellToText(value: CellValue, prop: PropertyDef): string {
+function cellToText(
+  value: CellValue,
+  prop: PropertyDef,
+  pageTitle?: (id: string) => string | null | undefined,
+): string {
   if (value === null || value === undefined) return "";
   if (prop.type === "select") {
     return prop.options?.find((o) => o.id === value)?.name ?? "";
@@ -197,6 +201,10 @@ function cellToText(value: CellValue, prop: PropertyDef): string {
       .filter(Boolean)
       .join(", ");
   }
+  if (prop.type === "relation" && Array.isArray(value)) {
+    return value.map((id) => pageTitle?.(id) ?? id).join(", ");
+  }
+  if (prop.type === "rollup") return ""; // 汇总为实时计算，不落库
   if (prop.type === "checkbox") return value ? "Yes" : "No";
   return String(value);
 }
@@ -410,6 +418,7 @@ export async function importEntries(
         }
         return prop;
       });
+      const viewId = crypto.randomUUID();
       const def: DatabaseDef = {
         pageId: dbPage.id,
         properties,
@@ -417,6 +426,19 @@ export async function importEntries(
         filters: [],
         sorts: [],
         groupBy: null,
+        views: [
+          {
+            id: viewId,
+            name: "表格",
+            type: "table",
+            filters: [],
+            sorts: [],
+            groupBy: null,
+            datePropertyId: null,
+            hidden: [],
+          },
+        ],
+        activeViewId: viewId,
       };
       await storage.saveDatabaseDef(def);
 

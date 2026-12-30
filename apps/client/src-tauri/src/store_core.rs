@@ -261,6 +261,7 @@ pub fn row_to_page(row: &rusqlite::Row) -> rusqlite::Result<PageMeta> {
 /// 新建数据库默认定义，与 core defaultDatabaseDef 同形（状态单选+日期）。
 pub fn default_database_def(page_id: &str) -> serde_json::Value {
     let uid = || uuid::Uuid::new_v4().to_string();
+    let view_id = uid();
     serde_json::json!({
         "pageId": page_id,
         "titleWidth": 300,
@@ -278,7 +279,13 @@ pub fn default_database_def(page_id: &str) -> serde_json::Value {
         ],
         "filters": [],
         "sorts": [],
-        "groupBy": null
+        "groupBy": null,
+        "views": [{
+            "id": view_id, "name": "表格", "type": "table",
+            "filters": [], "sorts": [], "groupBy": null,
+            "datePropertyId": null, "hidden": []
+        }],
+        "activeViewId": view_id
     })
 }
 

@@ -86,7 +86,11 @@ export type PropertyType =
   | "multiSelect"
   | "date"
   | "checkbox"
-  | "url";
+  | "url"
+  | "relation"
+  | "rollup";
+
+export type RollupAggregation = "sum" | "count" | "average" | "max" | "min";
 
 /** 单选/多选的选项：颜色为调色板键（前端映射浅底+深字，Notion chip 同款）。 */
 export interface SelectOption {
@@ -103,9 +107,20 @@ export interface PropertyDef {
   options?: SelectOption[];
   width: number;
   hidden: boolean;
+  /** relation 专用：目标数据库页 id。 */
+  relationDatabaseId?: string;
+  /** relation 专用：目标库中反向关联属性 id（双向落库）。 */
+  reversePropertyId?: string;
+  /** rollup 专用：经本库某关联列，对目标行某列聚合（只读实时计算）。 */
+  rollup?: {
+    relationPropertyId: string;
+    /** 目标库属性 id；"title" 仅 count 有意义。 */
+    targetPropertyId: string;
+    aggregation: RollupAggregation;
+  };
 }
 
-/** 单元格值：select 存选项 id，multiSelect 存选项 id 数组，date 存 YYYY-MM-DD。 */
+/** 单元格值：select 存选项 id，multiSelect/relation 存 id 数组（relation 为行页 id），date 存 YYYY-MM-DD；rollup 不落库、实时计算。 */
 export type CellValue = string | number | boolean | string[] | null;
 
 export type FilterOp =
@@ -135,7 +150,27 @@ export interface DbSort {
   direction: "asc" | "desc";
 }
 
-/** 视图状态随数据库定义持久化（筛选/排序/分组/列宽隐藏都在定义里）。 */
+export type DbViewType = "table" | "kanban" | "calendar" | "gallery";
+
+/** 单个视图：筛选/排序/分组/隐藏列各自独立（P2a 多视图）。 */
+export interface DbView {
+  id: string;
+  name: string;
+  type: DbViewType;
+  filters: DbFilter[];
+  sorts: DbSort[];
+  /** 表格分组 / 看板分列的单选列 id。 */
+  groupBy: string | null;
+  /** 日历视图的日期列 id。 */
+  datePropertyId: string | null;
+  /** 本视图隐藏的属性 id。 */
+  hidden: string[];
+}
+
+/**
+ * 数据库定义。views 为 P2a 多视图；filters/sorts/groupBy 为旧版字段，
+ * 保留作活动视图镜像（旧客户端/导出兼容），读取时无 views 则迁移生成。
+ */
 export interface DatabaseDef {
   pageId: string;
   /** 不含标题列（标题列隐式绑定行页标题，恒为首列）。 */
@@ -144,6 +179,43 @@ export interface DatabaseDef {
   filters: DbFilter[];
   sorts: DbSort[];
   groupBy: string | null;
+  views?: DbView[];
+  activeViewId?: string;
+}
+
+/** 归一化定义：旧定义补 views/activeViewId（迁移），并把活动视图镜像回旧字段。 */
+export function normalizeDatabaseDef(def: DatabaseDef): DatabaseDef {
+  const views: DbView[] =
+    def.views && def.views.length
+      ? def.views.map((v) => ({
+          ...v,
+          filters: v.filters ?? [],
+          sorts: v.sorts ?? [],
+          groupBy: v.groupBy ?? null,
+          datePropertyId: v.datePropertyId ?? null,
+          hidden: v.hidden ?? def.properties.filter((p) => p.hidden).map((p) => p.id),
+        }))
+      : [
+          {
+            id: newId(),
+            name: "表格",
+            type: "table" as const,
+            filters: def.filters ?? [],
+            sorts: def.sorts ?? [],
+            groupBy: def.groupBy ?? null,
+            datePropertyId: null,
+            hidden: def.properties.filter((p) => p.hidden).map((p) => p.id),
+          },
+        ];
+  const active = views.find((v) => v.id === def.activeViewId) ?? views[0];
+  return {
+    ...def,
+    views,
+    activeViewId: active.id,
+    filters: active.filters,
+    sorts: active.sorts,
+    groupBy: active.groupBy,
+  };
 }
 
 export interface DatabaseRow {
@@ -159,8 +231,22 @@ export interface DatabaseData {
 
 /** 新建数据库的默认定义：状态单选 + 日期，Notion 新建数据库同款起步。 */
 export function defaultDatabaseDef(pageId: string): DatabaseDef {
+  const viewId = newId();
   return {
     pageId,
+    views: [
+      {
+        id: viewId,
+        name: "表格",
+        type: "table",
+        filters: [],
+        sorts: [],
+        groupBy: null,
+        datePropertyId: null,
+        hidden: [],
+      },
+    ],
+    activeViewId: viewId,
     titleWidth: 280,
     properties: [
       {
