@@ -1,0 +1,34 @@
+//! 狌狌 Tauri 入口。
+//! dragDropEnabled=false（tauri.conf.json）：Windows 上原生 OLE 拖放会吞掉
+//! 页内 HTML5 DnD、块拖拽排序全失效；文件拖入路径 M1 用 Pointer Events
+//! 自研方案解决（见 docs/research-tech-stack.md 拖拽节）。
+
+mod storage;
+
+use std::sync::Mutex;
+use storage::DbState;
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let conn = storage::open_db(app.handle())
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            app.manage(DbState(Mutex::new(conn)));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            storage::get_workspace,
+            storage::create_workspace,
+            storage::update_workspace,
+            storage::list_pages,
+            storage::create_page,
+            storage::update_page,
+            storage::purge_page,
+            storage::get_page_doc,
+            storage::save_page_doc,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

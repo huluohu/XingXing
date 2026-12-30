@@ -1,0 +1,246 @@
+import { useEffect, useRef, useState } from "react";
+import { ChevronRight, FileText, MoreHorizontal, Plus } from "lucide-react";
+import type { PageMeta } from "@xingxing/core";
+
+export interface TreeNode {
+  page: PageMeta;
+  children: TreeNode[];
+}
+
+export function buildTree(pages: PageMeta[]): TreeNode[] {
+  const alive = pages.filter((p) => p.deletedAt === null);
+  const byParent = new Map<string | null, PageMeta[]>();
+  for (const p of alive) {
+    const key = p.parentId && alive.some((a) => a.id === p.parentId) ? p.parentId : null;
+    const list = byParent.get(key) ?? [];
+    list.push(p);
+    byParent.set(key, list);
+  }
+  const build = (parentId: string | null): TreeNode[] =>
+    (byParent.get(parentId) ?? [])
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
+      .map((page) => ({ page, children: build(page.id) }));
+  return build(null);
+}
+
+type DropPos = "before" | "inside" | "after";
+
+interface Props {
+  nodes: TreeNode[];
+  selectedId: string | null;
+  filter: string;
+  onSelect: (id: string) => void;
+  onCreateChild: (parentId: string) => void;
+  onRename: (id: string, title: string) => void;
+  onDeleteRequest: (page: PageMeta) => void;
+  onMove: (dragId: string, targetId: string, pos: DropPos) => void;
+}
+
+export default function PageTree(props: Props) {
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ page: PageMeta; x: number; y: number } | null>(null);
+  const [dropHint, setDropHint] = useState<{ id: string; pos: DropPos } | null>(null);
+  const dragId = useRef<string | null>(null);
+
+  useEffect(() => {
+    const close = () => setMenu(null);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, []);
+
+  const toggle = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const renderNode = (node: TreeNode, depth: number): React.ReactNode => {
+    const { page, children } = node;
+    const isOpen = expanded.has(page.id) || props.filter !== "";
+    const hint = dropHint?.id === page.id ? dropHint.pos : null;
+    return (
+      <div key={page.id}>
+        <div
+          className={
+            "tree-row" +
+            (props.selectedId === page.id ? " selected" : "") +
+            (hint ? ` drop-${hint}` : "")
+          }
+          style={{ paddingLeft: 4 + depth * 16 }}
+          data-page-id={page.id}
+          draggable={renamingId !== page.id}
+          onDragStart={(e) => {
+            dragId.current = page.id;
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", page.id);
+          }}
+          onDragEnd={() => {
+            dragId.current = null;
+            setDropHint(null);
+          }}
+          onDragOver={(e) => {
+            if (!dragId.current || dragId.current === page.id) return;
+            e.preventDefault();
+            const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+            const ratio = (e.clientY - rect.top) / rect.height;
+            const pos: DropPos = ratio < 0.3 ? "before" : ratio > 0.7 ? "after" : "inside";
+            setDropHint({ id: page.id, pos });
+          }}
+          onDragLeave={() => setDropHint((h) => (h?.id === page.id ? null : h))}
+          onDrop={(e) => {
+            e.preventDefault();
+            const id = dragId.current;
+            if (id && id !== page.id && dropHint?.id === page.id) {
+              props.onMove(id, page.id, dropHint.pos);
+              if (dropHint.pos === "inside") {
+                setExpanded((prev) => new Set(prev).add(page.id));
+              }
+            }
+            dragId.current = null;
+            setDropHint(null);
+          }}
+          onClick={() => props.onSelect(page.id)}
+          onDoubleClick={() => setRenamingId(page.id)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setMenu({ page, x: e.clientX, y: e.clientY });
+          }}
+        >
+          {children.length > 0 ? (
+            <button
+              className={"tree-chevron" + (isOpen ? " open" : "")}
+              aria-label={isOpen ? "折叠" : "展开"}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggle(page.id);
+              }}
+            >
+              <ChevronRight size={15} />
+            </button>
+          ) : (
+            <span className="tree-chevron-spacer" />
+          )}
+          <FileText size={15} color="var(--xx-ink-faint)" style={{ flex: "none" }} />
+          {renamingId === page.id ? (
+            <RenameInput
+              initial={page.title}
+              onDone={(title) => {
+                setRenamingId(null);
+                if (title !== page.title) props.onRename(page.id, title);
+              }}
+            />
+          ) : (
+            <span className={"tree-title" + (page.title ? "" : " untitled")}>
+              {page.title || "无标题"}
+            </span>
+          )}
+          <span className="tree-actions">
+            <button
+              aria-label="新建子页面"
+              title="新建子页面"
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpanded((prev) => new Set(prev).add(page.id));
+                props.onCreateChild(page.id);
+              }}
+            >
+              <Plus size={15} />
+            </button>
+            <button
+              aria-label="更多操作"
+              title="更多操作"
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                setMenu({ page, x: rect.left, y: rect.bottom + 4 });
+              }}
+            >
+              <MoreHorizontal size={15} />
+            </button>
+          </span>
+        </div>
+        {isOpen && children.map((c) => renderNode(c, depth + 1))}
+      </div>
+    );
+  };
+
+  return (
+    <div className="page-tree" data-testid="page-tree">
+      {props.nodes.length === 0 ? (
+        <div className="tree-empty">
+          {props.filter ? "没有匹配的页面" : "还没有页面，点右上角 + 新建"}
+        </div>
+      ) : (
+        props.nodes.map((n) => renderNode(n, 0))
+      )}
+      {menu && (
+        <div
+          className="context-menu"
+          style={{
+            left: Math.min(menu.x, window.innerWidth - 200),
+            top: Math.min(menu.y, window.innerHeight - 180),
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              setMenu(null);
+              props.onCreateChild(menu.page.id);
+            }}
+          >
+            <Plus size={15} /> 新建子页面
+          </button>
+          <button
+            onClick={() => {
+              setMenu(null);
+              setRenamingId(menu.page.id);
+            }}
+          >
+            <FileText size={15} /> 重命名
+          </button>
+          <button
+            className="danger"
+            onClick={() => {
+              setMenu(null);
+              props.onDeleteRequest(menu.page);
+            }}
+          >
+            <FileText size={15} /> 删除
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RenameInput({
+  initial,
+  onDone,
+}: {
+  initial: string;
+  onDone: (title: string) => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+  }, []);
+  return (
+    <input
+      ref={ref}
+      className="tree-rename"
+      value={value}
+      onChange={(e) => setValue(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      onBlur={() => onDone(value.trim())}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        if (e.key === "Escape") onDone(initial);
+      }}
+    />
+  );
+}

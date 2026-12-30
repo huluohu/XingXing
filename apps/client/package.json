@@ -1,0 +1,33 @@
+{
+  "dependencies": {
+    "@blocknote/core": "0.59.0",
+    "@blocknote/mantine": "0.59.0",
+    "@blocknote/react": "0.59.0",
+    "@mantine/core": "9.9.3",
+    "@mantine/hooks": "9.9.3",
+    "@tauri-apps/api": "2.13.0",
+    "@xingxing/core": "*",
+    "idb": "8.0.4",
+    "lucide-react": "1.96.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.6"
+  },
+  "name": "@xingxing/client",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "type": "module",
+  "version": "0.0.1"
+}

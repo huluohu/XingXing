@@ -1,0 +1,481 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Link2,
+  ListTree,
+  Menu,
+  PanelLeft,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
+import type { PageMeta, Storage, Workspace } from "@xingxing/core";
+import { IdbStorage } from "./storage/idb";
+import { TauriStorage, isTauri } from "./storage/tauri";
+import PageTree, { buildTree } from "./components/PageTree";
+import EditorPane from "./components/EditorPane";
+
+const storage: Storage = isTauri() ? new TauriStorage() : new IdbStorage();
+
+type RailPanel = "outline" | "backlinks" | null;
+
+export default function App() {
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [pages, setPages] = useState<PageMeta[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [docContent, setDocContent] = useState<unknown>(null);
+  const [docReadyFor, setDocReadyFor] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [railPanel, setRailPanel] = useState<RailPanel>(null);
+  const [headings, setHeadings] = useState<{ id: string; level: number; text: string }[]>([]);
+  const [saveState, setSaveState] = useState<"saved" | "saving">("saved");
+  const [deleteTarget, setDeleteTarget] = useState<PageMeta | null>(null);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [focusTitleFor, setFocusTitleFor] = useState<string | null>(null);
+  const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 720);
+
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth <= 720);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const saveTimer = useRef<number | null>(null);
+  const pendingDoc = useRef<{ pageId: string; content: unknown } | null>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+
+  /* ---------- 初始化 ---------- */
+  const initOnce = useRef(false);
+  useEffect(() => {
+    if (initOnce.current) return;
+    initOnce.current = true;
+    (async () => {
+      await storage.init();
+      let ws = await storage.getWorkspace();
+      if (!ws) ws = await storage.createWorkspace("我的知识库");
+      setWorkspace(ws);
+      const list = await storage.listPages(ws.id);
+      setPages(list);
+      const first = list
+        .filter((p) => p.deletedAt === null && p.parentId === null)
+        .sort((a, b) => a.sortOrder - b.sortOrder)[0];
+      if (first) setSelectedId(first.id);
+    })();
+  }, []);
+
+  /* ---------- 选中页面时加载文档 ---------- */
+  useEffect(() => {
+    if (!selectedId) {
+      setDocReadyFor(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      await flushDoc();
+      const doc = await storage.getPageDoc(selectedId);
+      if (cancelled) return;
+      setDocContent(doc?.content ?? null);
+      setDocReadyFor(selectedId);
+      setHeadings([]);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (focusTitleFor && focusTitleFor === selectedId && docReadyFor === selectedId) {
+      titleRef.current?.focus();
+      setFocusTitleFor(null);
+    }
+  }, [focusTitleFor, selectedId, docReadyFor]);
+
+  const flushDoc = useCallback(async () => {
+    if (saveTimer.current) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    const pending = pendingDoc.current;
+    if (pending) {
+      pendingDoc.current = null;
+      await storage.savePageDoc({
+        pageId: pending.pageId,
+        content: pending.content,
+        yjsState: null,
+        updatedAt: Date.now(),
+      });
+      setSaveState("saved");
+    }
+  }, []);
+
+  const handleDocChange = useCallback(
+    (content: unknown) => {
+      if (!selectedId) return;
+      pendingDoc.current = { pageId: selectedId, content };
+      setSaveState("saving");
+      if (saveTimer.current) window.clearTimeout(saveTimer.current);
+      saveTimer.current = window.setTimeout(() => void flushDoc(), 600);
+    },
+    [selectedId, flushDoc],
+  );
+
+  /* ---------- 页面 CRUD ---------- */
+  const alivePages = useMemo(() => pages.filter((p) => p.deletedAt === null), [pages]);
+  const trashPages = useMemo(
+    () =>
+      pages
+        .filter((p) => p.deletedAt !== null)
+        .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)),
+    [pages],
+  );
+  const selected = alivePages.find((p) => p.id === selectedId) ?? null;
+
+  const filteredPages = useMemo(() => {
+    if (!filter.trim()) return pages;
+    const q = filter.trim().toLowerCase();
+    const hit = new Set(
+      alivePages.filter((p) => p.title.toLowerCase().includes(q)).map((p) => p.id),
+    );
+    // 命中页的祖先一并保留，树才不散
+    const byId = new Map(alivePages.map((p) => [p.id, p]));
+    for (const id of [...hit]) {
+      let cur = byId.get(id);
+      while (cur?.parentId) {
+        hit.add(cur.parentId);
+        cur = byId.get(cur.parentId);
+      }
+    }
+    return pages.filter((p) => hit.has(p.id));
+  }, [pages, alivePages, filter]);
+
+  const tree = useMemo(() => buildTree(filteredPages), [filteredPages]);
+
+  const createPage = async (parentId: string | null) => {
+    if (!workspace) return;
+    const page = await storage.createPage({ workspaceId: workspace.id, parentId });
+    setPages((prev) => [...prev, page]);
+    setFilter("");
+    setSelectedId(page.id);
+    setFocusTitleFor(page.id);
+    setDrawerOpen(false);
+  };
+
+  const renamePage = async (id: string, title: string) => {
+    setPages((prev) => prev.map((p) => (p.id === id ? { ...p, title } : p)));
+    await storage.updatePage(id, { title });
+  };
+
+  const descendantsOf = (id: string): string[] => {
+    const result: string[] = [];
+    const walk = (parentId: string) => {
+      for (const p of pages.filter((x) => x.parentId === parentId)) {
+        result.push(p.id);
+        walk(p.id);
+      }
+    };
+    walk(id);
+    return result;
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    const ids = [deleteTarget.id, ...descendantsOf(deleteTarget.id)];
+    const now = Date.now();
+    for (const id of ids) await storage.updatePage(id, { deletedAt: now });
+    const next = pages.map((p) => (ids.includes(p.id) ? { ...p, deletedAt: now } : p));
+    setPages(next);
+    if (selectedId && ids.includes(selectedId)) {
+      const fallback = next
+        .filter((p) => p.deletedAt === null && p.parentId === null)
+        .sort((a, b) => a.sortOrder - b.sortOrder)[0];
+      setSelectedId(fallback?.id ?? null);
+    }
+    setDeleteTarget(null);
+  };
+
+  const restorePage = async (page: PageMeta) => {
+    const parentAlive =
+      page.parentId !== null &&
+      pages.some((p) => p.id === page.parentId && p.deletedAt === null);
+    const patch = { deletedAt: null, parentId: parentAlive ? page.parentId : null };
+    await storage.updatePage(page.id, patch);
+    setPages((prev) => prev.map((p) => (p.id === page.id ? { ...p, ...patch } : p)));
+  };
+
+  const purgePage = async (page: PageMeta) => {
+    await storage.purgePage(page.id);
+    setPages((prev) => prev.filter((p) => p.id !== page.id));
+  };
+
+  const movePage = async (dragId: string, targetId: string, pos: "before" | "inside" | "after") => {
+    const drag = pages.find((p) => p.id === dragId);
+    const target = pages.find((p) => p.id === targetId);
+    if (!drag || !target) return;
+    if (descendantsOf(dragId).includes(targetId)) return; // 不能拖进自己的子孙
+    const newParentId = pos === "inside" ? target.id : target.parentId;
+    const siblings = alivePages
+      .filter((p) => p.parentId === newParentId && p.id !== dragId)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt);
+    let insertAt = siblings.length;
+    if (pos !== "inside") {
+      const idx = siblings.findIndex((p) => p.id === targetId);
+      insertAt = pos === "before" ? idx : idx + 1;
+    }
+    siblings.splice(insertAt, 0, { ...drag, parentId: newParentId });
+    const updates = siblings.map((p, i) => ({ id: p.id, parentId: newParentId, sortOrder: i }));
+    setPages((prev) =>
+      prev.map((p) => {
+        const u = updates.find((x) => x.id === p.id);
+        return u ? { ...p, parentId: u.parentId, sortOrder: u.sortOrder } : p;
+      }),
+    );
+    for (const u of updates) {
+      await storage.updatePage(u.id, { parentId: u.parentId, sortOrder: u.sortOrder });
+    }
+  };
+
+  const breadcrumb = useMemo(() => {
+    if (!selected) return "";
+    const byId = new Map(alivePages.map((p) => [p.id, p]));
+    const parts: string[] = [];
+    let cur: PageMeta | undefined = selected;
+    while (cur) {
+      parts.unshift(cur.title || "无标题");
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    return parts.join(" / ");
+  }, [selected, alivePages]);
+
+  const appClass =
+    "app" +
+    (railPanel ? " rail-open" : "") +
+    (sidebarCollapsed ? " sidebar-collapsed" : "") +
+    (drawerOpen ? " drawer-open" : "");
+
+  return (
+    <div className={appClass}>
+      {drawerOpen && <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)} />}
+
+      {/* 左栏 */}
+      <aside className="sidebar">
+        <div className="workspace-head">
+          <img src="/icon-512.png" alt="狌狌" />
+          <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
+        </div>
+        <label className="search-box">
+          <Search size={15} />
+          <input
+            placeholder="搜索页面"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            aria-label="搜索页面"
+          />
+        </label>
+        <div className="sidebar-section">
+          <span>页面</span>
+          <button className="new-page-btn" onClick={() => void createPage(null)}>
+            <Plus size={14} /> 新建
+          </button>
+        </div>
+        <PageTree
+          nodes={tree}
+          selectedId={selectedId}
+          filter={filter}
+          onSelect={(id) => {
+            setSelectedId(id);
+            setDrawerOpen(false);
+          }}
+          onCreateChild={(parentId) => void createPage(parentId)}
+          onRename={(id, title) => void renamePage(id, title)}
+          onDeleteRequest={setDeleteTarget}
+          onMove={(d, t, pos) => void movePage(d, t, pos)}
+        />
+        <div className="sidebar-foot">
+          <button className="foot-row" onClick={() => setTrashOpen(true)}>
+            <Trash2 size={15} /> 回收站
+            <span className="count">{trashPages.length || ""}</span>
+          </button>
+          <div className="sync-bar" title="单机模式：不注册、不联网，功能完整">
+            <span className="sync-dot" />
+            本地工作区 · 数据只在这台设备
+          </div>
+        </div>
+      </aside>
+
+      {/* 编辑区 */}
+      <main className="main">
+        <div className="topbar">
+          <button
+            className="icon-btn"
+            aria-label="切换侧栏"
+            onClick={() => {
+              if (isMobile) setDrawerOpen((v) => !v);
+              else setSidebarCollapsed((v) => !v);
+            }}
+          >
+            {isMobile ? <Menu size={18} /> : <PanelLeft size={18} />}
+          </button>
+          <span className="crumb">{breadcrumb}</span>
+          {selected && (
+            <span className="save-state">{saveState === "saving" ? "保存中…" : "已保存"}</span>
+          )}
+        </div>
+
+        {selected && docReadyFor === selected.id ? (
+          <div className="editor-scroll">
+            <div className="editor-wrap">
+              <input
+                ref={titleRef}
+                className="page-title"
+                placeholder="无标题"
+                value={selected.title}
+                aria-label="页面标题"
+                onChange={(e) => {
+                  const title = e.target.value;
+                  setPages((prev) =>
+                    prev.map((p) => (p.id === selected.id ? { ...p, title } : p)),
+                  );
+                  setSaveState("saving");
+                  window.clearTimeout((titleRef as { _t?: number })._t);
+                  (titleRef as { _t?: number })._t = window.setTimeout(async () => {
+                    await storage.updatePage(selected.id, { title });
+                    setSaveState("saved");
+                  }, 500);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    document
+                      .querySelector<HTMLElement>("[data-testid='editor'] [contenteditable='true']")
+                      ?.focus();
+                  }
+                }}
+              />
+              <EditorPane
+                key={selected.id}
+                pageId={selected.id}
+                initialContent={docContent}
+                onChange={handleDocChange}
+                onHeadings={setHeadings}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="empty-state">
+            {/* 吉祥物主图，来源 brand/mascot-final-main.webp */}
+            <img src="/mascot-main.webp" alt="狌狌吉祥物：奶白围巾猿" />
+            <h2>记往事，通往来</h2>
+            <p>
+              这是你的本地知识库：不注册、不联网，装上就能写。
+              之后绑定服务端即可多端同步，同一个工作区不用迁移。
+            </p>
+            <button className="primary-btn" onClick={() => void createPage(null)}>
+              <Plus size={16} /> 新建第一页
+            </button>
+          </div>
+        )}
+      </main>
+
+      {/* 右侧面板 */}
+      {railPanel && (
+        <aside className="side-panel">
+          {railPanel === "outline" ? (
+            <>
+              <h3>大纲</h3>
+              {headings.length === 0 ? (
+                <p className="placeholder">本页还没有标题块。用 / 插入标题后，这里会生成大纲。</p>
+              ) : (
+                headings.map((h) => (
+                  <button
+                    key={h.id}
+                    className="outline-item"
+                    style={{ paddingLeft: 8 + (h.level - 1) * 14 }}
+                    onClick={() =>
+                      document
+                        .querySelector(`[data-id="${h.id}"]`)
+                        ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                    }
+                  >
+                    {h.text}
+                  </button>
+                ))
+              )}
+            </>
+          ) : (
+            <>
+              <h3>反向链接</h3>
+              <p className="placeholder">
+                双链与反链在 M1 落地：正文里用 [[ 引用其他页面后，这里会列出引用了本页的页面。
+              </p>
+            </>
+          )}
+        </aside>
+      )}
+      <nav className="rail" aria-label="上下文面板">
+        <button
+          className={railPanel === "outline" ? "active" : ""}
+          aria-label="大纲"
+          title="大纲"
+          onClick={() => setRailPanel(railPanel === "outline" ? null : "outline")}
+        >
+          <ListTree size={18} />
+        </button>
+        <button
+          className={railPanel === "backlinks" ? "active" : ""}
+          aria-label="反向链接"
+          title="反向链接"
+          onClick={() => setRailPanel(railPanel === "backlinks" ? null : "backlinks")}
+        >
+          <Link2 size={18} />
+        </button>
+      </nav>
+
+      {/* 删除确认 */}
+      {deleteTarget && (
+        <div className="modal-backdrop" onClick={() => setDeleteTarget(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>删除「{deleteTarget.title || "无标题"}」？</h3>
+            <p>页面及其子页面会移入回收站，30 天内可恢复。</p>
+            <div className="modal-actions">
+              <button className="ghost-btn" onClick={() => setDeleteTarget(null)}>
+                取消
+              </button>
+              <button className="danger-btn" onClick={() => void confirmDelete()}>
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 回收站 */}
+      {trashOpen && (
+        <div className="modal-backdrop" onClick={() => setTrashOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>回收站</h3>
+            {trashPages.length === 0 ? (
+              <p>回收站是空的。删除的页面会在这里保留 30 天。</p>
+            ) : (
+              <div className="trash-list">
+                {trashPages.map((p) => (
+                  <div className="trash-item" key={p.id}>
+                    <span className="t">{p.title || "无标题"}</span>
+                    <button onClick={() => void restorePage(p)}>恢复</button>
+                    <button onClick={() => void purgePage(p)}>彻底删除</button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="modal-actions">
+              <button className="ghost-btn" onClick={() => setTrashOpen(false)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

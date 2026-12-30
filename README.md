@@ -36,3 +36,18 @@ Windows / macOS / Linux / Android / iOS / Web，一套代码。
 - `apps/server` — 同步与 API 服务端
 - `packages/core` — 共享数据模型与同步协议
 - `docs/` — 架构与设计文档
+
+## 开发（M0 骨架）
+
+```bash
+npm install        # workspaces：apps/client + packages/core
+npm run dev        # Web 预览 http://127.0.0.1:1420（IndexedDB 存储）
+npm run build      # tsc + vite build
+npm run preview    # 预览构建产物 http://127.0.0.1:4173
+node apps/client/scripts/verify-m0.mjs   # Playwright 验收（需先 build）
+```
+
+桌面/移动端走 Tauri 2（apps/client/src-tauri），本地真源 SQLite
+（rusqlite 自写 command，镜像 packages/core 的 Storage 接口）；
+Web 版用 IndexedDB 实现同一接口。依赖版本全部精确锁定，
+BlockNote 0.59.0（0.x，升级走回归；禁止引入 @blocknote/xl-* GPL 包）。
