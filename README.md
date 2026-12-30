@@ -62,11 +62,33 @@ node apps/client/scripts/verify-m2a-web.mjs    # 联机 Web 实测（需先 buil
 node apps/client/scripts/verify-m2b.mjs        # 双端实时/离线合并/绑定解绑实测
 ```
 
-- 有 `DATABASE_URL` 走 PostgreSQL；没有则用 PGlite 嵌入式 Postgres
-  （数据在 `./data/pglite`，`PGLITE_DATA_DIR` 可改），同一套 SQL 迁移。
+- **不需要单独装 PostgreSQL**：默认内嵌 PGlite（嵌入式真 Postgres，
+  数据在 `./data/pglite`，`PGLITE_DATA_DIR` 可改），零外部依赖；
+  设了 `DATABASE_URL` 才走外部 PostgreSQL，同一套 SQL 迁移。
+  启动日志会明示当前模式（embedded / external）。
 - `ALLOW_REGISTRATION=false` 关闭开放注册（首个用户始终可注册且为实例管理员）。
-- 自托管：改 `docker-compose.yml` 里三处密码后 `docker compose up -d --build`，
-  浏览器打开 3210 端口即 Web 客户端，侧栏「连接 / 绑定服务端」登录。
+
+### 部署（自托管）
+
+默认一条命令，单容器跑完（数据库内嵌、附件落 `./data/attachments`，
+备份拷走整个 `data/` 目录即可）：
+
+```bash
+docker compose up -d --build
+# 浏览器打开 http://<服务器>:3210 即 Web 客户端，侧栏「连接 / 绑定服务端」登录
+```
+
+外部 PostgreSQL 是可选升级路径，仅在多实例共用一个库、大并发写入、
+或已有 PG 运维体系时才需要：取消 `docker-compose.yml` 里
+`DATABASE_URL` 一行的注释并改密码（与 `postgres` 服务的
+`POSTGRES_PASSWORD` 保持一致），然后
+`docker compose --profile scale up -d --build`。
+
+数据迁移限制（如实）：内嵌库与外部库之间没有自动迁移工具。切换前
+先停服备份 `data/`；逻辑迁移走应用层——在旧实例里全工作区导出
+ZIP，在新实例注册后导入（页面/数据库可迁，账号、成员关系、分享
+链接、API Key 不随导出迁移，需在新实例重建）。直接把 PGlite 数据
+目录当 PG 数据目录挂载不可行，两者文件格式不互通。
 - 实时同步：Hocuspocus WebSocket（`/collab`，Yjs 13.6 CRDT，节流落盘
   `page_docs.yjs_state`）+ 元数据事件广播（`/events`）。文档冲突 CRDT
   合并；元数据 last-write-wins（服务端 `updated_at` 为准）。
