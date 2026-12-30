@@ -25,9 +25,9 @@
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `狌狌_0.1.0_x64-setup.exe`（NSIS）/ `.msi` | 二选一，推荐 exe |
-| macOS | `狌狌_0.1.0_universal.dmg` | Intel + Apple Silicon 通用 |
-| Linux | `狌狌_0.1.0_amd64.AppImage` / `.deb` | AppImage 免安装，deb 适合 Debian/Ubuntu |
+| Windows | `xingxing_0.1.0_x64-setup.exe`（NSIS）/ `.msi` | 二选一，推荐 exe |
+| macOS | `xingxing_0.1.0_universal.dmg` | Intel + Apple Silicon 通用 |
+| Linux | `xingxing_0.1.0_amd64.AppImage` / `.deb` | AppImage 免安装，deb 适合 Debian/Ubuntu |
 | Android | `app-universal-debug.apk` 等 | 见下方签名说明 |
 | Web / 自托管 | `xingxing-web-v0.1.0.tar.gz` 或 Docker 镜像 `ghcr.io/huluohu/xingxing:v0.1.0` | 服务端 + Web 客户端同进程 |
 

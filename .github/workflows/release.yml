@@ -29,6 +29,15 @@ jobs:
           name: 狌狌 Xingxing ${{ env.TAG }}
           body_path: docs/release-notes-template.md
           draft: true
+      - name: 清空旧资产（重跑防同名冲突/残留）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${TAG}" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' | while IFS= read -r name; do
+            echo "delete old asset: $name"
+            gh release delete-asset "${TAG}" "$name" --repo "${{ github.repository }}" --yes || true
+          done
 
   desktop:
     name: 桌面打包 (${{ matrix.label }})
@@ -84,6 +93,7 @@ jobs:
           find apps/client/src-tauri/target -path "*bundle*" -type f \
             \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*setup.exe" -o -name "*.msi" \) \
             -exec cp {} dist-desktop/ \;
+          for f in dist-desktop/*; do mv "$f" "dist-desktop/$(basename "$f" | sed 's/狌狌/xingxing/g')"; done
           ls -la dist-desktop
       - name: 删除同名旧资产（重跑覆盖）
         shell: bash
