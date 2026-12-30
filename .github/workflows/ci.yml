@@ -34,22 +34,28 @@ jobs:
           PLAYWRIGHT_ANCHOR: ${{ github.workspace }}/anchor.js
       - name: 客户端验收 verify-m0
         env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
-        run: node apps/client/scripts/verify-m0.mjs
+        run: |
+          set -o pipefail; node apps/client/scripts/verify-m0.mjs 2>&1 | tee /tmp/verify.log || { tail -n 25 /tmp/verify.log | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: 客户端验收 verify-m1a
         env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
-        run: node apps/client/scripts/verify-m1a.mjs
+        run: |
+          set -o pipefail; node apps/client/scripts/verify-m1a.mjs 2>&1 | tee /tmp/verify.log || { tail -n 25 /tmp/verify.log | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: 客户端验收 verify-m1b
         env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
-        run: node apps/client/scripts/verify-m1b.mjs
+        run: |
+          set -o pipefail; node apps/client/scripts/verify-m1b.mjs 2>&1 | tee /tmp/verify.log || { tail -n 25 /tmp/verify.log | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: 客户端验收 verify-m1c
         env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
-        run: node apps/client/scripts/verify-m1c.mjs
+        run: |
+          set -o pipefail; node apps/client/scripts/verify-m1c.mjs 2>&1 | tee /tmp/verify.log || { tail -n 25 /tmp/verify.log | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: 客户端验收 verify-m3a
         env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
-        run: node apps/client/scripts/verify-m3a.mjs
+        run: |
+          set -o pipefail; node apps/client/scripts/verify-m3a.mjs 2>&1 | tee /tmp/verify.log || { tail -n 25 /tmp/verify.log | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: 客户端验收 search-test
         env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
-        run: node apps/client/scripts/search-test.mjs
+        run: |
+          set -o pipefail; node apps/client/scripts/search-test.mjs 2>&1 | tee /tmp/verify.log || { tail -n 25 /tmp/verify.log | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: 失败时上传截图
         if: failure()
         uses: actions/upload-artifact@v4
