@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
   ChevronRight,
   ChevronsUpDown,
   FileText,
@@ -10,6 +11,7 @@ import {
   Menu,
   MessageSquare,
   MoreHorizontal,
+  Palette,
   PanelLeft,
   PanelLeftClose,
   Plus,
@@ -28,6 +30,30 @@ import EditorPane from "./components/EditorPane";
 const storage: Storage = isTauri() ? new TauriStorage() : new IdbStorage();
 
 type RailPanel = "outline" | "backlinks" | null;
+
+type ThemeChoice = "system" | "light" | "dark" | "warm" | "eye";
+type ResolvedTheme = Exclude<ThemeChoice, "system">;
+
+const THEME_OPTIONS: {
+  id: ThemeChoice;
+  name: string;
+  side: string;
+  main: string;
+  line: string;
+}[] = [
+  { id: "system", name: "跟随系统", side: "#f7f7f5", main: "#ffffff", line: "#37352f" },
+  { id: "light", name: "浅色", side: "#f7f7f5", main: "#ffffff", line: "#37352f" },
+  { id: "dark", name: "深色", side: "#202020", main: "#191919", line: "rgba(255,255,255,.81)" },
+  { id: "warm", name: "暖纸", side: "#f3ede1", main: "#fbf7ef", line: "#43372b" },
+  { id: "eye", name: "护眼", side: "#e7f0e0", main: "#f2f7ee", line: "#2f3d2c" },
+];
+
+function resolveTheme(choice: ThemeChoice): ResolvedTheme {
+  if (choice !== "system") return choice;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
 
 interface PageStats {
   chars: number;
@@ -126,6 +152,38 @@ export default function App() {
   const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 720);
   const [toast, setToast] = useState<string | null>(null);
   const [iconPicker, setIconPicker] = useState<{ x: number; y: number } | null>(null);
+  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => {
+    const saved = localStorage.getItem("xx-theme");
+    return saved === "light" || saved === "dark" || saved === "warm" || saved === "eye"
+      ? saved
+      : "system";
+  });
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
+    resolveTheme(
+      (() => {
+        const saved = localStorage.getItem("xx-theme");
+        return saved === "light" || saved === "dark" || saved === "warm" || saved === "eye"
+          ? saved
+          : "system";
+      })(),
+    ),
+  );
+  const [themePop, setThemePop] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const apply = () => {
+      const resolved = resolveTheme(themeChoice);
+      setResolvedTheme(resolved);
+      if (resolved === "light") delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = resolved;
+    };
+    apply();
+    localStorage.setItem("xx-theme", themeChoice);
+    if (themeChoice !== "system") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [themeChoice]);
   const [topMenu, setTopMenu] = useState<{ x: number; y: number } | null>(null);
   const [favorites, setFavorites] = useState<Set<string>>(() => {
     try {
@@ -158,14 +216,15 @@ export default function App() {
 
   /* 点击空白关闭浮层 */
   useEffect(() => {
-    if (!iconPicker && !topMenu) return;
+    if (!iconPicker && !topMenu && !themePop) return;
     const close = () => {
       setIconPicker(null);
       setTopMenu(null);
+      setThemePop(null);
     };
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
-  }, [iconPicker, topMenu]);
+  }, [iconPicker, topMenu, themePop]);
 
   const toggleFavorite = (id: string) => {
     setFavorites((prev) => {
@@ -563,6 +622,20 @@ export default function App() {
             <Trash2 size={16} strokeWidth={1.8} /> 回收站
             <span className="count">{trashPages.length || ""}</span>
           </button>
+          <button
+            className="foot-row"
+            aria-label="切换主题"
+            onClick={(e) => {
+              e.stopPropagation();
+              const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+              setThemePop({ x: rect.left, y: rect.top - 8 });
+            }}
+          >
+            <Palette size={16} strokeWidth={1.8} /> 主题
+            <span className="count">
+              {THEME_OPTIONS.find((t) => t.id === themeChoice)?.name}
+            </span>
+          </button>
           <div className="sync-bar" title="单机模式：不注册、不联网，功能完整">
             <span className="sync-dot" />
             本地工作区 · 数据只在这台设备
@@ -729,6 +802,7 @@ export default function App() {
               />
               <EditorPane
                 key={selected.id}
+                dark={resolvedTheme === "dark"}
                 pageId={selected.id}
                 initialContent={docContent}
                 onChange={handleDocChange}
@@ -890,6 +964,47 @@ export default function App() {
           <Link2 size={19} strokeWidth={1.9} />
         </button>
       </nav>
+      )}
+
+      {/* 主题选择浮层 */}
+      {themePop && (
+        <div
+          className="theme-pop"
+          style={{
+            left: Math.min(themePop.x, window.innerWidth - 264),
+            bottom: window.innerHeight - themePop.y,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="theme-pop-title">主题</div>
+          {THEME_OPTIONS.map((t) => (
+            <button
+              key={t.id}
+              className="theme-option"
+              onClick={() => {
+                setThemeChoice(t.id);
+                setThemePop(null);
+              }}
+            >
+              <span className="theme-swatch" aria-hidden>
+                <span className="sw-side" style={{ background: t.side }} />
+                <span className="sw-main" style={{ background: t.main }}>
+                  <span className="sw-line" style={{ background: t.line }} />
+                  <span
+                    className="sw-line short"
+                    style={{ background: t.line, opacity: 0.45 }}
+                  />
+                </span>
+              </span>
+              <span className="t-name">{t.name}</span>
+              {themeChoice === t.id && (
+                <span className="t-check">
+                  <Check size={16} strokeWidth={2.2} />
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
       )}
 
       {/* 图标选择 */}

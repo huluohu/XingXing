@@ -12,6 +12,8 @@ import "@blocknote/mantine/style.css";
 
 interface Props {
   pageId: string;
+  /** 深色主题时 BlockNote 切 dark（菜单/工具栏/块底色随之）；暖纸/护眼走 light + CSS 变量。 */
+  dark?: boolean;
   /** BlockNote 文档 JSON；null 表示新页面。 */
   initialContent: unknown;
   onChange: (content: unknown) => void;
@@ -58,7 +60,7 @@ SLASH_GROUPS.forEach(({ group, titles }, gi) =>
  * BlockNote 编辑器。key=pageId 由父组件保证切页重建实例，
  * initialContent 只在挂载时读一次。
  */
-export default function EditorPane({ initialContent, onChange, onHeadings }: Props) {
+export default function EditorPane({ initialContent, onChange, onHeadings, dark }: Props) {
   const editor = useCreateBlockNote({
     dictionary: zh,
     initialContent:
@@ -265,7 +267,7 @@ export default function EditorPane({ initialContent, onChange, onHeadings }: Pro
     <div data-testid="editor" ref={wrapRef}>
       <BlockNoteView
         editor={editor}
-        theme="light"
+        theme={dark ? "dark" : "light"}
         slashMenu={false}
         onChange={() => {
           if (first.current) {

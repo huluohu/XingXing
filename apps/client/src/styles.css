@@ -37,6 +37,8 @@
   --xx-checkbox-border: rgba(55, 53, 47, 0.35);
   --xx-quote-bar: rgba(55, 53, 47, 0.25);
   --xx-scrollbar: rgba(55, 53, 47, 0.28);
+  --xx-table-hover: rgba(55, 53, 47, 0.03);
+  --xx-fade-bg: rgba(255, 255, 255, 0.94);
 
   /* 阴影：中性黑多层（Notion 菜单影） */
   --xx-shadow-menu:
@@ -89,6 +91,8 @@
   --xx-checkbox-border: rgba(255, 255, 255, 0.35);
   --xx-quote-bar: rgba(255, 255, 255, 0.25);
   --xx-scrollbar: rgba(255, 255, 255, 0.28);
+  --xx-table-hover: rgba(255, 255, 255, 0.04);
+  --xx-fade-bg: rgba(37, 37, 37, 0.94);
 
   --xx-shadow-menu:
     rgba(0, 0, 0, 0.4) 0 0 0 1px, rgba(0, 0, 0, 0.3) 0 3px 6px,
@@ -97,6 +101,94 @@
     rgba(0, 0, 0, 0.45) 0 0 0 1px, rgba(0, 0, 0, 0.35) 0 8px 16px,
     rgba(0, 0, 0, 0.5) 0 24px 64px;
   --xx-shadow-btn: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+/* 暖纸：奶白纸面 + 棕字，品牌向（旧奶油体系校准版，只作可选主题） */
+[data-theme="warm"] {
+  --xx-cinnabar: #d63a2a;
+  --xx-cinnabar-hover: #c0321f;
+  --xx-cinnabar-active: #a92b1a;
+
+  --xx-bg-editor: #fbf7ef;
+  --xx-bg-sidebar: #f3ede1;
+  --xx-bg-rail: #fbf7ef;
+  --xx-bg-panel: #fbf7ef;
+  --xx-bg-raised: #fffdf8;
+  --xx-bg-input: #fffdf8;
+  --xx-bg-code: #f3ede1;
+  --xx-bg-tile: #efe7d8;
+
+  --xx-ink: #43372b;
+  --xx-ink-soft: rgba(67, 55, 43, 0.68);
+  --xx-ink-faint: rgba(67, 55, 43, 0.48);
+  --xx-ink-ghost: rgba(67, 55, 43, 0.36);
+
+  --xx-border: rgba(92, 64, 51, 0.12);
+  --xx-border-strong: rgba(92, 64, 51, 0.2);
+  --xx-hover: rgba(92, 64, 51, 0.06);
+  --xx-hover-strong: rgba(92, 64, 51, 0.1);
+  --xx-selected: rgba(92, 64, 51, 0.1);
+  --xx-selected-hover: rgba(92, 64, 51, 0.14);
+  --xx-row-hover: rgba(92, 64, 51, 0.06);
+  --xx-row-selected: rgba(92, 64, 51, 0.1);
+  --xx-row-selected-hover: rgba(92, 64, 51, 0.14);
+  --xx-checkbox-border: rgba(92, 64, 51, 0.4);
+  --xx-quote-bar: rgba(92, 64, 51, 0.3);
+  --xx-scrollbar: rgba(92, 64, 51, 0.3);
+  --xx-table-hover: rgba(92, 64, 51, 0.04);
+  --xx-fade-bg: rgba(255, 253, 248, 0.94);
+
+  --xx-shadow-menu:
+    rgba(71, 52, 36, 0.06) 0 0 0 1px, rgba(71, 52, 36, 0.08) 0 3px 6px,
+    rgba(71, 52, 36, 0.16) 0 9px 24px;
+  --xx-shadow-modal:
+    rgba(71, 52, 36, 0.06) 0 0 0 1px, rgba(71, 52, 36, 0.1) 0 8px 16px,
+    rgba(71, 52, 36, 0.18) 0 24px 64px;
+  --xx-shadow-btn: 0 1px 2px rgba(71, 52, 36, 0.18);
+}
+
+/* 护眼：浅绿纸面 + 深绿灰字 */
+[data-theme="eye"] {
+  --xx-cinnabar: #c93a26;
+  --xx-cinnabar-hover: #b2311e;
+  --xx-cinnabar-active: #9c2a18;
+
+  --xx-bg-editor: #f2f7ee;
+  --xx-bg-sidebar: #e7f0e0;
+  --xx-bg-rail: #f2f7ee;
+  --xx-bg-panel: #f2f7ee;
+  --xx-bg-raised: #fafdf7;
+  --xx-bg-input: #fafdf7;
+  --xx-bg-code: #e7f0e0;
+  --xx-bg-tile: #dfebd6;
+
+  --xx-ink: #2f3d2c;
+  --xx-ink-soft: rgba(47, 61, 44, 0.68);
+  --xx-ink-faint: rgba(47, 61, 44, 0.48);
+  --xx-ink-ghost: rgba(47, 61, 44, 0.36);
+
+  --xx-border: rgba(74, 102, 66, 0.14);
+  --xx-border-strong: rgba(74, 102, 66, 0.22);
+  --xx-hover: rgba(74, 102, 66, 0.07);
+  --xx-hover-strong: rgba(74, 102, 66, 0.11);
+  --xx-selected: rgba(74, 102, 66, 0.12);
+  --xx-selected-hover: rgba(74, 102, 66, 0.16);
+  --xx-row-hover: rgba(74, 102, 66, 0.07);
+  --xx-row-selected: rgba(74, 102, 66, 0.12);
+  --xx-row-selected-hover: rgba(74, 102, 66, 0.16);
+  --xx-checkbox-border: rgba(74, 102, 66, 0.45);
+  --xx-quote-bar: rgba(74, 102, 66, 0.35);
+  --xx-scrollbar: rgba(74, 102, 66, 0.32);
+  --xx-table-hover: rgba(74, 102, 66, 0.05);
+  --xx-fade-bg: rgba(250, 253, 247, 0.94);
+
+  --xx-shadow-menu:
+    rgba(38, 54, 34, 0.06) 0 0 0 1px, rgba(38, 54, 34, 0.08) 0 3px 6px,
+    rgba(38, 54, 34, 0.16) 0 9px 24px;
+  --xx-shadow-modal:
+    rgba(38, 54, 34, 0.06) 0 0 0 1px, rgba(38, 54, 34, 0.1) 0 8px 16px,
+    rgba(38, 54, 34, 0.18) 0 24px 64px;
+  --xx-shadow-btn: 0 1px 2px rgba(38, 54, 34, 0.18);
 }
 
 * {
@@ -688,6 +780,75 @@ input {
   margin-left: 4px;
 }
 
+/* 主题选择浮层：色板预览小卡 */
+.theme-pop {
+  position: fixed;
+  z-index: 70;
+  width: 248px;
+  background: var(--xx-bg-raised);
+  border: 1px solid var(--xx-border);
+  border-radius: 12px;
+  box-shadow: var(--xx-shadow-menu);
+  padding: 8px;
+  animation: xx-pop 150ms var(--xx-ease);
+  transform-origin: bottom left;
+}
+.theme-pop-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--xx-ink-faint);
+  padding: 4px 8px 8px;
+}
+.theme-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 14px;
+  color: var(--xx-ink);
+}
+.theme-option:hover {
+  background: var(--xx-hover);
+}
+.theme-option .t-name {
+  flex: 1;
+}
+.theme-option .t-check {
+  color: var(--xx-cinnabar);
+  display: inline-flex;
+}
+.theme-swatch {
+  flex: none;
+  width: 52px;
+  height: 34px;
+  border-radius: 6px;
+  border: 1px solid var(--xx-border-strong);
+  overflow: hidden;
+  display: flex;
+}
+.theme-swatch .sw-side {
+  width: 34%;
+  height: 100%;
+}
+.theme-swatch .sw-main {
+  flex: 1;
+  padding: 6px 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.theme-swatch .sw-line {
+  height: 3px;
+  border-radius: 2px;
+}
+.theme-swatch .sw-line.short {
+  width: 60%;
+}
+
 /* ---------- 编辑区 ---------- */
 .main {
   display: flex;
@@ -895,7 +1056,7 @@ button.crumb:hover {
   --bn-suggestion-menu-shadow: var(--xx-shadow-menu);
   --bn-suggestion-menu-radius: 12px;
   --bn-suggestion-menu-item-hover-background: var(--xx-hover);
-  --bn-suggestion-menu-icon-background: #f1f1ef;
+  --bn-suggestion-menu-icon-background: var(--xx-bg-tile);
   --bn-suggestion-menu-icon-color: var(--xx-ink-soft);
   --bn-suggestion-menu-icon-radius: 7px;
   --bn-suggestion-menu-label-color: var(--xx-ink-faint);
@@ -1027,10 +1188,7 @@ button.crumb:hover {
   color: var(--xx-ink);
 }
 .editor-wrap .bn-block-content[data-content-type="table"] tr:hover td {
-  background: rgba(55, 53, 47, 0.03);
-}
-[data-theme="dark"] .editor-wrap .bn-block-content[data-content-type="table"] tr:hover td {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--xx-table-hover);
 }
 /* 代码块：中性浅灰底 + 语言标/复制浮层 */
 .editor-wrap .bn-block-content[data-content-type="codeBlock"] {
@@ -1124,7 +1282,7 @@ button.crumb:hover {
   background: linear-gradient(
     to bottom,
     transparent,
-    rgba(255, 255, 255, 0.94) 88%
+    var(--xx-fade-bg) 88%
   );
   pointer-events: none;
 }
@@ -1145,8 +1303,8 @@ button.crumb:hover {
   gap: 10px;
 }
 .editor-wrap .bn-mt-suggestion-menu-item-section[data-position="left"] {
-  background: #f1f1ef;
-  border: 1px solid rgba(55, 53, 47, 0.05);
+  background: var(--xx-bg-tile);
+  border: 1px solid var(--xx-border);
   transition: background-color 120ms ease;
 }
 .editor-wrap
@@ -1189,7 +1347,7 @@ button.crumb:hover {
   .bn-suggestion-menu:hover
   .bn-suggestion-menu-item[aria-selected="true"]:not(:hover)
   .bn-mt-suggestion-menu-item-section[data-position="left"] {
-  background: #f1f1ef;
+  background: var(--xx-bg-tile);
   color: var(--xx-ink-soft);
 }
 .editor-wrap .bn-formatting-toolbar {
