@@ -57,7 +57,7 @@ import {
 } from "./sync/collab";
 import ServerConnect from "./components/ServerConnect";
 import SharePanel from "./components/SharePanel";
-import SettingsPanel from "./components/SettingsPanel";
+import SettingsPanel, { type SettingsTab } from "./components/SettingsPanel";
 import InviteAccept from "./components/InviteAccept";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
@@ -335,6 +335,12 @@ function MainApp() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] =
+    useState<SettingsTab | undefined>(undefined);
+  const openSettings = (tab?: SettingsTab) => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
+  };
   /* M3a 移动端：我的弹层 / 编辑器实例（键盘工具栏）/ 编辑聚焦态 */
   const [mobileMeOpen, setMobileMeOpen] = useState(false);
   const [mobileFavOpen, setMobileFavOpen] = useState(false);
@@ -1140,7 +1146,7 @@ function MainApp() {
               {THEME_OPTIONS.find((t) => t.id === themeChoice)?.name}
             </span>
           </button>
-          <button className="foot-row" onClick={() => setSettingsOpen(true)}>
+          <button className="foot-row" onClick={() => openSettings()}>
             <Settings size={16} strokeWidth={1.8} /> 设置
           </button>
           <button className="foot-row" onClick={() => setConnectOpen(true)}>
@@ -1557,6 +1563,7 @@ function MainApp() {
                     : undefined
                 }
                 onEditorReady={setEditorApi}
+                onOpenAiSettings={() => openSettings("ai")}
               />
               </>
               )}
@@ -1893,7 +1900,7 @@ function MainApp() {
             setThemePop({ x: rect.left, y: rect.top - 8 });
           }}
           onConnect={() => setConnectOpen(true)}
-          onSettings={() => setSettingsOpen(true)}
+          onSettings={() => openSettings()}
           toast={showToast}
         />
       )}
@@ -2124,6 +2131,7 @@ function MainApp() {
         <SettingsPanel
           api={linkedStorage?.api ?? null}
           workspaceId={workspace.id}
+          initialTab={settingsInitialTab}
           onClose={() => setSettingsOpen(false)}
           toast={showToast}
         />

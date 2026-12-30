@@ -1,6 +1,7 @@
 // 设置面板（M2c API Key/管理员 + M3a 关于/安装）：单机模式只有「关于」页签。
 import { useCallback, useEffect, useState } from "react";
-import { Copy, Download, Info, KeyRound, ShieldCheck, Trash2, X } from "lucide-react";
+import { Copy, Download, Info, KeyRound, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
+import AiSettingsPane from "./AiSettingsPane";
 import type { ApiStorage } from "../storage/api";
 import { APP_NAME, APP_VERSION } from "../version";
 import {
@@ -20,16 +21,20 @@ interface AdminUser {
   disabled: boolean; createdAt: number; workspaces: number;
 }
 
+export type SettingsTab = "about" | "ai" | "keys" | "admin";
+
 export default function SettingsPanel(props: {
-  /** 单机模式为 null：只显示「关于」页签。 */
+  /** 单机模式为 null：显示「关于」与「AI」页签（AI 纯客户端，单机可用）。 */
   api: ApiStorage | null;
   workspaceId: string;
   onClose: () => void;
   toast: (msg: string) => void;
+  /** 打开时落在哪个页签（编辑器未配置引导直达 AI 页）。 */
+  initialTab?: SettingsTab;
 }) {
   const { api } = props;
-  const [tab, setTab] = useState<"about" | "keys" | "admin">(
-    api ? "keys" : "about",
+  const [tab, setTab] = useState<SettingsTab>(
+    props.initialTab ?? (api ? "keys" : "about"),
   );
   const [, forceInstall] = useState(0);
   useEffect(
@@ -89,6 +94,9 @@ export default function SettingsPanel(props: {
           <button className={tab === "about" ? "active" : ""} onClick={() => setTab("about")}>
             <Info size={14} /> 关于
           </button>
+          <button className={tab === "ai" ? "active" : ""} data-testid="settings-tab-ai" onClick={() => setTab("ai")}>
+            <Sparkles size={14} /> AI
+          </button>
           {api && (
             <button className={tab === "keys" ? "active" : ""} onClick={() => setTab("keys")}>
               <KeyRound size={14} /> API Key
@@ -137,6 +145,8 @@ export default function SettingsPanel(props: {
             </p>
           </div>
         )}
+
+        {tab === "ai" && <AiSettingsPane toast={props.toast} />}
 
         {tab === "keys" && (
           <div>

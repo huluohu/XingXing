@@ -1,8 +1,11 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
+  FormattingToolbar,
+  FormattingToolbarController,
   SuggestionMenuController,
   createReactInlineContentSpec,
   getDefaultReactSlashMenuItems,
+  getFormattingToolbarItems,
   useCreateBlockNote,
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
@@ -11,7 +14,7 @@ import {
   defaultInlineContentSpecs,
   filterSuggestionItems,
 } from "@blocknote/core";
-import { FileText } from "lucide-react";
+import { FileText, Sparkles } from "lucide-react";
 import { zh } from "@blocknote/core/locales";
 import type { PartialBlock } from "@blocknote/core";
 import { blocksToYXmlFragment, withCollaboration } from "@blocknote/core/yjs";
@@ -22,6 +25,14 @@ import {
   type PresenceUser,
 } from "../sync/collab";
 import "@blocknote/mantine/style.css";
+import { useAiConfig } from "../ai/config";
+import type { AiActionId } from "../ai/client";
+import {
+  AiAssistPanel,
+  AiToolbarButton,
+  type AiAnchor,
+  type AiSession,
+} from "./AiAssist";
 
 export interface LinkablePage {
   id: string;
@@ -117,6 +128,8 @@ interface Props {
   uploadFile?: (file: File) => Promise<string>;
   /** 移动端键盘工具栏拿编辑器实例（切页重建时重新回调，卸载回调 null）。 */
   onEditorReady?: (editor: MobileEditorApi | null) => void;
+  /** AI 未配置引导：打开设置页 AI 页签。 */
+  onOpenAiSettings?: () => void;
 }
 
 /** 移动工具栏用到的编辑器子集（避免把 BlockNote 全类型泄到 App）。 */
@@ -191,6 +204,7 @@ export default function EditorPane({
   collab,
   uploadFile,
   onEditorReady,
+  onOpenAiSettings,
 }: Props) {
   /* 双链菜单读最新页面列表（SuggestionMenuController 可能缓存 getItems 闭包，
      pages prop 更新后菜单仍拿旧列表——CI 实测菜单缺目标页/含当前页） */
@@ -541,6 +555,147 @@ export default function EditorPane({
     onHeadings(headings);
   };
 
+
+  /* ---------- AI 写作辅助（阶段 A） ----------
+     配置只存本机（useAiConfig 读 localStorage），总开关关后入口全隐藏；
+     生成走浏览器直连用户配置的端点，结果预览后才落文，放弃不落文。 */
+  const aiCfg = useAiConfig();
+  const [aiSession, setAiSession] = useState<AiSession | null>(null);
+
+  const selectionAnchor = (from: number): AiAnchor => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const r = sel.getRangeAt(0).getBoundingClientRect();
+      if (r.width > 0 || r.height > 0) {
+        return { left: r.left, top: r.top, bottom: r.bottom };
+      }
+    }
+    const coords = editor.prosemirrorView.coordsAtPos(from);
+    return { left: coords.left, top: coords.top, bottom: coords.bottom };
+  };
+
+  const startAiSelection = (action: AiActionId) => {
+    const { from, to } = editor.prosemirrorView.state.selection;
+    const text = editor.getSelectedText();
+    if (!text.trim() || from === to) return;
+    setAiSession({
+      kind: "selection",
+      action,
+      text,
+      from,
+      to,
+      anchor: selectionAnchor(from),
+    });
+  };
+
+  const startAiSetup = () => {
+    const { from } = editor.prosemirrorView.state.selection;
+    setAiSession({ kind: "setup", anchor: selectionAnchor(from) });
+  };
+
+  const startAiSlash = () => {
+    const { from, to } = editor.prosemirrorView.state.selection;
+    const block = editor.getTextCursorPosition().block;
+    const contextText = (
+      (block.content as { text?: string }[] | undefined) ?? []
+    )
+      .map((c) => c.text ?? "")
+      .join("");
+    setAiSession({
+      kind: "slash",
+      from,
+      to,
+      contextText,
+      anchor: selectionAnchor(from),
+    });
+  };
+
+  /** 位置所在块的 id（插入到下方/斜杠落文定位用）。 */
+  const blockIdAtPos = (pos: number): string | null => {
+    const doc = editor.prosemirrorView.state.doc;
+    const $pos = doc.resolve(Math.max(0, Math.min(pos, doc.content.size)));
+    for (let depth = $pos.depth; depth > 0; depth--) {
+      const id = $pos.node(depth).attrs?.id as string | undefined;
+      if (id) return id;
+    }
+    return null;
+  };
+
+  const applyAiResult = (result: string, mode: "replace" | "insert") => {
+    if (!aiSession || aiSession.kind === "setup") return;
+    const paragraphs = result
+      .split(/\n{2,}/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (paragraphs.length === 0) return;
+    const view = editor.prosemirrorView;
+    const docSize = view.state.doc.content.size;
+    const from = Math.min(aiSession.from, docSize);
+    const to = Math.min(aiSession.to, docSize);
+
+    if (mode === "replace" && aiSession.kind === "selection") {
+      if (paragraphs.length === 1) {
+        /* 单段结果行内替换，保留选区前后的同段文字 */
+        view.dispatch(
+          view.state.tr.insertText(paragraphs[0].replace(/\n/g, " "), from, to),
+        );
+      } else {
+        const tiptap = (
+          editor as unknown as {
+            _tiptapEditor: {
+              commands: {
+                insertContentAt: (
+                  range: { from: number; to: number },
+                  content: unknown,
+                ) => boolean;
+              };
+            };
+          }
+        )._tiptapEditor;
+        tiptap.commands.insertContentAt(
+          { from, to },
+          paragraphs.map((t) => ({
+            type: "paragraph",
+            content: [{ type: "text", text: t.replace(/\n/g, " ") }],
+          })),
+        );
+      }
+      editor.focus();
+      return;
+    }
+
+    /* insert：斜杠在空块则填当前块，其余插到所在块下方 */
+    const anchorPos = aiSession.kind === "slash" ? from : to;
+    const blockId = blockIdAtPos(anchorPos);
+    const block = blockId ? editor.getBlock(blockId) : undefined;
+    const blockText = (
+      (block?.content as { text?: string }[] | undefined) ?? []
+    )
+      .map((c) => c.text ?? "")
+      .join("");
+    const asBlocks = (texts: string[]) =>
+      texts.map((t) => ({
+        type: "paragraph" as const,
+        content: t.replace(/\n/g, " "),
+      }));
+    if (aiSession.kind === "slash" && block && blockText.trim() === "") {
+      editor.updateBlock(block, {
+        type: "paragraph",
+        content: paragraphs[0].replace(/\n/g, " "),
+      } as never);
+      if (paragraphs.length > 1) {
+        editor.insertBlocks(asBlocks(paragraphs.slice(1)) as never, block, "after");
+      }
+    } else if (block) {
+      editor.insertBlocks(asBlocks(paragraphs) as never, block, "after");
+    } else {
+      view.dispatch(
+        view.state.tr.insertText(paragraphs.join(" "), anchorPos),
+      );
+    }
+    editor.focus();
+  };
+
   /* [[ 与 @ 页面选择：标题过滤、键盘导航由 SuggestionMenu 提供，
      回车/点击插入 pageLink + 空格（空格让光标能继续打字）。 */
   const getPageLinkItems = async (query: string) => {
@@ -577,6 +732,7 @@ export default function EditorPane({
         editor={editor}
         theme={dark ? "dark" : "light"}
         slashMenu={false}
+        formattingToolbar={false}
         onChange={() => {
           if (first.current) {
             first.current = false;
@@ -585,20 +741,49 @@ export default function EditorPane({
           emitHeadings();
         }}
       >
+        <FormattingToolbarController
+          formattingToolbar={() => (
+            <FormattingToolbar>
+              {aiCfg.enabled && (
+                <AiToolbarButton
+                  key="aiButton"
+                  cfg={aiCfg}
+                  onPick={startAiSelection}
+                  onNeedSetup={startAiSetup}
+                />
+              )}
+              {getFormattingToolbarItems()}
+            </FormattingToolbar>
+          )}
+        />
         <SuggestionMenuController
           triggerCharacter="/"
           getItems={async (query) =>
             filterSuggestionItems(
-              getDefaultReactSlashMenuItems(editor)
+              [
+                ...(aiCfg.enabled
+                  ? [
+                      {
+                        title: "AI 写作",
+                        subtext: "输入指令，AI 生成并插入光标处",
+                        group: "AI",
+                        aliases: ["ai", "写作", "生成", "续写"],
+                        icon: <Sparkles size={16} strokeWidth={1.8} />,
+                        onItemClick: startAiSlash,
+                      },
+                    ]
+                  : []),
+                ...getDefaultReactSlashMenuItems(editor)
                 .map((item) => {
                   const mapped = SLASH_GROUP_OF.get(item.title);
                   return mapped ? { ...item, group: mapped.group } : item;
                 })
-                .sort(
-                  (a, b) =>
-                    (SLASH_GROUP_OF.get(a.title)?.order ?? 999) -
-                    (SLASH_GROUP_OF.get(b.title)?.order ?? 999),
-                ),
+                  .sort(
+                    (a, b) =>
+                      (SLASH_GROUP_OF.get(a.title)?.order ?? 999) -
+                      (SLASH_GROUP_OF.get(b.title)?.order ?? 999),
+                  ),
+              ],
               query,
             )
           }
@@ -612,6 +797,15 @@ export default function EditorPane({
           getItems={getPageLinkItems}
         />
       </BlockNoteView>
+      {aiSession && aiCfg.enabled && (
+        <AiAssistPanel
+          session={aiSession}
+          cfg={aiCfg}
+          onClose={() => setAiSession(null)}
+          onOpenSettings={() => onOpenAiSettings?.()}
+          onApply={applyAiResult}
+        />
+      )}
       </PageLinkContext.Provider>
     </div>
   );
