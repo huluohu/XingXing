@@ -51,3 +51,19 @@ node apps/client/scripts/verify-m0.mjs   # Playwright 验收（需先 build）
 （rusqlite 自写 command，镜像 packages/core 的 Storage 接口）；
 Web 版用 IndexedDB 实现同一接口。依赖版本全部精确锁定，
 BlockNote 0.59.0（0.x，升级走回归；禁止引入 @blocknote/xl-* GPL 包）。
+
+## 服务端（M2a）
+
+```bash
+npm run build && npm run build:server
+npm run start:server   # http://127.0.0.1:3210，API + Web 客户端同进程
+node apps/server/scripts/verify-m2a.mjs        # API 集成测试
+node apps/client/scripts/verify-m2a-web.mjs    # 联机 Web 实测（需先 build 两端）
+```
+
+- 有 `DATABASE_URL` 走 PostgreSQL；没有则用 PGlite 嵌入式 Postgres
+  （数据在 `./data/pglite`，`PGLITE_DATA_DIR` 可改），同一套 SQL 迁移。
+- `ALLOW_REGISTRATION=false` 关闭开放注册（首个用户始终可注册且为实例管理员）。
+- 自托管：改 `docker-compose.yml` 里三处密码后 `docker compose up -d --build`，
+  浏览器打开 3210 端口即 Web 客户端，侧栏「连接服务端」登录进联机模式。
+- 单机模式不依赖服务端；本地工作区绑定上行合并在 M2b。

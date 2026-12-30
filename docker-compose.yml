@@ -1,16 +1,21 @@
+# 狌狌自托管：docker compose up -d --build
+# 改下面三处密码（postgres 与 DATABASE_URL 里保持一致，minio 一处），
+# 数据落在 ./data/ 绑定挂载目录，备份拷走整个 data 即可。
 services:
   app:
+    build: .
     image: xingxing:latest
     container_name: xingxing
     restart: unless-stopped
     ports:
       - "3210:3210"
     environment:
-      - DATABASE_URL=postgres://xingxing:xingxing@postgres:5432/xingxing
+      - DATABASE_URL=postgres://xingxing:change-me-postgres@postgres:5432/xingxing
+      - ALLOW_REGISTRATION=true
       - S3_ENDPOINT=http://minio:9000
       - S3_BUCKET=xingxing
       - S3_ACCESS_KEY=xingxing
-      - S3_SECRET_KEY=xingxing-secret
+      - S3_SECRET_KEY=change-me-minio
       - PUBLIC_URL=https://xingxing.example.com
     depends_on:
       - postgres
@@ -22,7 +27,7 @@ services:
     environment:
       - POSTGRES_DB=xingxing
       - POSTGRES_USER=xingxing
-      - POSTGRES_PASSWORD=xingxing
+      - POSTGRES_PASSWORD=change-me-postgres
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
   minio:
@@ -32,6 +37,6 @@ services:
     command: server /data
     environment:
       - MINIO_ROOT_USER=xingxing
-      - MINIO_ROOT_PASSWORD=xingxing-secret
+      - MINIO_ROOT_PASSWORD=change-me-minio
     volumes:
       - ./data/minio:/data

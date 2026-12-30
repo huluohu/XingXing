@@ -26,6 +26,7 @@ import {
   MessageSquare,
   MoreHorizontal,
   Palette,
+  Cloud,
   PanelLeft,
   PanelLeftClose,
   Plus,
@@ -45,6 +46,8 @@ import type {
   Workspace,
 } from "@xingxing/core";
 import { IdbStorage } from "./storage/idb";
+import { ApiStorage, loadServerSession } from "./storage/api";
+import ServerConnect from "./components/ServerConnect";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
 import EditorPane from "./components/EditorPane";
@@ -62,7 +65,12 @@ import {
   type ImportReport,
 } from "./io/transfer";
 
-const storage: Storage = isTauri() ? new TauriStorage() : new IdbStorage();
+const serverSession = loadServerSession();
+const storage: Storage = serverSession
+  ? new ApiStorage(serverSession)
+  : isTauri()
+    ? new TauriStorage()
+    : new IdbStorage();
 // 测试/诊断钩子：脚本量测搜索性能与索引状态用
 (window as unknown as { __xxStorage?: Storage }).__xxStorage = storage;
 
@@ -291,6 +299,7 @@ export default function App() {
   const [versions, setVersions] = useState<PageVersionMeta[]>([]);
   const [versionPreview, setVersionPreview] = useState<PageVersion | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
   const [userTemplates, setUserTemplates] = useState<PageTemplate[]>([]);
   const [importOpen, setImportOpen] = useState(false);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
@@ -809,13 +818,15 @@ export default function App() {
         <div className="workspace-head">
           <button
             className="workspace-main"
-            title="切换工作区（M1）"
-            onClick={() => showToast("多工作区切换在 M1 落地")}
+            title={serverSession ? "服务端工作区" : "本地工作区"}
+            onClick={() => setConnectOpen(true)}
           >
             <img src="/icon-512.png" alt="狌狌" />
             <span className="workspace-text">
               <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
-              <span className="workspace-sub">本地工作区</span>
+              <span className="workspace-sub">
+                {serverSession ? "服务端工作区" : "本地工作区"}
+              </span>
             </span>
             <span className="ws-switch">
               <ChevronDown size={14} strokeWidth={1.8} />
@@ -952,9 +963,22 @@ export default function App() {
               {THEME_OPTIONS.find((t) => t.id === themeChoice)?.name}
             </span>
           </button>
-          <div className="sync-bar" title="单机模式：不注册、不联网，功能完整">
+          <button className="foot-row" onClick={() => setConnectOpen(true)}>
+            <Cloud size={16} strokeWidth={1.8} />{" "}
+            {serverSession ? "服务器工作区" : "连接服务端"}
+          </button>
+          <div
+            className="sync-bar"
+            title={
+              serverSession
+                ? `已连接 ${serverSession.baseUrl}`
+                : "单机模式：不注册、不联网，功能完整"
+            }
+          >
             <span className="sync-dot" />
-            数据只在这台设备
+            {serverSession
+              ? `已连接 ${new URL(serverSession.baseUrl).host}`
+              : "数据只在这台设备"}
           </div>
         </div>
       </aside>
@@ -1731,6 +1755,10 @@ export default function App() {
         </div>
       )}
 
+
+      {connectOpen && (
+        <ServerConnect session={serverSession} onClose={() => setConnectOpen(false)} />
+      )}
 
       {/* 导入：MD 文件 / 文件夹 / Notion 导出包 */}
       {importOpen && (

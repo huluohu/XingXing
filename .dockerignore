@@ -1,0 +1,9 @@
+node_modules
+**/node_modules
+**/dist
+.git
+.git-tools
+data
+docs/m0-screenshots
+apps/client/src-tauri/target
+*.log
