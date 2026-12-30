@@ -4,4 +4,4 @@ target/
 .env
 *.local
 .DS_Store
-apps/client/src-tauri/gen/
+apps/client/src-tauri/gen/schemas/

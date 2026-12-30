@@ -99,3 +99,21 @@ ZIP，在新实例注册后导入（页面/数据库可迁，账号、成员关�
 - 附件：联机图片/封面走服务端附件接口（内容寻址 SHA-256，本地文件
   系统 `ATTACHMENT_DIR`，签名 URL 下载；S3 兼容存储预留未启用），
   单机模式保持本地存储。
+
+## 下载与安装
+
+发布包在 GitHub Releases（打 `v*` tag 由 CI 自动构建三平台桌面包、
+Android APK、Web 压缩包并推 Docker 镜像到 GHCR）。
+
+| 平台 | 包 | 装法 |
+|---|---|---|
+| Windows | NSIS `.exe`（推荐）/ `.msi` | 双击安装。未代码签名，SmartScreen 提示「未知发布者」时点「更多信息 → 仍要运行」 |
+| macOS | universal `.dmg`（Intel + Apple Silicon） | 拖入「应用程序」。未 Apple 公证，首次打开被拦时到「系统设置 → 隐私与安全性」点「仍要打开」 |
+| Linux | `.AppImage` / `.deb` | AppImage：`chmod +x` 后直接运行；deb：`sudo dpkg -i` |
+| Android | `.apk`（arm64 / x86_64） | 直接安装（允许「安装未知应用」）。当前为 debug 签名，不能上架商店；换正式签名时需先卸载，卸载前先导出工作区 |
+| iOS | 暂无安装包 | 用 PWA：Safari 打开 Web 版 → 分享 → 添加到主屏幕 |
+| Web / 自托管 | Docker 镜像 `ghcr.io/huluohu/xingxing` 或 `xingxing-web-*.tar.gz` | 见上方「部署（自托管）」，`docker compose up -d` 一条即跑 |
+
+签名状态如实：桌面包暂未做 Windows 代码签名与 macOS 公证，
+Android 为 debug 签名。证书/密钥到位后同一流水线产出正式签名包，
+应用内自动更新（Tauri updater）配置预留见 `docs/updater.md`，未启用。

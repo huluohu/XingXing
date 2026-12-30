@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
-const require = createRequire("/home/hatch/workspace/verify-lab/anchor.js");
+const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/workspace/verify-lab/anchor.js");
 const { chromium } = require("playwright");
 const BASE = "http://127.0.0.1:4173";
 

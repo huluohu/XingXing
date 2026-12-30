@@ -31,9 +31,42 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
-    "targets": "all"
+    "targets": "all",
+    "publisher": "狌狌 Xingxing",
+    "category": "Productivity",
+    "shortDescription": "狌狌 Xingxing — 本地优先知识库",
+    "longDescription": "类 Notion 的知识库：客户端独立完整不依赖服务端，装上就能用；可绑自托管服务端开启多用户多端同步。",
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0"
+        ]
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "SimpChinese",
+          "English"
+        ]
+      },
+      "wix": {
+        "language": [
+          "zh-CN",
+          "en-US"
+        ]
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "10.15"
+    }
   },
-  "identifier": "app.xingxing.desktop",
+  "identifier": "app.xingxing",
   "productName": "狌狌",
   "version": "0.1.0"
 }

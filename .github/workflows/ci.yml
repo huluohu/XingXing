@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-and-server:
+    name: 前端构建 + 验收脚本 + 服务端测试
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: 构建客户端与服务端
+        run: |
+          npm run build
+          npm run build:server
+      - name: 安装 Playwright Chromium（验收脚本用，版本与本地 verify-lab 对齐）
+        run: |
+          npm install --no-save playwright@1.57.0
+          npx playwright install --with-deps chromium
+          touch anchor.js
+        env:
+          PLAYWRIGHT_ANCHOR: ${{ github.workspace }}/anchor.js
+      - name: 客户端验收（单机全线）
+        env:
+          PLAYWRIGHT_ANCHOR: ${{ github.workspace }}/anchor.js
+        run: |
+          node apps/client/scripts/verify-m0.mjs
+          node apps/client/scripts/verify-m1a.mjs
+          node apps/client/scripts/verify-m1b.mjs
+          node apps/client/scripts/verify-m1c.mjs
+          node apps/client/scripts/verify-m3a.mjs
+          node apps/client/scripts/search-test.mjs
+      - name: 服务端 API 测试（PGlite 嵌入式）
+        run: |
+          node apps/server/scripts/verify-m2a.mjs
+          node apps/server/scripts/verify-m2c.mjs
+      - name: 联机与实时同步验收
+        env:
+          PLAYWRIGHT_ANCHOR: ${{ github.workspace }}/anchor.js
+        run: |
+          node apps/client/scripts/verify-m2a-web.mjs
+          node apps/client/scripts/verify-m2b.mjs
+
+  desktop-check:
+    name: 桌面 cargo check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Linux 系统依赖（WebKitGTK 等）
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/client/src-tauri
+      - name: 构建前端（tauri-build 需要 dist）
+        run: |
+          npm ci
+          npm run build
+      - name: cargo check
+        working-directory: apps/client/src-tauri
+        run: cargo check --locked

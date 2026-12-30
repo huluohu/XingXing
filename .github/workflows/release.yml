@@ -1,0 +1,174 @@
+name: Release
+
+# 打 tag（如 v0.1.0）触发；也可手动 dispatch（用输入的 tag 名建 Release）。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag（如 v0.1.0）"
+        required: true
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  create-release:
+    name: 创建 Release（发布说明模板）
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: 狌狌 Xingxing ${{ env.TAG }}
+          body_path: docs/release-notes-template.md
+          draft: true
+
+  desktop:
+    name: 桌面打包 (${{ matrix.label }})
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macOS universal dmg
+            args: --target universal-apple-darwin --bundles dmg
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - os: ubuntu-22.04
+            label: Linux AppImage+deb
+            args: --bundles appimage,deb
+            rust-targets: ""
+          - os: windows-latest
+            label: Windows nsis+msi
+            args: --bundles nsis,msi
+            rust-targets: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Linux 系统依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/client/src-tauri
+      - run: npm ci
+      - name: Tauri 打包并上传到 Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/client
+          tagName: ${{ env.TAG }}
+          releaseName: 狌狌 Xingxing ${{ env.TAG }}
+          releaseDraft: true
+          args: ${{ matrix.args }}
+
+  android:
+    name: Android APK
+    needs: create-release
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: 安装 NDK 与平台
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/client/src-tauri
+      - run: npm ci
+      # 有签名密钥时打 release 签名包；没有则打 debug 签名包（可直接安装，
+      # 但不能上架应用商店）。密钥放仓库 Secrets：
+      # ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
+      # ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD，并在
+      # src-tauri/gen/android/keystore.properties 引用（见 docs/release-notes-template.md）。
+      - name: 构建 APK（arm64 + x86_64）
+        working-directory: apps/client
+        run: |
+          npx tauri android build --debug --apk --target aarch64 --target x86_64
+      - name: 收集 APK
+        run: |
+          mkdir -p dist-apk
+          find apps/client/src-tauri/gen/android -name "*.apk" -path "*outputs*" \
+            -exec cp {} dist-apk/ \;
+          ls -la dist-apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          draft: true
+          files: dist-apk/*.apk
+
+  web:
+    name: Web 压缩包
+    needs: create-release
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: 构建并打包（客户端 dist + 服务端 dist）
+        run: |
+          npm run build
+          npm run build:server
+          mkdir -p pkg/xingxing-web
+          cp -r apps/client/dist pkg/xingxing-web/client-dist
+          cp -r apps/server/dist pkg/xingxing-web/server-dist
+          cp -r apps/server/migrations pkg/xingxing-web/migrations
+          cp docker-compose.yml Dockerfile README.md pkg/xingxing-web/
+          tar -czf "xingxing-web-${TAG}.tar.gz" -C pkg xingxing-web
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          draft: true
+          files: xingxing-web-*.tar.gz
+
+  docker:
+    name: Docker 镜像推 GHCR
+    needs: create-release
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ env.TAG }}
+            ghcr.io/${{ github.repository }}:latest

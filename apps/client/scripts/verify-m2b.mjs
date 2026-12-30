@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const require = createRequire("/home/hatch/workspace/verify-lab/anchor.js");
+const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/workspace/verify-lab/anchor.js");
 const { chromium } = require("playwright");
 const WebSocket = require("/home/hatch/workspace/xingxing/node_modules/ws");
 globalThis.WebSocket = WebSocket;
