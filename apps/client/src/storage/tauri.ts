@@ -2,6 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   Backlink,
   CellValue,
+  Comment,
+  CommentThread,
+  CreateCommentInput,
+  ReplyCommentInput,
   CreatePageInput,
   DatabaseData,
   DatabaseDef,
@@ -208,6 +212,24 @@ export class TauriStorage implements Storage {
   }
   async deleteTemplate(id: string): Promise<void> {
     await invoke("delete_template", { id });
+  }
+
+  /* ---------- 评论协作（P2b，Rust SQLite 镜像） ---------- */
+
+  listComments(pageId: string): Promise<CommentThread[]> {
+    return invoke("list_comments", { pageId });
+  }
+  createComment(input: CreateCommentInput): Promise<CommentThread> {
+    return invoke("create_comment", { input });
+  }
+  replyComment(pageId: string, threadId: string, input: ReplyCommentInput): Promise<Comment> {
+    return invoke("reply_comment", { pageId, threadId, input });
+  }
+  async resolveThread(pageId: string, threadId: string, resolved: boolean): Promise<void> {
+    await invoke("resolve_thread", { pageId, threadId, resolved });
+  }
+  async deleteComment(pageId: string, commentId: string): Promise<void> {
+    await invoke("delete_comment", { pageId, commentId });
   }
 
   async getBacklinks(pageId: string): Promise<Backlink[]> {

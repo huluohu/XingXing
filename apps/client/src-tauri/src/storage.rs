@@ -266,6 +266,10 @@ pub fn purge_page(state: State<'_, DbState>, id: String) -> CmdResult<()> {
         .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM page_versions WHERE page_id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM comments WHERE page_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM comment_threads WHERE page_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM pages WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -967,5 +971,290 @@ pub fn delete_template(state: State<'_, DbState>, id: String) -> CmdResult<()> {
     let conn = lock(&state)?;
     conn.execute("DELETE FROM templates WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+
+/* ---------- 评论协作（P2b，镜像 core Storage 评论接口） ---------- */
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Comment {
+    pub id: String,
+    pub thread_id: String,
+    pub page_id: String,
+    pub block_id: Option<String>,
+    pub author_id: Option<String>,
+    pub author_name: String,
+    pub body: String,
+    pub mentions: Vec<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentThread {
+    pub id: String,
+    pub page_id: String,
+    pub block_id: Option<String>,
+    pub block_quote: Option<String>,
+    pub resolved: bool,
+    pub resolved_by: Option<String>,
+    pub resolved_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCommentInput {
+    pub page_id: String,
+    pub block_id: Option<String>,
+    pub block_quote: Option<String>,
+    pub body: String,
+    pub author_name: String,
+    pub author_id: Option<String>,
+    pub mentions: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyCommentInput {
+    pub body: String,
+    pub author_name: String,
+    pub author_id: Option<String>,
+    pub mentions: Option<Vec<String>>,
+}
+
+fn row_to_comment(row: &rusqlite::Row) -> rusqlite::Result<Comment> {
+    let mentions_json: String = row.get("mentions_json")?;
+    Ok(Comment {
+        id: row.get("id")?,
+        thread_id: row.get("thread_id")?,
+        page_id: row.get("page_id")?,
+        block_id: row.get("block_id")?,
+        author_id: row.get("author_id")?,
+        author_name: row.get("author_name")?,
+        body: row.get("body")?,
+        mentions: serde_json::from_str(&mentions_json).unwrap_or_default(),
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+        deleted_at: row.get("deleted_at")?,
+    })
+}
+
+#[tauri::command]
+pub fn list_comments(
+    state: State<'_, DbState>,
+    page_id: String,
+) -> CmdResult<Vec<CommentThread>> {
+    let conn = lock(&state)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT * FROM comments WHERE page_id = ?1 AND deleted_at IS NULL
+             ORDER BY created_at",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![page_id], row_to_comment)
+        .map_err(|e| e.to_string())?;
+    let mut by_thread: std::collections::HashMap<String, Vec<Comment>> =
+        std::collections::HashMap::new();
+    for row in rows {
+        let c = row.map_err(|e| e.to_string())?;
+        by_thread.entry(c.thread_id.clone()).or_default().push(c);
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT * FROM comment_threads WHERE page_id = ?1 ORDER BY created_at",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![page_id], |row| {
+            Ok(CommentThread {
+                id: row.get("id")?,
+                page_id: row.get("page_id")?,
+                block_id: row.get("block_id")?,
+                block_quote: row.get("block_quote")?,
+                resolved: row.get::<_, i64>("resolved")? != 0,
+                resolved_by: row.get("resolved_by")?,
+                resolved_at: row.get("resolved_at")?,
+                created_at: row.get("created_at")?,
+                updated_at: row.get("updated_at")?,
+                comments: Vec::new(),
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let mut t = row.map_err(|e| e.to_string())?;
+        t.comments = by_thread.remove(&t.id).unwrap_or_default();
+        if !t.comments.is_empty() {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn create_comment(
+    state: State<'_, DbState>,
+    input: CreateCommentInput,
+) -> CmdResult<CommentThread> {
+    let conn = lock(&state)?;
+    let now = now_ms();
+    let thread_id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO comment_threads (id, page_id, block_id, block_quote, resolved,
+            created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)",
+        params![thread_id, input.page_id, input.block_id, input.block_quote, now],
+    )
+    .map_err(|e| e.to_string())?;
+    let comment = Comment {
+        id: uuid::Uuid::new_v4().to_string(),
+        thread_id: thread_id.clone(),
+        page_id: input.page_id.clone(),
+        block_id: input.block_id.clone(),
+        author_id: input.author_id.clone(),
+        author_name: if input.author_name.is_empty() {
+            "我".to_string()
+        } else {
+            input.author_name.clone()
+        },
+        body: input.body.clone(),
+        mentions: input.mentions.clone().unwrap_or_default(),
+        created_at: now,
+        updated_at: now,
+        deleted_at: None,
+    };
+    conn.execute(
+        "INSERT INTO comments (id, thread_id, page_id, block_id, author_id,
+            author_name, body, mentions_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        params![
+            comment.id,
+            comment.thread_id,
+            comment.page_id,
+            comment.block_id,
+            comment.author_id,
+            comment.author_name,
+            comment.body,
+            serde_json::to_string(&comment.mentions).unwrap_or_else(|_| "[]".into()),
+            now
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(CommentThread {
+        id: thread_id,
+        page_id: input.page_id,
+        block_id: input.block_id,
+        block_quote: input.block_quote,
+        resolved: false,
+        resolved_by: None,
+        resolved_at: None,
+        created_at: now,
+        updated_at: now,
+        comments: vec![comment],
+    })
+}
+
+#[tauri::command]
+pub fn reply_comment(
+    state: State<'_, DbState>,
+    page_id: String,
+    thread_id: String,
+    input: ReplyCommentInput,
+) -> CmdResult<Comment> {
+    let conn = lock(&state)?;
+    let block_id: Option<String> = conn
+        .query_row(
+            "SELECT block_id FROM comment_threads WHERE id = ?1 AND page_id = ?2",
+            params![thread_id, page_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "评论线程不存在".to_string())?;
+    let now = now_ms();
+    let comment = Comment {
+        id: uuid::Uuid::new_v4().to_string(),
+        thread_id: thread_id.clone(),
+        page_id,
+        block_id,
+        author_id: input.author_id.clone(),
+        author_name: if input.author_name.is_empty() {
+            "我".to_string()
+        } else {
+            input.author_name.clone()
+        },
+        body: input.body.clone(),
+        mentions: input.mentions.clone().unwrap_or_default(),
+        created_at: now,
+        updated_at: now,
+        deleted_at: None,
+    };
+    conn.execute(
+        "INSERT INTO comments (id, thread_id, page_id, block_id, author_id,
+            author_name, body, mentions_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        params![
+            comment.id,
+            comment.thread_id,
+            comment.page_id,
+            comment.block_id,
+            comment.author_id,
+            comment.author_name,
+            comment.body,
+            serde_json::to_string(&comment.mentions).unwrap_or_else(|_| "[]".into()),
+            now
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    // 回复已解决线程自动重开（与服务端一致）
+    conn.execute(
+        "UPDATE comment_threads SET resolved = 0, resolved_by = NULL,
+            resolved_at = NULL, updated_at = ?1 WHERE id = ?2",
+        params![now, thread_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(comment)
+}
+
+#[tauri::command]
+pub fn resolve_thread(
+    state: State<'_, DbState>,
+    page_id: String,
+    thread_id: String,
+    resolved: bool,
+) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    let now = now_ms();
+    conn.execute(
+        "UPDATE comment_threads SET resolved = ?1,
+            resolved_at = CASE WHEN ?1 = 1 THEN ?2 ELSE NULL END,
+            updated_at = ?2 WHERE id = ?3 AND page_id = ?4",
+        params![if resolved { 1 } else { 0 }, now, thread_id, page_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_comment(
+    state: State<'_, DbState>,
+    page_id: String,
+    comment_id: String,
+) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    let now = now_ms();
+    conn.execute(
+        "UPDATE comments SET deleted_at = ?1, updated_at = ?1
+         WHERE id = ?2 AND page_id = ?3",
+        params![now, comment_id, page_id],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }

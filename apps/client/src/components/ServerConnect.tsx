@@ -31,6 +31,7 @@ interface BindReport {
   conflicts: { id: string; title: string; copyId: string }[];
   templatesCreated: number;
   templatesSkipped: number;
+  commentsCreated: number;
 }
 
 export default function ServerConnect({
@@ -189,6 +190,8 @@ export default function ServerConnect({
               {report.skipped > 0 && `，${report.skipped} 页与服务端相同已跳过`}
               {report.templatesCreated > 0 &&
                 `，模板 ${report.templatesCreated} 个`}
+              {report.commentsCreated > 0 &&
+                `，评论 ${report.commentsCreated} 条`}
               。
               {report.conflicts.length > 0 &&
                 `其中 ${report.conflicts.length} 页与服务端同 id 内容不同，已生成冲突副本（${report.conflicts

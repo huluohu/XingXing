@@ -223,6 +223,42 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate v5: {e}"))?;
     }
+    if version < 6 {
+        conn.execute_batch(
+            "BEGIN;
+             -- P2b 评论协作：线程（页面/块锚定）+ 评论（软删、提及 JSON）
+             CREATE TABLE comment_threads (
+                 id TEXT PRIMARY KEY,
+                 page_id TEXT NOT NULL REFERENCES pages(id),
+                 block_id TEXT,
+                 block_quote TEXT,
+                 resolved INTEGER NOT NULL DEFAULT 0,
+                 resolved_by TEXT,
+                 resolved_at INTEGER,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE INDEX idx_comment_threads_page ON comment_threads(page_id, created_at);
+             CREATE TABLE comments (
+                 id TEXT PRIMARY KEY,
+                 thread_id TEXT NOT NULL REFERENCES comment_threads(id),
+                 page_id TEXT NOT NULL REFERENCES pages(id),
+                 block_id TEXT,
+                 author_id TEXT,
+                 author_name TEXT NOT NULL DEFAULT '',
+                 body TEXT NOT NULL,
+                 mentions_json TEXT NOT NULL DEFAULT '[]',
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 deleted_at INTEGER
+             );
+             CREATE INDEX idx_comments_page ON comments(page_id, created_at);
+             CREATE INDEX idx_comments_thread ON comments(thread_id, created_at);
+             PRAGMA user_version = 6;
+             COMMIT;",
+        )
+        .map_err(|e| format!("migrate v6: {e}"))?;
+    }
     Ok(())
 }
 

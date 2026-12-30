@@ -168,6 +168,17 @@ export default function SettingsPanel(props: {
             {isStandalone() && (
               <p className="share-hint">已作为应用安装，离线可打开，数据保存在本机。</p>
             )}
+            <label className="settings-author">
+              评论作者名（单机评论显示名）
+              <input
+                aria-label="评论作者名"
+                defaultValue={localStorage.getItem("xx-author-name") || "我"}
+                maxLength={40}
+                onChange={(e) =>
+                  localStorage.setItem("xx-author-name", e.target.value)
+                }
+              />
+            </label>
             <p className="share-hint">
               检查更新：发布渠道（GitHub Release / 应用商店）就绪后开启自动更新，
               当前版本请手动更新。

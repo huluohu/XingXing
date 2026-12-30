@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import type {
   Backlink,
+  CommentThread,
   PageMeta,
   PageTemplate,
   PageVersion,
@@ -58,6 +59,10 @@ import {
 } from "./sync/collab";
 import ServerConnect from "./components/ServerConnect";
 import SharePanel from "./components/SharePanel";
+import CommentsPanel, {
+  type CommentMember,
+  type PendingBlockComment,
+} from "./components/CommentsPanel";
 import SettingsPanel, { type SettingsTab } from "./components/SettingsPanel";
 import InviteAccept from "./components/InviteAccept";
 import { TauriStorage, isTauri } from "./storage/tauri";
@@ -90,7 +95,7 @@ const storage: Storage =
 // 测试/诊断钩子：脚本量测搜索性能与索引状态用
 (window as unknown as { __xxStorage?: Storage }).__xxStorage = storage;
 
-type RailPanel = "outline" | "backlinks" | "history" | null;
+type RailPanel = "outline" | "backlinks" | "history" | "comments" | null;
 
 type ThemeChoice = "system" | "light" | "dark" | "warm" | "eye";
 type ResolvedTheme = Exclude<ThemeChoice, "system">;
@@ -234,6 +239,7 @@ function MainApp() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [pages, setPages] = useState<PageMeta[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
   /* 页面历史栈（顶栏 ←→，Notion/wolai 同款）：selectedId 变化入栈，前进后退不重复入栈 */
   const histRef = useRef<(string | null)[]>([]);
   const histIdxRef = useRef(-1);
@@ -329,6 +335,22 @@ function MainApp() {
   );
   const [tagDraft, setTagDraft] = useState("");
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
+  /* P2b 评论协作 */
+  const [commentThreads, setCommentThreads] = useState<CommentThread[]>([]);
+  const [commentMembers, setCommentMembers] = useState<CommentMember[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [pendingBlock, setPendingBlock] = useState<PendingBlockComment | null>(null);
+  const [commentFocusSignal, setCommentFocusSignal] = useState(0);
+  const [focusThreadId, setFocusThreadId] = useState<string | null>(null);
+  const [authorName, setAuthorNameState] = useState(
+    () => localStorage.getItem("xx-author-name") || "我",
+  );
+  const setAuthorName = (name: string) => {
+    setAuthorNameState(name);
+    localStorage.setItem("xx-author-name", name);
+  };
+  const selectedIdRef = useRef<string | null>(null);
+  const unresolvedComments = commentThreads.filter((t) => !t.resolved).length;
   /* M1c：版本历史 / 模板 / 导入导出 */
   const [versions, setVersions] = useState<PageVersionMeta[]>([]);
   const [versionPreview, setVersionPreview] = useState<PageVersion | null>(null);
@@ -503,6 +525,85 @@ function MainApp() {
     };
   }, [selectedId, railPanel, saveState]);
 
+  /* P2b 评论：切页加载（徽标常驻需要）、联机成员与当前用户（@补全/删自己判定） */
+  const loadComments = useCallback(async (pageId: string) => {
+    try {
+      const threads = await storage.listComments(pageId);
+      if (selectedIdRef.current === pageId) setCommentThreads(threads);
+    } catch {
+      if (selectedIdRef.current === pageId) setCommentThreads([]);
+    }
+  }, []);
+  useEffect(() => {
+    setPendingBlock(null);
+    setFocusThreadId(null);
+    if (selectedId) void loadComments(selectedId);
+    else setCommentThreads([]);
+  }, [selectedId, loadComments]);
+  useEffect(() => {
+    if (!serverSession || !linkedStorage || !workspace) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const me = await linkedStorage.api.call<{ user: { id: string } }>(
+          "GET", "/api/auth/me",
+        );
+        if (!cancelled) setCurrentUserId(me.user.id);
+        const r = await linkedStorage.api.call<{ members: CommentMember[] }>(
+          "GET", `/api/workspaces/${workspace.id}/members`,
+        );
+        if (!cancelled) setCommentMembers(r.members);
+      } catch { /* 成员拉取失败不阻塞评论 */ }
+    })();
+    return () => { cancelled = true; };
+  }, [workspace]);
+
+  const openComments = (pending: PendingBlockComment | null, focus = true) => {
+    setPendingBlock(pending);
+    setRailPanel("comments");
+    if (focus) setCommentFocusSignal((v) => v + 1);
+    if (selectedId) void loadComments(selectedId);
+  };
+  const commentAction = async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+      if (selectedId) await loadComments(selectedId);
+    } catch (e) {
+      showToast((e as Error).message || "评论操作失败");
+    }
+  };
+  /** 面板块引用点击：滚动定位 + 高亮闪烁原文块。 */
+  const locateBlock = (blockId: string) => {
+    const el = document.querySelector<HTMLElement>(`[data-id="${blockId}"]`);
+    if (!el) {
+      showToast("原块已删除");
+      return;
+    }
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.add("xx-block-flash");
+    window.setTimeout(() => el.classList.remove("xx-block-flash"), 1800);
+  };
+  /** 当前文档块 id 集合 + 各块未解决线程数（孤立判定/块标记）。 */
+  const liveBlockIds = useMemo(() => {
+    const ids = new Set<string>();
+    const walk = (blocks: unknown) => {
+      if (!Array.isArray(blocks)) return;
+      for (const b of blocks as { id?: string; children?: unknown }[]) {
+        if (b.id) ids.add(b.id);
+        walk(b.children);
+      }
+    };
+    walk(docContent);
+    return ids;
+  }, [docContent]);
+  const blockCommentCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const t of commentThreads) {
+      if (t.blockId && !t.resolved) counts[t.blockId] = (counts[t.blockId] ?? 0) + 1;
+    }
+    return counts;
+  }, [commentThreads]);
+
   useEffect(() => {
     const cover = pages.find((p) => p.id === selectedId)?.cover;
     if (!cover?.startsWith("attachment:") || !linkedStorage) {
@@ -618,6 +719,21 @@ function MainApp() {
           void reloadPagesRef.current();
           setDbRefreshKey((v) => v + 1);
         }
+        // P2b 评论实时：他人新评论/解决/删除 → 面板与徽标即时更新
+        if (
+          event.type === "meta" &&
+          event.kind === "comment" &&
+          event.origin !== CLIENT_ID &&
+          event.id &&
+          event.id === selectedIdRef.current
+        ) {
+          void storage
+            .listComments(event.id)
+            .then((threads) => {
+              if (selectedIdRef.current === event.id) setCommentThreads(threads);
+            })
+            .catch(() => {});
+        }
       },
     });
     return disconnect;
@@ -661,20 +777,28 @@ function MainApp() {
     const pending = pendingDoc.current;
     if (pending) {
       pendingDoc.current = null;
-      await storage.savePageDoc({
-        pageId: pending.pageId,
-        content: pending.content,
-        yjsState: null,
-        updatedAt: Date.now(),
-      });
+      try {
+        await storage.savePageDoc({
+          pageId: pending.pageId,
+          content: pending.content,
+          yjsState: null,
+          updatedAt: Date.now(),
+        });
+      } catch (e) {
+        // viewer 只读页的同步回声不该报错；其余保存失败如实提示
+        if ((e as { status?: number }).status !== 403) {
+          showToast("保存失败，检查网络后重试");
+        }
+      }
       setSaveState("saved");
     }
-  }, []);
+  }, [showToast]);
 
   const handleDocChange = useCallback(
     (content: unknown) => {
       if (!selectedId) return;
       pendingDoc.current = { pageId: selectedId, content };
+      setDocContent(content);
       setPageStats({ ...computeStats(content), docUpdatedAt: Date.now() });
       setSaveState("saving");
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
@@ -1002,6 +1126,7 @@ function MainApp() {
   const appClass =
     "app" +
     (selected && railPanel ? " rail-open" : "") +
+    (railPanel === "comments" ? " comments-open" : "") +
     (selected ? "" : " no-rail") +
     (sidebarCollapsed ? " sidebar-collapsed" : "") +
     (drawerOpen ? " drawer-open" : "");
@@ -1299,6 +1424,23 @@ function MainApp() {
               )}
               <span className="save-state">{saveState === "saving" ? "保存中…" : "已保存"}</span>
               <button
+                className={"icon-btn comment-top-btn" + (railPanel === "comments" ? " active" : "")}
+                aria-label={unresolvedComments > 0 ? `评论（${unresolvedComments} 条未解决）` : "评论"}
+                title="评论"
+                onClick={() =>
+                  railPanel === "comments"
+                    ? setRailPanel(null)
+                    : openComments(null, false)
+                }
+              >
+                <MessageSquare size={17} strokeWidth={1.8} />
+                {unresolvedComments > 0 && (
+                  <span className="comment-badge">
+                    {unresolvedComments > 99 ? "99+" : unresolvedComments}
+                  </span>
+                )}
+              </button>
+              <button
                 className="text-btn"
                 onClick={() =>
                   serverSession && linkedStorage
@@ -1397,8 +1539,9 @@ function MainApp() {
                   <ImageIcon size={16} strokeWidth={1.8} />{" "}
                   {selected.cover ? "更换封面" : "添加封面"}
                 </button>
-                <button disabled title="评论在二期落地">
+                <button onClick={() => openComments(null)}>
                   <MessageSquare size={15} /> 添加评论
+                  {unresolvedComments > 0 ? `（${unresolvedComments}）` : ""}
                 </button>
               </div>
               {selected.icon && (
@@ -1420,6 +1563,7 @@ function MainApp() {
                 className="page-title"
                 placeholder="无标题"
                 value={selected.title}
+                readOnly={selected.access === "view"}
                 aria-label="页面标题"
                 onChange={(e) => {
                   const title = e.target.value;
@@ -1589,6 +1733,21 @@ function MainApp() {
                 }
                 onEditorReady={setEditorApi}
                 onOpenAiSettings={() => openSettings("ai")}
+                editable={selected.access !== "view"}
+                blockCommentCounts={blockCommentCounts}
+                onBlockComment={(blockId, quote) => {
+                  const existing = commentThreads.find(
+                    (t) => t.blockId === blockId && !t.resolved,
+                  );
+                  if (existing) {
+                    setPendingBlock(null);
+                    setFocusThreadId(existing.id);
+                    setRailPanel("comments");
+                    if (selectedId) void loadComments(selectedId);
+                  } else {
+                    openComments({ blockId, quote });
+                  }
+                }}
               />
               </>
               )}
@@ -1644,7 +1803,9 @@ function MainApp() {
                 ? "大纲"
                 : railPanel === "history"
                   ? "版本历史"
-                  : "反向链接"}
+                  : railPanel === "comments"
+                    ? "评论"
+                    : "反向链接"}
             </h3>
             <button
               className="panel-close"
@@ -1661,10 +1822,62 @@ function MainApp() {
                 : "暂无标题"
               : railPanel === "history"
                 ? `共 ${versions.length} 个版本 · 保存时自动打版`
-                : `${backlinks.length} 个页面引用本页`}
+                : railPanel === "comments"
+                  ? unresolvedComments > 0
+                    ? `${unresolvedComments} 条未解决 · 共 ${commentThreads.length} 个线程`
+                    : `共 ${commentThreads.length} 个线程`
+                  : `${backlinks.length} 个页面引用本页`}
           </div>
           <div className="panel-body">
-            {railPanel === "history" ? (
+            {railPanel === "comments" ? (
+              <CommentsPanel
+                threads={commentThreads}
+                members={serverSession ? commentMembers : []}
+                currentUserId={currentUserId}
+                local={!serverSession}
+                authorName={authorName}
+                onAuthorNameChange={setAuthorName}
+                canEditPage={!serverSession || selected.access === "edit"}
+                liveBlockIds={liveBlockIds}
+                pendingBlock={pendingBlock}
+                onClearPendingBlock={() => setPendingBlock(null)}
+                focusSignal={commentFocusSignal}
+                focusThreadId={focusThreadId}
+                onLocateBlock={locateBlock}
+                onCreate={async (body, mentions) => {
+                  await commentAction(async () => {
+                    await storage.createComment({
+                      pageId: selected.id,
+                      blockId: pendingBlock?.blockId ?? null,
+                      blockQuote: pendingBlock?.quote ?? null,
+                      body,
+                      authorName: authorName.trim() || "我",
+                      mentions,
+                    });
+                    setPendingBlock(null);
+                  });
+                }}
+                onReply={async (threadId, body, mentions) => {
+                  await commentAction(async () => {
+                    await storage.replyComment(selected.id, threadId, {
+                      body,
+                      authorName: authorName.trim() || "我",
+                      mentions,
+                    });
+                  });
+                }}
+                onResolve={async (threadId, resolved) => {
+                  await commentAction(() =>
+                    storage.resolveThread(selected.id, threadId, resolved),
+                  );
+                }}
+                onDelete={async (commentId) => {
+                  await commentAction(() =>
+                    storage.deleteComment(selected.id, commentId),
+                  );
+                }}
+              />
+            ) : railPanel === "history" ? (
               versions.length === 0 ? (
                 <div className="panel-empty">
                   <div className="tile">
@@ -1773,7 +1986,7 @@ function MainApp() {
                 ))}
               </div>
             )}
-            {recentPages.length > 0 && (
+            {railPanel !== "comments" && recentPages.length > 0 && (
               <div className="panel-recent">
                 <div className="panel-recent-title">最近编辑</div>
                 {recentPages.map((p) => (
@@ -1793,6 +2006,7 @@ function MainApp() {
               </div>
             )}
           </div>
+          {railPanel !== "comments" && (
           <div className="panel-foot">
             <div className="panel-foot-title">页面信息</div>
             <div className="panel-info-row">
@@ -1816,10 +2030,26 @@ function MainApp() {
               </span>
             </div>
           </div>
+          )}
         </aside>
       )}
       {selected && (
       <nav className="rail" aria-label="上下文面板">
+        <button
+          className={railPanel === "comments" ? "active" : ""}
+          aria-label="评论"
+          data-tooltip="评论"
+          onClick={() =>
+            railPanel === "comments" ? setRailPanel(null) : openComments(null, false)
+          }
+        >
+          <MessageSquare size={19} strokeWidth={1.9} />
+          {unresolvedComments > 0 && (
+            <span className="rail-badge">
+              {unresolvedComments > 99 ? "99+" : unresolvedComments}
+            </span>
+          )}
+        </button>
         <button
           className={railPanel === "outline" ? "active" : ""}
           aria-label="大纲"

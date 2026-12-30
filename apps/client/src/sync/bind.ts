@@ -71,7 +71,9 @@ export async function collectLocalWorkspace(local: IdbStorage) {
       const v = await local.getVersion(vm.id);
       if (v) versions.push(v);
     }
+    const comments = await local.listComments(meta.id).catch(() => []);
     entries.push({
+      comments,
       meta,
       content,
       yjsState,

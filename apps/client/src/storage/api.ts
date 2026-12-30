@@ -4,6 +4,10 @@
 import type {
   Backlink,
   CellValue,
+  Comment,
+  CommentThread,
+  CreateCommentInput,
+  ReplyCommentInput,
   CreatePageInput,
   DatabaseData,
   DatabaseDef,
@@ -367,6 +371,7 @@ export class ApiStorage implements Storage {
     conflicts: { id: string; title: string; copyId: string }[];
     templatesCreated: number;
     templatesSkipped: number;
+    commentsCreated: number;
   }> {
     const r = await this.request<{ report: never }>(
       "POST",
@@ -466,5 +471,39 @@ export class ApiStorage implements Storage {
   }
   async deleteTemplate(id: string): Promise<void> {
     await this.request("DELETE", `/api/templates/${id}`);
+  }
+
+  /* ---------- 评论协作（P2b） ---------- */
+
+  async listComments(pageId: string): Promise<CommentThread[]> {
+    const { threads } = await this.request<{ threads: CommentThread[] }>(
+      "GET", `/api/pages/${pageId}/comments`,
+    );
+    return threads;
+  }
+  async createComment(input: CreateCommentInput): Promise<CommentThread> {
+    const { thread } = await this.request<{ thread: CommentThread }>(
+      "POST", `/api/pages/${input.pageId}/comments`,
+      {
+        body: input.body,
+        blockId: input.blockId ?? null,
+        blockQuote: input.blockQuote ?? null,
+        mentions: input.mentions ?? [],
+      },
+    );
+    return thread;
+  }
+  async replyComment(pageId: string, threadId: string, input: ReplyCommentInput): Promise<Comment> {
+    const { comment } = await this.request<{ comment: Comment }>(
+      "POST", `/api/pages/${pageId}/comments/${threadId}/replies`,
+      { body: input.body, mentions: input.mentions ?? [] },
+    );
+    return comment;
+  }
+  async resolveThread(pageId: string, threadId: string, resolved: boolean): Promise<void> {
+    await this.request("PATCH", `/api/pages/${pageId}/comments/${threadId}`, { resolved });
+  }
+  async deleteComment(pageId: string, commentId: string): Promise<void> {
+    await this.request("DELETE", `/api/pages/${pageId}/comments/${commentId}`);
   }
 }

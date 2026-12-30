@@ -4,6 +4,10 @@
 import type {
   Backlink,
   CellValue,
+  Comment,
+  CommentThread,
+  CreateCommentInput,
+  ReplyCommentInput,
   CreatePageInput,
   DatabaseData,
   DatabaseDef,
@@ -42,6 +46,12 @@ export class LinkedStorage implements Storage {
       const pages = await this.api.listPages(ws.id);
       await this.local.mirrorPages(pages);
       await this.local.mirrorTemplates(await this.api.listTemplates());
+      // 评论整页镜像：解绑后联机评论不丢（逐页拉，失败不阻塞）
+      for (const page of pages) {
+        try {
+          await this.local.mirrorComments(page.id, await this.api.listComments(page.id));
+        } catch { /* 无权/离线跳过 */ }
+      }
     } catch {
       /* 离线时镜像失败不阻塞联机使用 */
     }
@@ -157,5 +167,36 @@ export class LinkedStorage implements Storage {
   async deleteTemplate(id: string): Promise<void> {
     await this.api.deleteTemplate(id);
     await this.local.deleteTemplate(id).catch(() => {});
+  }
+
+  /* ---------- 评论协作（P2b）：联机走服务端，顺手镜像本地供解绑 ---------- */
+
+  private async mirrorComments(pageId: string): Promise<void> {
+    try {
+      await this.local.mirrorComments(pageId, await this.api.listComments(pageId));
+    } catch { /* 镜像失败不阻塞 */ }
+  }
+  async listComments(pageId: string): Promise<CommentThread[]> {
+    const threads = await this.api.listComments(pageId);
+    void this.local.mirrorComments(pageId, threads);
+    return threads;
+  }
+  async createComment(input: CreateCommentInput): Promise<CommentThread> {
+    const thread = await this.api.createComment(input);
+    void this.mirrorComments(input.pageId);
+    return thread;
+  }
+  async replyComment(pageId: string, threadId: string, input: ReplyCommentInput): Promise<Comment> {
+    const comment = await this.api.replyComment(pageId, threadId, input);
+    void this.mirrorComments(pageId);
+    return comment;
+  }
+  async resolveThread(pageId: string, threadId: string, resolved: boolean): Promise<void> {
+    await this.api.resolveThread(pageId, threadId, resolved);
+    void this.mirrorComments(pageId);
+  }
+  async deleteComment(pageId: string, commentId: string): Promise<void> {
+    await this.api.deleteComment(pageId, commentId);
+    void this.mirrorComments(pageId);
   }
 }

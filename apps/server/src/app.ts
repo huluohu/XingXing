@@ -20,6 +20,8 @@ import bcrypt from "bcryptjs";
 import type {
   Backlink,
   CellValue,
+  Comment,
+  CommentThread,
   DatabaseData,
   DatabaseDef,
   PageDoc,
@@ -322,7 +324,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   /** REST 变更后广播元数据事件；origin 为发起端 clientId，客户端忽略回声。 */
   const emit = (req: FastifyRequest, workspaceId: string, kind: string, id?: string) => {
     const filter =
-      id && (kind === "page" || kind === "database")
+      id && (kind === "page" || kind === "database" || kind === "comment")
         ? async (userId: string) => (await pageAccessById(userId, id)) !== null
         : undefined;
     events.broadcast(
@@ -1586,6 +1588,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         conflicts: [] as { id: string; title: string; copyId: string }[],
         templatesCreated: 0,
         templatesSkipped: 0,
+        commentsCreated: 0,
       };
       const idMap = new Map<string, string>(); // 原 id → 落库 id（冲突副本重映射）
       const remap = (v: unknown): string | null =>
@@ -1625,6 +1628,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           if (identical) {
             idMap.set(srcId, srcId);
             report.skipped++;
+            report.commentsCreated += await importPageComments(
+              wsId, srcId, entry.comments, me(req).id,
+            );
             continue;
           }
           targetId = randomUUID();
@@ -1718,6 +1724,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           await reindexPage(tx, pageRows[0], content);
         });
         report.created++;
+        report.commentsCreated += await importPageComments(
+          wsId, targetId, entry.comments, me(req).id,
+        );
       }
 
       for (const tpl of templatesIn) {
@@ -1993,6 +2002,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
             enabled: Boolean(sh.enabled),
             hasPassword: Boolean(sh.password_hash),
             expiresAt: sh.expires_at ? Number(sh.expires_at) : null,
+            allowComments: Boolean(sh.allow_comments),
           }
         : null,
     };
@@ -2031,18 +2041,23 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           ? null
           : Number(b.expiresAt);
     if (expiresAt !== null && !Number.isFinite(expiresAt)) throw bad("expiresAt 不合法");
+    const allowComments =
+      b.allowComments === undefined
+        ? Boolean(existing?.allow_comments)
+        : b.allowComments === true;
     await db.query(
       `INSERT INTO page_shares(page_id,token_hash,enabled,password_hash,expires_at,
-         created_by,created_at,updated_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$7)
+         created_by,created_at,updated_at,allow_comments)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8)
        ON CONFLICT(page_id) DO UPDATE SET token_hash=EXCLUDED.token_hash,
          enabled=EXCLUDED.enabled, password_hash=EXCLUDED.password_hash,
-         expires_at=EXCLUDED.expires_at, updated_at=EXCLUDED.updated_at`,
-      [id, tokenHash, enabled, passwordHash, expiresAt, me(req).id, now()],
+         expires_at=EXCLUDED.expires_at, updated_at=EXCLUDED.updated_at,
+         allow_comments=EXCLUDED.allow_comments`,
+      [id, tokenHash, enabled, passwordHash, expiresAt, me(req).id, now(), allowComments],
     );
     void page;
     return {
-      share: { enabled, hasPassword: Boolean(passwordHash), expiresAt },
+      share: { enabled, hasPassword: Boolean(passwordHash), expiresAt, allowComments },
       ...(token ? { token, path: `/s/${token}` } : {}),
     };
   });
@@ -2154,11 +2169,23 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
 .gate input{width:100%;padding:10px 12px;border:1px solid rgba(55,53,47,.2);border-radius:8px;font-size:15px;box-sizing:border-box}
 .gate button{margin-top:12px;width:100%;padding:10px;border:none;border-radius:8px;background:#d63a2a;color:#fff;font-size:15px;cursor:pointer}
 .err{color:#d63a2a;font-size:14px}
+.comments{margin-top:56px;border-top:1px solid rgba(55,53,47,.12);padding-top:24px}
+.comments h2{font-size:18px;margin:0 0 16px}
+.comment{margin:0 0 18px}
+.comment .meta{font-size:13px;color:rgba(55,53,47,.55);margin-bottom:2px}
+.comment .who{font-weight:600;color:#37352f}
+.comment .quote{border-left:3px solid rgba(55,53,47,.2);padding:2px 10px;color:rgba(55,53,47,.6);font-size:14px;margin:4px 0}
+.comment .reply{margin-left:28px}
+.comment p{margin:2px 0;white-space:pre-wrap;word-break:break-word}
+.resolved-tag{font-size:12px;background:rgba(5,150,105,.12);color:#047857;border-radius:4px;padding:1px 6px}
+.comment-form{display:grid;gap:8px;margin-top:20px}
+.comment-form input,.comment-form textarea{padding:10px 12px;border:1px solid rgba(55,53,47,.2);border-radius:8px;font-size:15px;font-family:inherit;box-sizing:border-box;width:100%}
+.comment-form button{padding:10px;border:none;border-radius:8px;background:#d63a2a;color:#fff;font-size:15px;cursor:pointer;justify-self:start;padding-left:22px;padding-right:22px}
 </style></head><body>${bodyHtml}</body></html>`;
   }
   async function shareByToken(token: string): Promise<Row | null> {
     const rows = await db.query<Row>(
-      `SELECT sh.*, p.title, p.icon, p.deleted_at FROM page_shares sh
+      `SELECT sh.*, p.title, p.icon, p.deleted_at, p.workspace_id FROM page_shares sh
        JOIN pages p ON p.id = sh.page_id WHERE sh.token_hash=$1`,
       [hashToken(token)],
     );
@@ -2207,12 +2234,15 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
       [sh.page_id],
     );
     const desc = (descRows[0]?.body_text as string) ?? "";
+    const commentsHtml = sh.allow_comments
+      ? renderPublicComments(await listCommentThreads(sh.page_id as string), token)
+      : "";
     return reply.type("text/html").send(
       publicHtml(
         title,
         `<main>${sh.icon ? `<div style="font-size:56px">${esc(sh.icon)}</div>` : ""}
-<h1 class="page-title">${esc(title)}</h1>${renderBlocks(content)}
-<footer>由 狌狌 Xingxing 分享 · 只读</footer></main>`,
+<h1 class="page-title">${esc(title)}</h1>${renderBlocks(content)}${commentsHtml}
+<footer>由 狌狌 Xingxing 分享${sh.allow_comments ? "" : " · 只读"}</footer></main>`,
         desc,
       ),
     );
@@ -2235,8 +2265,401 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
       );
     }
     return reply
-      .header("set-cookie", `xx_share=${shareCookie(sh)}; Path=/s/; HttpOnly; SameSite=Lax; Max-Age=86400`)
+      .header("set-cookie", `xx_share=${shareCookie(sh)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400`)
       .redirect(`/s/${token}`);
+  });
+
+
+  /* ---------- P2b 评论协作 ----------
+   * 权限定版：能看页面即可评论（view 可评论）；解决/重开同理；
+   * 删评论仅作者本人（owner/admin 不代删他人评论）；
+   * 公开页匿名评论（author_id 为空）由页面可编辑者删除（治垃圾评论）。
+   * 评论不进搜索索引。 */
+  function mapComment(r: Row): Comment {
+    return {
+      id: r.id as string,
+      threadId: r.thread_id as string,
+      pageId: r.page_id as string,
+      blockId: (r.block_id as string | null) ?? null,
+      authorId: (r.author_id as string | null) ?? null,
+      authorName: (r.author_name as string) ?? "",
+      body: r.body as string,
+      mentions: asJson<string[]>(r.mentions, []),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+      deletedAt: r.deleted_at ? Number(r.deleted_at) : null,
+    };
+  }
+  async function listCommentThreads(pageId: string): Promise<CommentThread[]> {
+    const threads = await db.query<Row>(
+      "SELECT * FROM comment_threads WHERE page_id=$1 ORDER BY created_at",
+      [pageId],
+    );
+    if (!threads.length) return [];
+    const rows = await db.query<Row>(
+      `SELECT * FROM comments WHERE page_id=$1 AND deleted_at IS NULL
+       ORDER BY created_at`,
+      [pageId],
+    );
+    const byThread = new Map<string, Comment[]>();
+    for (const r of rows) {
+      const c = mapComment(r);
+      const arr = byThread.get(c.threadId) ?? [];
+      arr.push(c);
+      byThread.set(c.threadId, arr);
+    }
+    return threads
+      .map((t) => ({
+        id: t.id as string,
+        pageId: t.page_id as string,
+        blockId: (t.block_id as string | null) ?? null,
+        blockQuote: (t.block_quote as string | null) ?? null,
+        resolved: Boolean(t.resolved),
+        resolvedBy: (t.resolved_by as string | null) ?? null,
+        resolvedAt: t.resolved_at ? Number(t.resolved_at) : null,
+        createdAt: Number(t.created_at),
+        updatedAt: Number(t.updated_at),
+        comments: byThread.get(t.id as string) ?? [],
+      }))
+      .filter((t) => t.comments.length > 0);
+  }
+  /** @提及只保留本工作区成员（去重、封顶 20）。 */
+  async function validMentions(
+    workspaceId: string,
+    raw: unknown,
+  ): Promise<string[]> {
+    if (!Array.isArray(raw)) return [];
+    const ids = [...new Set(raw.filter((v): v is string => typeof v === "string"))].slice(0, 20);
+    if (!ids.length) return [];
+    const rows = await db.query<Row>(
+      "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND user_id = ANY($2)",
+      [workspaceId, ids],
+    );
+    const ok = new Set(rows.map((r) => r.user_id as string));
+    return ids.filter((id) => ok.has(id));
+  }
+  function commentBody(b: Record<string, unknown>, max = 2000): string {
+    const text = reqStr(b, "body", max).trim();
+    if (!text) throw bad("评论内容不能为空");
+    return text;
+  }
+  async function insertCommentRow(
+    tx: Db,
+    input: {
+      threadId: string; pageId: string; blockId: string | null;
+      authorId: string | null; authorName: string; body: string;
+      mentions: string[]; id?: string; createdAt?: number;
+    },
+  ): Promise<Comment> {
+    const t = input.createdAt ?? now();
+    const rows = await tx.query<Row>(
+      `INSERT INTO comments(id,thread_id,page_id,block_id,author_id,author_name,
+         body,mentions,created_at,updated_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$9) RETURNING *`,
+      [
+        input.id ?? randomUUID(), input.threadId, input.pageId, input.blockId,
+        input.authorId, input.authorName.slice(0, 80), input.body,
+        JSON.stringify(input.mentions), t,
+      ],
+    );
+    await tx.query("UPDATE comment_threads SET updated_at=$1 WHERE id=$2", [now(), input.threadId]);
+    return mapComment(rows[0]);
+  }
+  /** 绑定上行导入评论：同 id 跳过（幂等）；本地作者认领为导入者，提及过滤成员。 */
+  async function importPageComments(
+    workspaceId: string,
+    pageId: string,
+    raw: unknown,
+    importerId: string,
+  ): Promise<number> {
+    if (!Array.isArray(raw)) return 0;
+    let created = 0;
+    for (const entry of raw as Row[]) {
+      const threadId = entry.id as string;
+      if (!threadId) continue;
+      const t = now();
+      const ins = await db.query<Row>(
+        `INSERT INTO comment_threads(id,page_id,block_id,block_quote,resolved,
+           resolved_at,created_at,updated_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING RETURNING id`,
+        [
+          threadId, pageId,
+          (entry.blockId as string | null) ?? null,
+          (entry.blockQuote as string | null) ?? null,
+          entry.resolved === true,
+          entry.resolvedAt ? Number(entry.resolvedAt) : null,
+          Number(entry.createdAt ?? t), Number(entry.updatedAt ?? t),
+        ],
+      );
+      const comments = Array.isArray(entry.comments) ? (entry.comments as Row[]) : [];
+      for (const c of comments) {
+        if (!c.id || typeof c.body !== "string" || !c.body.trim()) continue;
+        const authorId =
+          typeof c.authorId === "string" && c.authorId
+            ? (await roleOf(c.authorId, workspaceId)) ? c.authorId : null
+            : importerId;
+        const rows = await db.query<Row>(
+          `INSERT INTO comments(id,thread_id,page_id,block_id,author_id,author_name,
+             body,mentions,created_at,updated_at)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$9)
+           ON CONFLICT(id) DO NOTHING RETURNING id`,
+          [
+            c.id, threadId, pageId,
+            (c.blockId as string | null) ?? (entry.blockId as string | null) ?? null,
+            authorId,
+            String(c.authorName ?? "我").slice(0, 80),
+            String(c.body).slice(0, 2000),
+            JSON.stringify(await validMentions(workspaceId, c.mentions)),
+            Number(c.createdAt ?? t),
+          ],
+        );
+        if (rows[0]) created++;
+      }
+      void ins;
+    }
+    return created;
+  }
+  const authorNameOf = (req: FastifyRequest) =>
+    me(req).name || me(req).email.split("@")[0];
+
+  app.get("/api/pages/:id/comments", async (req) => {
+    const { id } = req.params as { id: string };
+    await requirePageRole(req, id, "viewer");
+    return { threads: await listCommentThreads(id) };
+  });
+  app.post("/api/pages/:id/comments", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const page = await requirePageRole(req, id, "viewer");
+    const b = body(req);
+    const text = commentBody(b);
+    const blockId = optStr(b, "blockId", 100) ?? null;
+    const blockQuote = (optStr(b, "blockQuote", 300) ?? null)?.slice(0, 300) ?? null;
+    const mentions = await validMentions(page.workspace_id as string, b.mentions);
+    const threadId = randomUUID();
+    const t = now();
+    await db.tx(async (tx) => {
+      await tx.query(
+        `INSERT INTO comment_threads(id,page_id,block_id,block_quote,created_at,updated_at)
+         VALUES($1,$2,$3,$4,$5,$5)`,
+        [threadId, id, blockId, blockQuote, t],
+      );
+      await insertCommentRow(tx, {
+        threadId, pageId: id, blockId,
+        authorId: me(req).id, authorName: authorNameOf(req),
+        body: text, mentions,
+      });
+    });
+    emit(req, page.workspace_id as string, "comment", id);
+    const threads = await listCommentThreads(id);
+    return reply.code(201).send({ thread: threads.find((x) => x.id === threadId) });
+  });
+  app.post("/api/pages/:id/comments/:threadId/replies", async (req, reply) => {
+    const { id, threadId } = req.params as { id: string; threadId: string };
+    const page = await requirePageRole(req, id, "viewer");
+    const b = body(req);
+    const text = commentBody(b);
+    const th = (
+      await db.query<Row>(
+        "SELECT * FROM comment_threads WHERE id=$1 AND page_id=$2",
+        [threadId, id],
+      )
+    )[0];
+    if (!th) throw notFound("评论线程");
+    const mentions = await validMentions(page.workspace_id as string, b.mentions);
+    const comment = await db.tx(async (tx) => {
+      // 回复已解决线程自动重开（Notion 同款）
+      if (th.resolved) {
+        await tx.query(
+          "UPDATE comment_threads SET resolved=FALSE, resolved_by=NULL, resolved_at=NULL WHERE id=$1",
+          [threadId],
+        );
+      }
+      return insertCommentRow(tx, {
+        threadId, pageId: id,
+        blockId: (th.block_id as string | null) ?? null,
+        authorId: me(req).id, authorName: authorNameOf(req),
+        body: text, mentions,
+      });
+    });
+    emit(req, page.workspace_id as string, "comment", id);
+    return reply.code(201).send({ comment });
+  });
+  app.patch("/api/pages/:id/comments/:threadId", async (req) => {
+    const { id, threadId } = req.params as { id: string; threadId: string };
+    const page = await requirePageRole(req, id, "viewer");
+    const resolved = body(req).resolved === true;
+    const rows = await db.query<Row>(
+      `UPDATE comment_threads SET resolved=$1, resolved_by=$2, resolved_at=$3,
+         updated_at=$4 WHERE id=$5 AND page_id=$6 RETURNING id`,
+      [resolved, resolved ? me(req).id : null, resolved ? now() : null, now(), threadId, id],
+    );
+    if (!rows[0]) throw notFound("评论线程");
+    emit(req, page.workspace_id as string, "comment", id);
+    return { ok: true, resolved };
+  });
+  app.delete("/api/pages/:id/comments/:commentId", async (req) => {
+    const { id, commentId } = req.params as { id: string; commentId: string };
+    const page = await requirePageRole(req, id, "viewer");
+    const c = (
+      await db.query<Row>(
+        "SELECT * FROM comments WHERE id=$1 AND page_id=$2 AND deleted_at IS NULL",
+        [commentId, id],
+      )
+    )[0];
+    if (!c) throw notFound("评论");
+    const mine = c.author_id === me(req).id;
+    // 匿名公开评论无作者账号：页面可编辑者可删；他人实名评论谁都不能代删
+    const anonModerate =
+      !c.author_id &&
+      (await pageAccessById(me(req).id, id)) === "edit";
+    if (!mine && !anonModerate) throw forbidden();
+    await db.query(
+      "UPDATE comments SET deleted_at=$1, updated_at=$1 WHERE id=$2",
+      [now(), commentId],
+    );
+    emit(req, page.workspace_id as string, "comment", id);
+    return { ok: true };
+  });
+
+  /* 公开页评论：share token 鉴权；开关关/密码门未过一律不可见不可评。 */
+  function renderPublicComments(threads: CommentThread[], token: string): string {
+    const fmt = (ts: number) =>
+      new Date(ts).toLocaleString("zh-CN", { hour12: false });
+    const items = threads
+      .map((t) => {
+        const quote = t.blockQuote
+          ? `<div class="quote">${esc(t.blockQuote)}</div>`
+          : "";
+        const cs = t.comments
+          .map(
+            (c, i) =>
+              `<div class="comment${i > 0 ? " reply" : ""}">
+<div class="meta"><span class="who">${esc(c.authorName || "访客")}</span> · ${esc(fmt(c.createdAt))}${i === 0 && t.resolved ? ' <span class="resolved-tag">已解决</span>' : ""}</div>
+${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
+          )
+          .join("");
+        return cs;
+      })
+      .join("");
+    return `<section class="comments"><h2>评论</h2>${items || "<p>还没有评论。</p>"}
+<form class="comment-form" method="post" action="/s/${esc(token)}/comments">
+<input name="nickname" maxlength="40" placeholder="昵称（可选）">
+<textarea name="body" maxlength="1000" rows="3" required placeholder="写下你的评论…"></textarea>
+<button type="submit">发表评论</button></form></section>`;
+  }
+  async function publicShareGate(
+    req: FastifyRequest,
+    token: string,
+    password?: string,
+  ): Promise<Row> {
+    const sh = await shareByToken(token);
+    if (!sh) throw notFound("分享链接");
+    if (!sh.allow_comments) throw new ApiError(403, "comments_disabled", "该分享未开启评论");
+    if (sh.password_hash && !shareUnlocked(req, sh)) {
+      const ok = password
+        ? await bcrypt.compare(password, sh.password_hash as string)
+        : false;
+      if (!ok) throw new ApiError(403, "share_locked", "需要先输入分享密码");
+    }
+    return sh;
+  }
+  async function addPublicComment(
+    req: FastifyRequest,
+    sh: Row,
+    nickname: string,
+    text: string,
+    threadId?: string,
+  ): Promise<Comment> {
+    const pageId = sh.page_id as string;
+    const name = nickname.trim().slice(0, 40) || "访客";
+    let comment: Comment;
+    if (threadId) {
+      const th = (
+        await db.query<Row>(
+          "SELECT * FROM comment_threads WHERE id=$1 AND page_id=$2",
+          [threadId, pageId],
+        )
+      )[0];
+      if (!th) throw notFound("评论线程");
+      comment = await db.tx(async (tx) => {
+        if (th.resolved) {
+          await tx.query(
+            "UPDATE comment_threads SET resolved=FALSE, resolved_by=NULL, resolved_at=NULL WHERE id=$1",
+            [threadId],
+          );
+        }
+        return insertCommentRow(tx, {
+          threadId, pageId,
+          blockId: (th.block_id as string | null) ?? null,
+          authorId: null, authorName: name, body: text, mentions: [],
+        });
+      });
+    } else {
+      const tid = randomUUID();
+      comment = await db.tx(async (tx) => {
+        await tx.query(
+          `INSERT INTO comment_threads(id,page_id,created_at,updated_at)
+           VALUES($1,$2,$3,$3)`,
+          [tid, pageId, now()],
+        );
+        return insertCommentRow(tx, {
+          threadId: tid, pageId, blockId: null,
+          authorId: null, authorName: name, body: text, mentions: [],
+        });
+      });
+    }
+    emit(req, sh.workspace_id as string, "comment", pageId);
+    return comment;
+  }
+  const publicCommentLimit = {
+    config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+  };
+  app.get("/api/public/share/:token/comments", async (req) => {
+    const { token } = req.params as { token: string };
+    const sh = await publicShareGate(
+      req, token,
+      (req.headers["x-share-password"] as string) || undefined,
+    );
+    return { threads: await listCommentThreads(sh.page_id as string) };
+  });
+  app.post("/api/public/share/:token/comments", publicCommentLimit, async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const b = body(req);
+    const sh = await publicShareGate(
+      req, token,
+      typeof b.password === "string" ? b.password : undefined,
+    );
+    const text = commentBody(b, 1000);
+    const comment = await addPublicComment(
+      req, sh,
+      typeof b.nickname === "string" ? b.nickname : "",
+      text,
+      typeof b.threadId === "string" ? b.threadId : undefined,
+    );
+    return reply.code(201).send({ comment });
+  });
+  app.post("/s/:token/comments", publicCommentLimit, async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const form = (req.body ?? {}) as Row;
+    try {
+      const sh = await publicShareGate(req, token);
+      const text = String(form.body ?? "").trim().slice(0, 1000);
+      if (!text) throw bad("评论内容不能为空");
+      await addPublicComment(req, sh, String(form.nickname ?? ""), text);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) {
+        return reply.code(404).type("text/html").send(
+          publicHtml("链接不存在", `<main class="gate"><h1>链接不存在或已失效</h1></main>`, ""),
+        );
+      }
+      if (e instanceof ApiError) {
+        return reply.code(e.status).type("text/html").send(
+          publicHtml("无法评论", `<main class="gate"><h1>无法评论</h1><p class="err">${esc(e.message)}</p><p><a href="/s/${esc(token)}">返回页面</a></p></main>`, ""),
+        );
+      }
+      throw e;
+    }
+    return reply.redirect(`/s/${token}`);
   });
 
   /* 工作区邀请 */

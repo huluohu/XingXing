@@ -4,6 +4,10 @@ import {
   newId,
   type Backlink,
   type CellValue,
+  type Comment,
+  type CommentThread,
+  type CreateCommentInput,
+  type ReplyCommentInput,
   type DatabaseData,
   type DatabaseDef,
   type CreatePageInput,
@@ -85,7 +89,7 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  * - 首次建索引走 Web Worker 全量算，主线程只写库；之后保存/改名/删除增量更新单页。
  */
 const DB_NAME = "xingxing";
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 
 interface TermRecord {
   term: string;
@@ -131,6 +135,14 @@ export class IdbStorage implements Storage {
           });
           versions.createIndex("by-page", "pageId");
           db.createObjectStore("templates", { keyPath: "id" });
+        }
+        if (oldVersion < 6) {
+          // 评论协作（P2b）：线程 + 评论，按页索引；不进搜索索引
+          const threads = db.createObjectStore("comment_threads", { keyPath: "id" });
+          threads.createIndex("by-page", "pageId");
+          const comments = db.createObjectStore("comments", { keyPath: "id" });
+          comments.createIndex("by-page", "pageId");
+          comments.createIndex("by-thread", "threadId");
         }
         if (oldVersion < 3) {
           // 双链关系表：source 页正文引用 target 页（保存时提取维护）
@@ -553,6 +565,24 @@ export class IdbStorage implements Storage {
   async mirrorVersion(version: PageVersion): Promise<void> {
     await this.store.put("page_versions", version);
   }
+  /** 联机评论整页镜像（解绑后本地照常看/评）：以服务端列表为准替换本页。 */
+  async mirrorComments(pageId: string, threads: CommentThread[]): Promise<void> {
+    const tx = this.store.transaction(["comment_threads", "comments"], "readwrite");
+    const tStore = tx.objectStore("comment_threads");
+    const cStore = tx.objectStore("comments");
+    for (const key of await tStore.index("by-page").getAllKeys(pageId)) {
+      void tStore.delete(key);
+    }
+    for (const key of await cStore.index("by-page").getAllKeys(pageId)) {
+      void cStore.delete(key);
+    }
+    for (const t of threads) {
+      const { comments, ...meta } = t;
+      void tStore.put(meta);
+      for (const c of comments) void cStore.put(c);
+    }
+    await tx.done;
+  }
 
   async createWorkspace(name: string): Promise<Workspace> {
     const now = Date.now();
@@ -630,9 +660,14 @@ export class IdbStorage implements Storage {
 
   async purgePage(id: string): Promise<void> {
     const tx = this.store.transaction(
-      ["pages", "docs", "page_links", "databases", "row_values", "page_versions"],
+      ["pages", "docs", "page_links", "databases", "row_values", "page_versions", "comment_threads", "comments"],
       "readwrite",
     );
+    for (const storeName of ["comment_threads", "comments"] as const) {
+      const store = tx.objectStore(storeName);
+      const keys = (await store.index("by-page").getAllKeys(id)) as string[];
+      for (const key of keys) void store.delete(key);
+    }
     await tx.objectStore("pages").delete(id);
     await tx.objectStore("docs").delete(id);
     await tx.objectStore("databases").delete(id);
@@ -773,6 +808,109 @@ export class IdbStorage implements Storage {
 
   async deleteTemplate(id: string): Promise<void> {
     await this.store.delete("templates", id);
+  }
+
+  /* ---------- 评论协作（P2b，单机本地） ---------- */
+
+  async listComments(pageId: string): Promise<CommentThread[]> {
+    const metas = (await this.store.getAllFromIndex(
+      "comment_threads", "by-page", pageId,
+    )) as Omit<CommentThread, "comments">[];
+    const rows = (await this.store.getAllFromIndex(
+      "comments", "by-page", pageId,
+    )) as Comment[];
+    const byThread = new Map<string, Comment[]>();
+    for (const c of rows.filter((c) => c.deletedAt === null)
+      .sort((a, b) => a.createdAt - b.createdAt)) {
+      const arr = byThread.get(c.threadId) ?? [];
+      arr.push({ ...c, mentions: c.mentions ?? [] });
+      byThread.set(c.threadId, arr);
+    }
+    return metas
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((m) => ({ ...m, comments: byThread.get(m.id) ?? [] }))
+      .filter((t) => t.comments.length > 0);
+  }
+
+  async createComment(input: CreateCommentInput): Promise<CommentThread> {
+    const now = Date.now();
+    const thread: CommentThread = {
+      id: newId(),
+      pageId: input.pageId,
+      blockId: input.blockId ?? null,
+      blockQuote: input.blockQuote ?? null,
+      resolved: false,
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      comments: [],
+    };
+    const comment: Comment = {
+      id: newId(),
+      threadId: thread.id,
+      pageId: input.pageId,
+      blockId: thread.blockId,
+      authorId: input.authorId ?? null,
+      authorName: input.authorName || "我",
+      body: input.body,
+      mentions: input.mentions ?? [],
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    const { comments: _c, ...meta } = thread;
+    const tx = this.store.transaction(["comment_threads", "comments"], "readwrite");
+    await tx.objectStore("comment_threads").put(meta);
+    await tx.objectStore("comments").put(comment);
+    await tx.done;
+    return { ...thread, comments: [comment] };
+  }
+
+  async replyComment(_pageId: string, threadId: string, input: ReplyCommentInput): Promise<Comment> {
+    const meta = (await this.store.get("comment_threads", threadId)) as
+      | Omit<CommentThread, "comments"> | undefined;
+    if (!meta) throw new Error("评论线程不存在");
+    const now = Date.now();
+    const comment: Comment = {
+      id: newId(),
+      threadId,
+      pageId: meta.pageId,
+      blockId: meta.blockId,
+      authorId: input.authorId ?? null,
+      authorName: input.authorName || "我",
+      body: input.body,
+      mentions: input.mentions ?? [],
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    const tx = this.store.transaction(["comment_threads", "comments"], "readwrite");
+    await tx.objectStore("comments").put(comment);
+    await tx.objectStore("comment_threads").put({
+      ...meta, resolved: false, resolvedBy: null, resolvedAt: null, updatedAt: now,
+    });
+    await tx.done;
+    return comment;
+  }
+
+  async resolveThread(_pageId: string, threadId: string, resolved: boolean): Promise<void> {
+    const meta = (await this.store.get("comment_threads", threadId)) as
+      | Omit<CommentThread, "comments"> | undefined;
+    if (!meta) return;
+    await this.store.put("comment_threads", {
+      ...meta,
+      resolved,
+      resolvedBy: null,
+      resolvedAt: resolved ? Date.now() : null,
+      updatedAt: Date.now(),
+    });
+  }
+
+  async deleteComment(_pageId: string, commentId: string): Promise<void> {
+    const c = (await this.store.get("comments", commentId)) as Comment | undefined;
+    if (!c) return;
+    await this.store.put("comments", { ...c, deletedAt: Date.now(), updatedAt: Date.now() });
   }
 
   /* ---------- 数据库（M1b） ---------- */

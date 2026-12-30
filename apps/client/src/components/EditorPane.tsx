@@ -130,6 +130,12 @@ interface Props {
   onEditorReady?: (editor: MobileEditorApi | null) => void;
   /** AI 未配置引导：打开设置页 AI 页签。 */
   onOpenAiSettings?: () => void;
+  /** 只读（viewer 权限）：正文不可编辑，但块评论入口保留。 */
+  editable?: boolean;
+  /** 块评论入口（P2b）：hover 块右侧评论钮 / 已有评论标记点击。 */
+  onBlockComment?: (blockId: string, quote: string) => void;
+  /** 各块未解决评论线程数（块右侧常驻标记）。 */
+  blockCommentCounts?: Record<string, number>;
 }
 
 /** 移动工具栏用到的编辑器子集（避免把 BlockNote 全类型泄到 App）。 */
@@ -205,6 +211,9 @@ export default function EditorPane({
   uploadFile,
   onEditorReady,
   onOpenAiSettings,
+  onBlockComment,
+  blockCommentCounts,
+  editable = true,
 }: Props) {
   /* 双链菜单读最新页面列表（SuggestionMenuController 可能缓存 getItems 闭包，
      pages prop 更新后菜单仍拿旧列表——CI 实测菜单缺目标页/含当前页） */
@@ -532,6 +541,129 @@ export default function EditorPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /* 块评论（P2b）：hover 块右侧浮出评论钮；已有未解决评论的块常驻计数标记。
+     自绘 overlay（同代码块浮层路线），不改 BlockNote side menu 结构，
+     锚定 blockId；点击回调 App 打开评论面板并带引用片段。 */
+  const blockCommentRef = useRef(onBlockComment);
+  blockCommentRef.current = onBlockComment;
+  const blockCountsRef = useRef(blockCommentCounts ?? {});
+  blockCountsRef.current = blockCommentCounts ?? {};
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap || !blockCommentRef.current) return;
+    const layer = document.createElement("div");
+    layer.className = "block-comment-layer";
+    wrap.appendChild(layer);
+    const hoverBtn = document.createElement("button");
+    hoverBtn.type = "button";
+    hoverBtn.className = "block-comment-btn";
+    hoverBtn.title = "评论这一块";
+    hoverBtn.setAttribute("aria-label", "评论这一块");
+    hoverBtn.innerHTML =
+      '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+    layer.appendChild(hoverBtn);
+    let hoverBlockId: string | null = null;
+    const blockText = (id: string): string => {
+      const find = (blocks: typeof editor.document): string | null => {
+        for (const b of blocks) {
+          if (b.id === id) {
+            const text = (b.content as { text?: string }[] | undefined)
+              ?.map((c) => c.text ?? "")
+              .join("") ?? "";
+            return text;
+          }
+          if (b.children?.length) {
+            const hit = find(b.children as typeof editor.document);
+            if (hit !== null) return hit;
+          }
+        }
+        return null;
+      };
+      return (find(editor.document) ?? "").slice(0, 120);
+    };
+    hoverBtn.addEventListener("click", () => {
+      if (hoverBlockId) {
+        blockCommentRef.current?.(hoverBlockId, blockText(hoverBlockId));
+      }
+    });
+    let raf = 0;
+    const layout = () => {
+      raf = 0;
+      const wrapRect = wrap.getBoundingClientRect();
+      const counts = blockCountsRef.current;
+      const seen = new Set<string>();
+      wrap.querySelectorAll<HTMLElement>("[data-id]").forEach((el) => {
+        const id = el.dataset.id;
+        if (!id || !counts[id]) return;
+        // 只标最内层块（嵌套块父容器也带 data-id 时避免重复）
+        if (el.querySelector(`[data-id="${id}"]`)) return;
+        seen.add(id);
+        let marker = layer.querySelector<HTMLElement>(`[data-marker="${id}"]`);
+        if (!marker) {
+          marker = document.createElement("button");
+          (marker as HTMLButtonElement).type = "button";
+          marker.className = "block-comment-marker";
+          marker.dataset.marker = id;
+          marker.title = "查看块评论";
+          marker.setAttribute("aria-label", "查看块评论");
+          marker.addEventListener("click", () => {
+            blockCommentRef.current?.(id, blockText(id));
+          });
+          layer.appendChild(marker);
+        }
+        marker.textContent = String(counts[id]);
+        const r = el.getBoundingClientRect();
+        marker.style.top = `${r.top - wrapRect.top + 2}px`;
+        marker.style.right = `${Math.max(0, wrapRect.right - r.right - 2)}px`;
+      });
+      layer.querySelectorAll<HTMLElement>(".block-comment-marker").forEach((m) => {
+        if (!seen.has(m.dataset.marker ?? "")) m.remove();
+      });
+      if (hoverBlockId) {
+        const el = wrap.querySelector<HTMLElement>(`[data-id="${hoverBlockId}"]`);
+        if (el) {
+          const r = el.getBoundingClientRect();
+          hoverBtn.style.top = `${r.top - wrapRect.top + 1}px`;
+          hoverBtn.style.right = `${Math.max(24, wrapRect.right - r.right + 24)}px`;
+        }
+      }
+    };
+    const schedule = () => {
+      if (!raf) raf = window.requestAnimationFrame(layout);
+    };
+    const onOver = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (target.closest(".block-comment-layer")) return;
+      const content = target.closest?.(".bn-block-content") as HTMLElement | null;
+      const id = content?.closest<HTMLElement>("[data-id]")?.dataset.id ?? null;
+      hoverBlockId = id;
+      hoverBtn.classList.toggle("show", Boolean(id));
+      if (id) schedule();
+    };
+    const onLeave = () => {
+      hoverBlockId = null;
+      hoverBtn.classList.remove("show");
+    };
+    layout();
+    const editorEl = wrap.querySelector(".bn-editor");
+    const mo = new MutationObserver(schedule);
+    if (editorEl) mo.observe(editorEl, { childList: true, subtree: true });
+    wrap.addEventListener("mouseover", onOver);
+    wrap.addEventListener("mouseleave", onLeave);
+    window.addEventListener("resize", schedule);
+    const interval = window.setInterval(schedule, 1200);
+    return () => {
+      mo.disconnect();
+      wrap.removeEventListener("mouseover", onOver);
+      wrap.removeEventListener("mouseleave", onLeave);
+      window.removeEventListener("resize", schedule);
+      window.clearInterval(interval);
+      if (raf) window.cancelAnimationFrame(raf);
+      layer.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const emitHeadings = () => {
     const headings: { id: string; level: number; text: string }[] = [];
     const walk = (blocks: typeof editor.document) => {
@@ -730,6 +862,7 @@ export default function EditorPane({
       >
       <BlockNoteView
         editor={editor}
+        editable={editable}
         theme={dark ? "dark" : "light"}
         slashMenu={false}
         formattingToolbar={false}

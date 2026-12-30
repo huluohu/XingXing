@@ -30,6 +30,7 @@ export default function SharePanel(props: {
   const [members, setMembers] = useState<Member[]>([]);
   const [canManage, setCanManage] = useState(false);
   const [shareOn, setShareOn] = useState(false);
+  const [allowComments, setAllowComments] = useState(false);
   const [shareUrl, setShareUrl] = useState("");
   const [hasPassword, setHasPassword] = useState(false);
   const [password, setPassword] = useState("");
@@ -49,10 +50,11 @@ export default function SharePanel(props: {
       setGrants(perm.grants);
       setMembers(perm.members);
       setCanManage(perm.canManage);
-      const sh = await api.call<{ share: { enabled: boolean; hasPassword: boolean; expiresAt: number | null } | null }>(
+      const sh = await api.call<{ share: { enabled: boolean; hasPassword: boolean; expiresAt: number | null; allowComments?: boolean } | null }>(
         "GET", `/api/pages/${page.id}/share`,
       );
       setShareOn(Boolean(sh.share?.enabled));
+      setAllowComments(Boolean(sh.share?.allowComments));
       setHasPassword(Boolean(sh.share?.hasPassword));
       if (sh.share?.expiresAt) setExpiry(new Date(sh.share.expiresAt).toISOString().slice(0, 10));
       setShareUrl(localStorage.getItem(`xx-share-url-${page.id}`) ?? "");
@@ -111,6 +113,7 @@ export default function SharePanel(props: {
     try {
       const r = await api.call<{ path?: string }>("PUT", `/api/pages/${page.id}/share`, {
         enabled: true,
+        allowComments,
         password: password ? password : undefined,
         expiresAt: expiry ? new Date(expiry + "T23:59:59").getTime() : null,
       });
@@ -122,6 +125,18 @@ export default function SharePanel(props: {
         localStorage.setItem(`xx-share-url-${page.id}`, url);
       }
       props.toast("分享设置已保存");
+    } catch (e) { props.toast((e as Error).message); } finally { setBusy(false); }
+  };
+
+  const toggleComments = async (on: boolean) => {
+    setBusy(true);
+    try {
+      await api.call("PUT", `/api/pages/${page.id}/share`, {
+        enabled: true,
+        allowComments: on,
+      });
+      setAllowComments(on);
+      props.toast(on ? "公开页评论已开启，访客可匿名评论" : "公开页评论已关闭");
     } catch (e) { props.toast((e as Error).message); } finally { setBusy(false); }
   };
 
@@ -227,6 +242,15 @@ export default function SharePanel(props: {
                   重新生成
                 </button>
               )}
+            </div>
+            <div className="share-label-row share-comments-row">
+              <span className="share-label">允许访客评论（匿名填昵称）</span>
+              <button
+                className={"switch" + (allowComments ? " on" : "")}
+                role="switch" aria-checked={allowComments} aria-label="公开页评论开关"
+                disabled={busy}
+                onClick={() => void toggleComments(!allowComments)}
+              ><span /></button>
             </div>
             <div className="share-fields">
               <label>密码{hasPassword ? "（已设，填新值更换）" : "（可选）"}

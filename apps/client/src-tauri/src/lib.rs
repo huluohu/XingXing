@@ -52,6 +52,11 @@ pub fn run() {
             storage::list_templates,
             storage::save_template,
             storage::delete_template,
+            storage::list_comments,
+            storage::create_comment,
+            storage::reply_comment,
+            storage::resolve_thread,
+            storage::delete_comment,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

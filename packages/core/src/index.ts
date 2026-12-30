@@ -352,10 +352,76 @@ export interface Storage {
   /** 强制以当前文档打一版快照（恢复前备份用）；无文档返回 null。 */
   createVersion(pageId: string): Promise<PageVersionMeta | null>;
 
+  /* ---------- 评论协作（P2b） ---------- */
+
+  /** 本页全部评论线程（含已解决，软删评论不返回；空线程不返回）。 */
+  listComments(pageId: string): Promise<CommentThread[]>;
+  /** 新建线程：blockId 为空=页面评论，非空=块评论（blockQuote 为引用片段快照）。 */
+  createComment(input: CreateCommentInput): Promise<CommentThread>;
+  /** 线程内回复（已解决线程回复自动重开）。 */
+  replyComment(pageId: string, threadId: string, input: ReplyCommentInput): Promise<Comment>;
+  /** 解决/重开线程。 */
+  resolveThread(pageId: string, threadId: string, resolved: boolean): Promise<void>;
+  /** 软删一条评论（联机仅作者本人；公开匿名评论页面可编辑者可删）。 */
+  deleteComment(pageId: string, commentId: string): Promise<void>;
+
   /** 用户模板列表（内置模板在前端，不落库）。 */
   listTemplates(): Promise<PageTemplate[]>;
   saveTemplate(input: { name: string; icon: string | null; content: unknown }): Promise<PageTemplate>;
   deleteTemplate(id: string): Promise<void>;
+}
+
+/* ---------- 评论协作（P2b 二期） ---------- */
+
+/** 一条评论。authorId 为空=单机本地作者或公开页匿名访客（authorName 为昵称）。 */
+export interface Comment {
+  id: string;
+  threadId: string;
+  pageId: string;
+  /** 锚定块 id；null=页面评论。 */
+  blockId: string | null;
+  authorId: string | null;
+  authorName: string;
+  body: string;
+  /** @提及的工作区成员 userId（服务端校验成员身份后落库）。 */
+  mentions: string[];
+  createdAt: number;
+  updatedAt: number;
+  /** 软删除时间戳；列表不返回已删评论。 */
+  deletedAt: number | null;
+}
+
+/** 评论线程：页面评论或块评论，含回复串。评论不进搜索索引。 */
+export interface CommentThread {
+  id: string;
+  pageId: string;
+  blockId: string | null;
+  /** 块引用片段快照（块被删后仍可读，面板标「原块已删除」）。 */
+  blockQuote: string | null;
+  resolved: boolean;
+  resolvedBy: string | null;
+  resolvedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  comments: Comment[];
+}
+
+export interface CreateCommentInput {
+  pageId: string;
+  blockId?: string | null;
+  blockQuote?: string | null;
+  body: string;
+  /** 单机作者名（默认「我」）；联机服务端以登录用户为准，忽略此字段。 */
+  authorName: string;
+  authorId?: string | null;
+  mentions?: string[];
+}
+
+export interface ReplyCommentInput {
+  body: string;
+  authorName: string;
+  authorId?: string | null;
+  mentions?: string[];
 }
 
 /** 版本快照元数据（列表用，不含内容）。 */
