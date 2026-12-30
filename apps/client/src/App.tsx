@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  Bookmark,
   Calendar,
+  ExternalLink,
+  Inbox,
+  PenLine,
   Check,
   Download,
   FileDown,
@@ -75,6 +79,7 @@ import {
   MobileMeSheet,
 } from "./components/MobileChrome";
 import SearchPalette from "./components/SearchPalette";
+import { ClipDialog, QuickNoteDialog } from "./components/Clipper";
 import DatabaseView from "./components/DatabaseView";
 import { contentToHtml } from "./io/markdown";
 import { BUILTIN_TEMPLATES, skillPageBlocks } from "./io/templates";
@@ -269,6 +274,10 @@ function MainApp() {
   const [docContent, setDocContent] = useState<unknown>(null);
   const [docReadyFor, setDocReadyFor] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [clipOpen, setClipOpen] = useState(false);
+  const [clipInitialUrl, setClipInitialUrl] = useState("");
+  const [clipAutoStart, setClipAutoStart] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [railPanel, setRailPanel] = useState<RailPanel>(null);
@@ -417,12 +426,22 @@ function MainApp() {
     toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  /* Cmd/Ctrl+K 开关命令面板 */
+  /* Cmd/Ctrl+K 命令面板；快速记录 Ctrl/Cmd+Alt+N
+     （Ctrl/Cmd+Shift+N 是浏览器无痕/新窗口保留键，页面收不到，故不用；
+     若浏览器把 Shift+N 送达也一并接受） */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        (e.altKey || e.shiftKey) &&
+        e.key.toLowerCase() === "n"
+      ) {
+        e.preventDefault();
+        setQuickOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -879,6 +898,204 @@ function MainApp() {
     setDrawerOpen(false);
   };
 
+  /* ---------- P2b 剪藏 / 收件箱 / 快速记录 ---------- */
+
+  const inboxPage = useMemo(
+    () =>
+      alivePages.find(
+        (pg) =>
+          pg.parentId === null &&
+          pg.kind === "page" &&
+          (pg.tags ?? []).includes("收件箱"),
+      ) ?? null,
+    [alivePages],
+  );
+  const inboxEntries = useMemo(
+    () =>
+      inboxPage
+        ? alivePages
+            .filter((pg) => pg.parentId === inboxPage.id && pg.kind === "page")
+            .sort((a, b) => b.createdAt - a.createdAt)
+        : [],
+    [alivePages, inboxPage],
+  );
+
+  const openClip = (url = "", autoStart = false) => {
+    setClipInitialUrl(url);
+    setClipAutoStart(autoStart);
+    setClipOpen(true);
+    setDrawerOpen(false);
+  };
+
+  /** bookmarklet 入口：?clip=<url> 打开即剪（联机自动开剪，单机给引导）。 */
+  const clipParamHandled = useRef(false);
+  useEffect(() => {
+    if (clipParamHandled.current) return;
+    clipParamHandled.current = true;
+    const target = new URLSearchParams(window.location.search).get("clip");
+    if (target) {
+      window.history.replaceState(null, "", window.location.pathname);
+      openClip(target, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const doClip = async (url: string, snapshot: boolean) => {
+    if (!linkedStorage) throw new Error("剪藏需要连接服务端");
+    const r = await linkedStorage.api.clipUrl(url, snapshot);
+    await reloadPages();
+    setSelectedId(r.page.id);
+    setDrawerOpen(false);
+    showToast(
+      `已剪藏「${r.page.title || "无标题"}」` +
+        (r.images.stored ? `，${r.images.stored} 张图片已存附件` : "") +
+        (r.snapshotAttachmentId ? "，原文快照已保存" : ""),
+    );
+  };
+
+  /** 查看原文快照：拉清洗后 HTML 转 blob 打开（服务端 CSP 沙箱禁脚本）。 */
+  const openSnapshot = async (page: PageMeta) => {
+    if (!linkedStorage) {
+      showToast("快照存在服务端，连接服务端后可查看");
+      return;
+    }
+    try {
+      const html = await linkedStorage.api.fetchSnapshotHtml(page.id);
+      const blobUrl = URL.createObjectURL(
+        new Blob([html], { type: "text/html;charset=utf-8" }),
+      );
+      window.open(blobUrl, "_blank");
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (e) {
+      showToast((e as Error).message || "快照打开失败");
+    }
+  };
+
+  /** 收件箱：自动建（📥 + 标签「收件箱」标记 + 置顶排序），速记条目为其子页。 */
+  const ensureInbox = async (): Promise<PageMeta> => {
+    if (inboxPage) return inboxPage;
+    if (!workspace) throw new Error("工作区还没准备好");
+    // 竞态兜底：收件箱已建但标签补丁还没进 state 时收养它，不重复建
+    const adopted = alivePages.find(
+      (pg) => pg.parentId === null && pg.kind === "page" && pg.title === "收件箱",
+    );
+    if (adopted) {
+      const patch = { icon: "📥", tags: ["收件箱"] };
+      await storage.updatePage(adopted.id, patch);
+      const inbox = { ...adopted, ...patch };
+      setPages((prev) => prev.map((pg) => (pg.id === inbox.id ? inbox : pg)));
+      return inbox;
+    }
+    const page = await storage.createPage({
+      workspaceId: workspace.id,
+      parentId: null,
+      title: "收件箱",
+    });
+    const rootOrders = alivePages
+      .filter((pg) => pg.parentId === null && pg.kind !== "row")
+      .map((pg) => pg.sortOrder);
+    const patch = {
+      icon: "📥",
+      tags: ["收件箱"],
+      sortOrder: (rootOrders.length ? Math.min(...rootOrders) : 0) - 1,
+    };
+    await storage.updatePage(page.id, patch);
+    await storage.savePageDoc({
+      pageId: page.id,
+      content: [
+        {
+          id: `inbox-intro-${page.id}`,
+          type: "quote",
+          props: {},
+          content: [
+            {
+              type: "text",
+              text: "速记先落这里，不用想标题和分类。整理时把条目一键转独立页，或删掉。",
+              styles: {},
+            },
+          ],
+          children: [],
+        },
+      ],
+      yjsState: null,
+      updatedAt: Date.now(),
+    });
+    const inbox = { ...page, ...patch };
+    // 去重入 state：期间 reloadPages 可能已把未打补丁版拉进来
+    setPages((prev) =>
+      prev.some((pg) => pg.id === inbox.id)
+        ? prev.map((pg) => (pg.id === inbox.id ? inbox : pg))
+        : [...prev, inbox],
+    );
+    return inbox;
+  };
+
+  const openInbox = async () => {
+    try {
+      const inbox = await ensureInbox();
+      setSelectedId(inbox.id);
+      setDrawerOpen(false);
+    } catch (e) {
+      showToast((e as Error).message || "收件箱打开失败");
+    }
+  };
+
+  /** 速记存入收件箱：条目为子页，带时间戳块；转独立页=移出收件箱。 */
+  const saveQuickNote = async (text: string) => {
+    if (!workspace) throw new Error("工作区还没准备好");
+    const inbox = await ensureInbox();
+    const title = text.split("\n")[0].slice(0, 60);
+    const entry = await storage.createPage({
+      workspaceId: workspace.id,
+      parentId: inbox.id,
+      title,
+    });
+    const stamp = new Date().toLocaleString("zh-CN", {
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: false,
+    });
+    await storage.savePageDoc({
+      pageId: entry.id,
+      content: [
+        {
+          id: `quick-stamp-${entry.id}`,
+          type: "quote",
+          props: {},
+          content: [{ type: "text", text: `🕐 ${stamp} 速记`, styles: {} }],
+          children: [],
+        },
+        ...text.split("\n").map((line, i) => ({
+          id: `quick-body-${entry.id}-${i}`,
+          type: "paragraph",
+          props: {},
+          content: [{ type: "text", text: line, styles: {} }],
+          children: [],
+        })),
+      ],
+      yjsState: null,
+      updatedAt: Date.now(),
+    });
+    setPages((prev) =>
+      prev.some((pg) => pg.id === entry.id) ? prev : [...prev, entry],
+    );
+  };
+
+  const convertInboxEntry = async (entry: PageMeta) => {
+    await storage.updatePage(entry.id, { parentId: null });
+    setPages((prev) =>
+      prev.map((pg) => (pg.id === entry.id ? { ...pg, parentId: null } : pg)),
+    );
+    showToast(`「${entry.title || "无标题"}」已转独立页`);
+  };
+  const deleteInboxEntry = async (entry: PageMeta) => {
+    const deletedAt = Date.now();
+    await storage.updatePage(entry.id, { deletedAt });
+    setPages((prev) =>
+      prev.map((pg) => (pg.id === entry.id ? { ...pg, deletedAt } : pg)),
+    );
+    showToast("已移入回收站");
+  };
+
   /* ---------- M1c 导入导出 / 版本 / 模板 ---------- */
 
   const doExportPage = async (format: "md" | "html") => {
@@ -1197,6 +1414,42 @@ function MainApp() {
           >
             <Home size={17} strokeWidth={1.8} />
             <span className="nav-label">主页</span>
+          </button>
+          <button
+            className="nav-row"
+            aria-label="快速记录"
+            title="快速记录（Ctrl/Cmd+Alt+N）"
+            onClick={() => {
+              setQuickOpen(true);
+              setDrawerOpen(false);
+            }}
+          >
+            <PenLine size={17} strokeWidth={1.8} />
+            <span className="nav-label">速记</span>
+            <kbd className="kbd">⌘⌥N</kbd>
+          </button>
+          <button
+            className="nav-row"
+            aria-label="剪藏网页"
+            title="剪藏网页 / 公众号文章"
+            onClick={() => openClip()}
+          >
+            <Bookmark size={17} strokeWidth={1.8} />
+            <span className="nav-label">剪藏</span>
+          </button>
+          <button
+            className={
+              "nav-row" + (inboxPage && selectedId === inboxPage.id ? " active" : "")
+            }
+            aria-label="收件箱"
+            title="收件箱（整理速记）"
+            onClick={() => void openInbox()}
+          >
+            <Inbox size={17} strokeWidth={1.8} />
+            <span className="nav-label">收件箱</span>
+            {inboxEntries.length > 0 && (
+              <span className="nav-count">{inboxEntries.length}</span>
+            )}
           </button>
         </div>
         {favPages.length > 0 && (
@@ -1700,9 +1953,96 @@ function MainApp() {
                         {pageStats.chars.toLocaleString("zh-CN")} 字 · {pageStats.blocks} 块
                       </span>
                     </div>
+                    {selected.sourceUrl && (
+                      <div className="prop-row">
+                        <span className="prop-name">
+                          <Bookmark size={15} strokeWidth={1.8} /> 来源
+                        </span>
+                        <span className="prop-value prop-source">
+                          <a
+                            href={selected.sourceUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={selected.sourceUrl}
+                          >
+                            {(() => {
+                              try {
+                                const u = new URL(selected.sourceUrl);
+                                return u.hostname + (u.pathname === "/" ? "" : u.pathname);
+                              } catch {
+                                return selected.sourceUrl;
+                              }
+                            })()}
+                            <ExternalLink size={12} strokeWidth={1.8} />
+                          </a>
+                          {selected.snapshotAttachmentId && (
+                            <button
+                              className="prop-snapshot-btn"
+                              onClick={() => void openSnapshot(selected)}
+                            >
+                              查看原文快照
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
+              {inboxPage && selected.id === inboxPage.id && (
+                <div className="inbox-panel" data-testid="inbox-panel">
+                  <div className="inbox-panel-head">
+                    <span>
+                      <Inbox size={15} strokeWidth={1.9} /> 待整理速记
+                      {inboxEntries.length > 0 ? `（${inboxEntries.length}）` : ""}
+                    </span>
+                    <button
+                      className="ghost-btn small"
+                      onClick={() => setQuickOpen(true)}
+                    >
+                      <PenLine size={13} /> 记一条
+                    </button>
+                  </div>
+                  {inboxEntries.length === 0 ? (
+                    <p className="inbox-empty">
+                      还没有速记。按 Ctrl/Cmd+Alt+N，或点侧栏「速记」，
+                      想到什么先记下来，整理时再转独立页。
+                    </p>
+                  ) : (
+                    inboxEntries.map((entry) => (
+                      <div className="inbox-entry" key={entry.id}>
+                        <button
+                          className="inbox-entry-main"
+                          onClick={() => setSelectedId(entry.id)}
+                          title={entry.title || "无标题"}
+                        >
+                          <span className="inbox-entry-title">
+                            {entry.title || "无标题"}
+                          </span>
+                          <span className="inbox-entry-time">
+                            {formatTime(entry.createdAt)}
+                          </span>
+                        </button>
+                        <button
+                          className="ghost-btn small"
+                          aria-label={`转独立页 ${entry.title}`}
+                          onClick={() => void convertInboxEntry(entry)}
+                        >
+                          转独立页
+                        </button>
+                        <button
+                          className="icon-btn"
+                          aria-label={`删除速记 ${entry.title}`}
+                          title="删除（移入回收站）"
+                          onClick={() => void deleteInboxEntry(entry)}
+                        >
+                          <Trash2 size={15} strokeWidth={1.8} />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
               <EditorPane
                 key={`${selected.id}-${docEpoch}`}
                 dark={resolvedTheme === "dark"}
@@ -2092,6 +2432,7 @@ function MainApp() {
           }}
           onSearch={() => setPaletteOpen(true)}
           onCreate={() => void createPage(null)}
+          onQuickNote={() => setQuickOpen(true)}
           onFavorites={() => setMobileFavOpen(true)}
           onMe={() => setMobileMeOpen(true)}
         />
@@ -2156,6 +2497,9 @@ function MainApp() {
           }}
           onConnect={() => setConnectOpen(true)}
           onSettings={() => openSettings()}
+          onClip={() => openClip()}
+          onQuickNote={() => setQuickOpen(true)}
+          onInbox={() => void openInbox()}
           toast={showToast}
         />
       )}
@@ -2172,6 +2516,32 @@ function MainApp() {
             setDrawerOpen(false);
           }}
           onClose={() => setPaletteOpen(false)}
+          onQuickNote={() => {
+            setPaletteOpen(false);
+            setQuickOpen(true);
+          }}
+          onClip={() => {
+            setPaletteOpen(false);
+            openClip();
+          }}
+        />
+      )}
+
+      {clipOpen && (
+        <ClipDialog
+          linked={Boolean(serverSession && linkedStorage)}
+          initialUrl={clipInitialUrl}
+          autoStart={clipAutoStart}
+          onClip={doClip}
+          onConnect={() => setConnectOpen(true)}
+          onClose={() => setClipOpen(false)}
+        />
+      )}
+      {quickOpen && (
+        <QuickNoteDialog
+          onSave={saveQuickNote}
+          onOpenInbox={() => void openInbox()}
+          onClose={() => setQuickOpen(false)}
         />
       )}
 

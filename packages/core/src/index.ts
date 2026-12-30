@@ -40,6 +40,13 @@ export interface PageMeta {
   cover: string | null;
   /** 页面标签（属性行多选 chip）。 */
   tags: string[];
+  /**
+   * 剪藏来源链接（P2b 剪藏页属性行显示）；非剪藏页为 null。
+   * 选独立字段而非塞 tags：URL 需可点击/可校验，tags 是自由文本 chip。
+   */
+  sourceUrl?: string | null;
+  /** 剪藏原文快照附件 id（服务端附件，防链接失效）；无快照为 null。 */
+  snapshotAttachmentId?: string | null;
   /** 同级排序键，数值越小越靠前。 */
   sortOrder: number;
   createdAt: number;
@@ -274,6 +281,8 @@ export interface PagePatch {
   icon?: string | null;
   cover?: string | null;
   tags?: string[];
+  sourceUrl?: string | null;
+  snapshotAttachmentId?: string | null;
   parentId?: string | null;
   sortOrder?: number;
   deletedAt?: number | null;

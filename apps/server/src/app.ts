@@ -35,6 +35,12 @@ import type {
 import { WebSocketServer } from "ws";
 import type { Db } from "./db.js";
 import { registerMcp } from "./mcp.js";
+import {
+  ClipError,
+  extractClip,
+  fetchClipImage,
+  fetchClipPage,
+} from "./clip.js";
 import { EventsHub, createCollab } from "./collab.js";
 import {
   LINK_PLACEHOLDER,
@@ -139,6 +145,8 @@ function mapPage(r: Row): PageMeta {
     icon: (r.icon as string | null) ?? null,
     cover: (r.cover as string | null) ?? null,
     tags: asJson<string[]>(r.tags, []),
+    sourceUrl: (r.source_url as string | null) ?? null,
+    snapshotAttachmentId: (r.snapshot_attachment_id as string | null) ?? null,
     sortOrder: Number(r.sort_order),
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
@@ -949,6 +957,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       databaseId: string | null;
       id?: string;
       createdBy?: string;
+      icon?: string | null;
+      tags?: string[];
+      sourceUrl?: string | null;
+      snapshotAttachmentId?: string | null;
     },
   ): Promise<PageMeta> {
     const t = now();
@@ -971,8 +983,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     }
     const rows = await tx.query<Row>(
       `INSERT INTO pages(id,workspace_id,parent_id,kind,database_id,title,tags,
-         sort_order,created_at,updated_at,created_by)
-       VALUES($1,$2,$3,$4,$5,$6,'[]'::jsonb,$7,$8,$8,$9) RETURNING *`,
+         sort_order,created_at,updated_at,created_by,icon,source_url,
+         snapshot_attachment_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$9,$10,$11,$12,$13) RETURNING *`,
       [
         id,
         input.workspaceId,
@@ -980,9 +993,13 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         input.kind,
         input.databaseId,
         input.title,
+        JSON.stringify(input.tags ?? []),
         sortOrder,
         t,
         input.createdBy ?? null,
+        input.icon ?? null,
+        input.sourceUrl ?? null,
+        input.snapshotAttachmentId ?? null,
       ],
     );
     const page = rows[0];
@@ -1063,6 +1080,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       }
       params.push(JSON.stringify(b.tags));
       sets.push(`tags=$${params.length}::jsonb`);
+    }
+    const sourceUrl = optStr(b, "sourceUrl", 4000);
+    if (sourceUrl !== undefined) push("source_url", sourceUrl);
+    const snapshotAttachmentId = optStr(b, "snapshotAttachmentId", 100);
+    if (snapshotAttachmentId !== undefined) {
+      push("snapshot_attachment_id", snapshotAttachmentId);
     }
     const parentId = optStr(b, "parentId", 100);
     if (parentId !== undefined) {
@@ -1562,9 +1585,165 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     } catch {
       throw notFound("附件文件");
     }
-    return reply
-      .header("content-type", att.mime as string)
+    const mime = att.mime as string;
+    const out = reply
+      .header("content-type", mime)
       .header("cache-control", "private, max-age=86400")
+      .header("x-content-type-options", "nosniff");
+    // 剪藏快照是 HTML 附件：沙箱 CSP + 下载处置，防清洗漏网脚本在本站源执行
+    if (mime.startsWith("text/html")) {
+      out
+        .header("content-security-policy", "sandbox")
+        .header("content-disposition", "attachment; filename=clip-snapshot.html");
+    }
+    return out.send(bytes);
+  });
+
+  /* ---------- P2b 网页剪藏 + 微信适配 + 快照 ---------- */
+
+  const clipLimit = { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } };
+  /**
+   * POST /api/clip { url, workspaceId, snapshot?, parentId? }
+   * 服务端抓取（SSRF 防护见 clip.ts）→ 正文提取 → 建页；图片转附件
+   * （失败保留原 URL）；snapshot 默认开，原文清洗后存附件防链接失效。
+   * 单机无服务端时客户端不调此接口（入口如实引导连接服务端）。
+   */
+  app.post("/api/clip", clipLimit, async (req, reply) => {
+    const b = body(req);
+    const url = reqStr(b, "url", 4000).trim();
+    const workspaceId = reqStr(b, "workspaceId", 100);
+    const snapshot = b.snapshot !== false;
+    const parentId = optStr(b, "parentId", 100) ?? null;
+    await requireRole(req, workspaceId, "member");
+    if (parentId) {
+      const parent = await getPageRow(parentId);
+      if (parent.workspace_id !== workspaceId) throw bad("父页面不在本工作区");
+      if ((await pageAccessById(me(req).id, parentId)) !== "edit") throw forbidden();
+    }
+    // 验收脚本专用：精确放行本地测试文章源（生产禁止设置，见 clip.ts 头注）
+    const allowOrigin = process.env.XX_CLIP_TEST_ORIGIN || null;
+    let extracted;
+    try {
+      const { finalUrl, html } = await fetchClipPage(url, allowOrigin);
+      extracted = extractClip(html, finalUrl);
+    } catch (e) {
+      if (e instanceof ClipError) throw new ApiError(e.status, e.code, e.message);
+      throw e;
+    }
+    const { meta, blocks, imageUrls, snapshotHtml } = extracted;
+
+    // 图片转附件（内容寻址去重）；并发 4、上限 30 张，失败保留原 URL
+    const proto =
+      (req.headers["x-forwarded-proto"] as string)?.split(",")[0] || req.protocol;
+    const host =
+      (req.headers["x-forwarded-host"] as string)?.split(",")[0] || req.headers.host;
+    const origin = host ? `${proto}://${host}` : "";
+    const urlMap = new Map<string, string>();
+    const queue = [...new Set(imageUrls)].slice(0, 30);
+    let stored = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(4, queue.length) }, async () => {
+        for (;;) {
+          const imgUrl = queue.shift();
+          if (!imgUrl) return;
+          const got = await fetchClipImage(imgUrl, allowOrigin, meta.sourceUrl);
+          if (!got) continue;
+          try {
+            const att = await storeAttachment(workspaceId, me(req).id, got.bytes, got.mime);
+            urlMap.set(imgUrl, origin + att.url);
+            stored += 1;
+          } catch { /* 存附件失败保留原 URL */ }
+        }
+      }),
+    );
+    const rewriteImages = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(rewriteImages);
+      if (value && typeof value === "object") {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+          out[k] =
+            k === "url" && typeof v === "string" && urlMap.has(v)
+              ? urlMap.get(v)
+              : rewriteImages(v);
+        }
+        return out;
+      }
+      return value;
+    };
+    const content = rewriteImages(blocks);
+
+    let snapshotAttachmentId: string | null = null;
+    if (snapshot) {
+      const att = await storeAttachment(
+        workspaceId,
+        me(req).id,
+        Buffer.from(snapshotHtml, "utf-8"),
+        "text/html; charset=utf-8",
+      );
+      snapshotAttachmentId = att.id;
+    }
+
+    const page = await db.tx(async (tx) => {
+      const created = await createPageRow(tx, {
+        workspaceId,
+        parentId,
+        title: meta.title,
+        kind: "page",
+        databaseId: null,
+        createdBy: me(req).id,
+        icon: "🔖",
+        tags: ["剪藏"],
+        sourceUrl: meta.sourceUrl,
+        snapshotAttachmentId,
+      });
+      const t = now();
+      await tx.query(
+        `INSERT INTO page_docs(page_id,content,updated_at) VALUES($1,$2::jsonb,$3)
+         ON CONFLICT(page_id) DO UPDATE SET content=EXCLUDED.content,
+           updated_at=EXCLUDED.updated_at`,
+        [created.id, JSON.stringify(content), t],
+      );
+      await refreshLinks(tx, created.id, content);
+      const rows = await tx.query<Row>("SELECT * FROM pages WHERE id=$1", [created.id]);
+      await reindexPage(tx, rows[0], content);
+      return created;
+    });
+    emit(req, workspaceId, "page", page.id);
+    return reply.code(201).send({
+      page,
+      meta,
+      snapshotAttachmentId,
+      images: {
+        total: new Set(imageUrls).size,
+        stored,
+        keptOriginal: new Set(imageUrls).size - stored,
+      },
+    });
+  });
+
+  /** 查看剪藏快照：只读渲染清洗后原文（CSP 沙箱禁脚本），需页面查看权限。 */
+  app.get("/api/pages/:id/snapshot", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const page = await requirePageRole(req, id, "viewer");
+    const attId = page.snapshot_attachment_id as string | null;
+    if (!attId) throw notFound("快照");
+    const rows = await db.query<Row>("SELECT * FROM attachments WHERE id=$1", [attId]);
+    if (!rows[0]) throw notFound("快照");
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(path.join(attachmentDir, rows[0].sha256 as string));
+    } catch {
+      throw notFound("快照文件");
+    }
+    return reply
+      .header("content-type", "text/html; charset=utf-8")
+      .header(
+        "content-security-policy",
+        "default-src 'none'; img-src https: http: data:; " +
+          "style-src 'unsafe-inline' https: http:; font-src https: http: data:; sandbox",
+      )
+      .header("x-content-type-options", "nosniff")
+      .header("cache-control", "private, max-age=3600")
       .send(bytes);
   });
 
@@ -1651,8 +1830,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
             (await tx.query<Row>("SELECT id FROM pages WHERE id=$1 AND workspace_id=$2", [databaseId, wsId]))[0];
           const pageRows = await tx.query<Row>(
             `INSERT INTO pages(id,workspace_id,parent_id,kind,database_id,title,
-               icon,cover,tags,sort_order,created_at,updated_at,deleted_at,created_by)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14) RETURNING *`,
+               icon,cover,tags,sort_order,created_at,updated_at,deleted_at,created_by,
+               source_url,snapshot_attachment_id)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
             [
               targetId,
               wsId,
@@ -1668,6 +1848,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
               Number(meta.updatedAt ?? t),
               meta.deletedAt ? Number(meta.deletedAt) : null,
               me(req).id,
+              (meta.sourceUrl as string | null) ?? null,
+              (meta.snapshotAttachmentId as string | null) ?? null,
             ],
           );
           const yjsState =

@@ -9,6 +9,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   AtSign,
   Bold,
+  Bookmark,
+  Inbox,
+  PenLine,
   CheckSquare,
   ChevronDown,
   Cloud,
@@ -56,9 +59,24 @@ export function MobileBottomNav(props: {
   onHome: () => void;
   onSearch: () => void;
   onCreate: () => void;
+  /** 长按新建 = 快速记录（P2b）。 */
+  onQuickNote: () => void;
   onFavorites: () => void;
   onMe: () => void;
 }) {
+  const pressTimer = useRef<number | null>(null);
+  const longPressed = useRef(false);
+  const startPress = () => {
+    longPressed.current = false;
+    pressTimer.current = window.setTimeout(() => {
+      longPressed.current = true;
+      props.onQuickNote();
+    }, 500);
+  };
+  const endPress = () => {
+    if (pressTimer.current) window.clearTimeout(pressTimer.current);
+    pressTimer.current = null;
+  };
   return (
     <nav className="mobile-nav" aria-label="移动导航">
       <button
@@ -73,7 +91,22 @@ export function MobileBottomNav(props: {
         <Search size={22} strokeWidth={1.8} />
         <span>搜索</span>
       </button>
-      <button className="mobile-nav-create" aria-label="新建页面" onClick={props.onCreate}>
+      <button
+        className="mobile-nav-create"
+        aria-label="新建页面（长按速记）"
+        title="长按快速记录"
+        onPointerDown={startPress}
+        onPointerUp={endPress}
+        onPointerLeave={endPress}
+        onContextMenu={(e) => e.preventDefault()}
+        onClick={() => {
+          if (longPressed.current) {
+            longPressed.current = false;
+            return;
+          }
+          props.onCreate();
+        }}
+      >
         <span className="mobile-nav-create-btn">
           <Plus size={22} strokeWidth={2} />
         </span>
@@ -291,6 +324,9 @@ export function MobileMeSheet(props: {
   onTheme: (anchor: HTMLElement) => void;
   onConnect: () => void;
   onSettings: () => void;
+  onClip: () => void;
+  onQuickNote: () => void;
+  onInbox: () => void;
   toast: (msg: string) => void;
 }) {
   const [, force] = useState(0);
@@ -345,11 +381,27 @@ export function MobileMeSheet(props: {
             props.onConnect();
           },
         )}
-        {props.hasServer &&
-          row(<Settings size={19} strokeWidth={1.8} />, "设置", "API Key / 管理", () => {
+        {row(<PenLine size={19} strokeWidth={1.8} />, "快速记录", "存入收件箱", () => {
+          props.onClose();
+          props.onQuickNote();
+        })}
+        {row(<Inbox size={19} strokeWidth={1.8} />, "收件箱", "整理速记", () => {
+          props.onClose();
+          props.onInbox();
+        })}
+        {row(
+          <Bookmark size={19} strokeWidth={1.8} />,
+          "剪藏网页",
+          props.hasServer ? "粘贴链接" : "需连接服务端",
+          () => {
             props.onClose();
-            props.onSettings();
-          })}
+            props.onClip();
+          },
+        )}
+        {row(<Settings size={19} strokeWidth={1.8} />, "设置", "剪藏 / AI / API Key", () => {
+          props.onClose();
+          props.onSettings();
+        })}
         {!standalone &&
           row(
             <Download size={19} strokeWidth={1.8} />,

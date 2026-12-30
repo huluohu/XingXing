@@ -364,6 +364,41 @@ export class ApiStorage implements Storage {
       return null;
     }
   }
+  /**
+   * 网页剪藏（P2b）：服务端抓取提取建页。失败抛人话 Error（服务端 message）。
+   * 单机模式没有此入口（剪藏需服务端抓取，浏览器直抓受 CORS 限制）。
+   */
+  async clipUrl(
+    url: string,
+    snapshot: boolean,
+  ): Promise<{
+    page: PageMeta;
+    meta: {
+      title: string; author: string | null; siteName: string | null;
+      publishedAt: string | null; sourceUrl: string; isWechat: boolean;
+    };
+    snapshotAttachmentId: string | null;
+    images: { total: number; stored: number; keptOriginal: number };
+  }> {
+    return this.request("POST", "/api/clip", {
+      url,
+      workspaceId: this.session.workspaceId,
+      snapshot,
+    });
+  }
+  /** 拉剪藏快照 HTML（只读渲染用，调用方转 blob URL 打开）。 */
+  async fetchSnapshotHtml(pageId: string): Promise<string> {
+    const r = await fetch(`${this.session.baseUrl}/api/pages/${pageId}/snapshot`, {
+      headers: { authorization: `Bearer ${this.session.accessToken}` },
+    });
+    if (!r.ok) {
+      const data = (await r.json().catch(() => null)) as {
+        error?: { message?: string };
+      } | null;
+      throw new Error(data?.error?.message ?? `快照读取失败（${r.status}）`);
+    }
+    return r.text();
+  }
   /** 绑定上行：本地工作区全量导入目标工作区，返回合并报告。 */
   async importWorkspace(payload: unknown): Promise<{
     created: number;

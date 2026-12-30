@@ -1,6 +1,8 @@
 // 设置面板（M2c API Key/管理员 + M3a 关于/安装 + AI 集成 B 集成/MCP）。
 import { useCallback, useEffect, useState } from "react";
-import { Copy, Download, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
+import { Bookmark, Copy, Download, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
+import { useRef } from "react";
+import { bookmarkletCode, clipSnapshotDefault } from "./Clipper";
 import AiSettingsPane from "./AiSettingsPane";
 import type { ApiStorage } from "../storage/api";
 import { APP_NAME, APP_VERSION } from "../version";
@@ -21,7 +23,7 @@ interface AdminUser {
   disabled: boolean; createdAt: number; workspaces: number;
 }
 
-export type SettingsTab = "about" | "ai" | "mcp" | "keys" | "admin";
+export type SettingsTab = "about" | "ai" | "clip" | "mcp" | "keys" | "admin";
 
 export default function SettingsPanel(props: {
   /** 单机模式为 null：显示「关于」与「AI」页签（AI 纯客户端，单机可用）。 */
@@ -49,6 +51,19 @@ export default function SettingsPanel(props: {
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [regOpen, setRegOpen] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
+  const [clipServer, setClipServer] = useState(
+    () =>
+      api?.currentSession.baseUrl ??
+      localStorage.getItem("xx-clip-server") ??
+      "https://your-server.example.com",
+  );
+  const [clipSnapshot, setClipSnapshot] = useState(clipSnapshotDefault);
+  const bookmarkletRef = useRef<HTMLAnchorElement>(null);
+  const bookmarklet = bookmarkletCode(clipServer);
+  useEffect(() => {
+    // React 会拦截 javascript: href，拖拽小书签需命令式赋值
+    bookmarkletRef.current?.setAttribute("href", bookmarklet);
+  }, [bookmarklet, tab]);
 
   const loadKeys = useCallback(async () => {
     if (!api) return;
@@ -123,6 +138,9 @@ export default function SettingsPanel(props: {
           <button className={tab === "ai" ? "active" : ""} data-testid="settings-tab-ai" onClick={() => setTab("ai")}>
             <Sparkles size={14} /> AI
           </button>
+          <button className={tab === "clip" ? "active" : ""} data-testid="settings-tab-clip" onClick={() => setTab("clip")}>
+            <Bookmark size={14} /> 剪藏
+          </button>
           <button className={tab === "mcp" ? "active" : ""} data-testid="settings-tab-mcp" onClick={() => setTab("mcp")}>
             <Plug size={14} /> 集成/MCP
           </button>
@@ -187,6 +205,88 @@ export default function SettingsPanel(props: {
         )}
 
         {tab === "ai" && <AiSettingsPane toast={props.toast} />}
+
+        {tab === "clip" && (
+          <div data-testid="clip-pane">
+            <p className="share-hint">
+              把网页和公众号文章剪进知识库：正文提取成页、图片转附件、
+              原文快照防链接失效。抓取在你的服务端完成（浏览器直抓会被
+              跨域拦截），单机模式需先连接服务端。
+            </p>
+            <div className="share-label-row">
+              <span className="share-label">书签栏小书签</span>
+            </div>
+            <p className="share-hint">
+              把下面这个链接拖到浏览器书签栏，之后在任何文章页点它，
+              就会把当前页发到你的服务端剪藏。
+            </p>
+            <div className="link-row">
+              <input
+                aria-label="服务端地址"
+                value={clipServer}
+                onChange={(e) => {
+                  setClipServer(e.target.value);
+                  localStorage.setItem("xx-clip-server", e.target.value);
+                }}
+              />
+            </div>
+            <div className="clip-bookmarklet-row">
+              <a
+                ref={bookmarkletRef}
+                className="clip-bookmarklet"
+                href="#clip"
+                onClick={(e) => e.preventDefault()}
+                title="拖到书签栏"
+              >
+                <Bookmark size={14} /> 剪藏到狌狌
+              </a>
+              <button
+                className="ghost-btn small"
+                onClick={() => copyText(bookmarklet)}
+              >
+                <Copy size={14} /> 复制小书签代码
+              </button>
+            </div>
+            <code className="clip-bookmarklet-code">{bookmarklet}</code>
+            <div className="share-label-row">
+              <span className="share-label">保存原文快照</span>
+              <button
+                className={"switch" + (clipSnapshot ? " on" : "")}
+                role="switch"
+                aria-checked={clipSnapshot}
+                aria-label="剪藏默认保存原文快照"
+                onClick={() => {
+                  const next = !clipSnapshot;
+                  setClipSnapshot(next);
+                  localStorage.setItem("xx-clip-snapshot", next ? "1" : "0");
+                }}
+              >
+                <span />
+              </button>
+            </div>
+            <p className="share-hint">
+              默认开：原文清洗脚本后存为附件，链接失效也能回看；
+              每篇快照通常几十 KB 到几 MB，介意体积可关。
+            </p>
+            <div className="share-label-row">
+              <span className="share-label">微信公众号文章</span>
+            </div>
+            <p className="share-hint">
+              在微信里打开文章，点右上角「···」复制链接，回到狌狌点
+              「剪藏」粘贴即可，正文、作者、公众号名和图片都会提取。
+              微信内直接转发到狌狌需要服务号/小程序资质，自托管场景
+              暂不支持，复制链接是现在可用的路（详见 docs/clipper-wechat.md）。
+            </p>
+            <div className="share-label-row">
+              <span className="share-label">快速记录</span>
+            </div>
+            <p className="share-hint">
+              快捷键 Ctrl/Cmd + Alt + N（或侧栏「速记」、移动端长按
+              底部「新建」）：回车即存入「收件箱」，之后在收件箱里
+              一键转独立页或删除。单机、联机都能用。
+            </p>
+          </div>
+        )}
 
         {tab === "mcp" && (
           <div data-testid="mcp-pane">

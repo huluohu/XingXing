@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FileText, Search } from "lucide-react";
+import { Bookmark, FileText, PenLine, Search } from "lucide-react";
 import type { PageMeta, SearchHit } from "@xingxing/core";
 
 interface Props {
@@ -7,6 +7,9 @@ interface Props {
   onSearch: (query: string) => Promise<SearchHit[]>;
   onSelect: (pageId: string) => void;
   onClose: () => void;
+  /** P2b：命令面板内速记/剪藏入口（空查询时显示）。 */
+  onQuickNote?: () => void;
+  onClip?: () => void;
 }
 
 function Highlighted({
@@ -37,6 +40,8 @@ export default function SearchPalette({
   onSearch,
   onSelect,
   onClose,
+  onQuickNote,
+  onClip,
 }: Props) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -126,6 +131,41 @@ export default function SearchPalette({
         <div className="palette-list" ref={listRef}>
           {showingRecent ? (
             <>
+              {(onQuickNote || onClip) && (
+                <>
+                  <div className="palette-group">快速操作</div>
+                  {onQuickNote && (
+                    <button
+                      className="palette-item"
+                      data-testid="palette-quick-note"
+                      onClick={onQuickNote}
+                    >
+                      <span className="p-icon">
+                        <PenLine size={16} strokeWidth={1.8} />
+                      </span>
+                      <span className="p-main">
+                        <span className="p-title">快速记录</span>
+                        <span className="p-snippet">回车存入收件箱 · Ctrl/Cmd+Alt+N</span>
+                      </span>
+                    </button>
+                  )}
+                  {onClip && (
+                    <button
+                      className="palette-item"
+                      data-testid="palette-clip"
+                      onClick={onClip}
+                    >
+                      <span className="p-icon">
+                        <Bookmark size={16} strokeWidth={1.8} />
+                      </span>
+                      <span className="p-main">
+                        <span className="p-title">剪藏网页</span>
+                        <span className="p-snippet">粘贴链接提取正文成页</span>
+                      </span>
+                    </button>
+                  )}
+                </>
+              )}
               <div className="palette-group">最近页面</div>
               {recent.length === 0 && (
                 <div className="palette-empty">还没有页面</div>

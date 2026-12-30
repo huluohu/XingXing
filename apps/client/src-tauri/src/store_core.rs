@@ -37,6 +37,12 @@ pub struct PageMeta {
     pub cover: Option<String>,
     /// 标签 JSON 数组（M1a）
     pub tags: Vec<String>,
+    /// 剪藏来源链接（P2b）；非剪藏页 None
+    #[serde(default)]
+    pub source_url: Option<String>,
+    /// 剪藏原文快照附件 id（P2b，服务端附件引用）
+    #[serde(default)]
+    pub snapshot_attachment_id: Option<String>,
     pub sort_order: f64,
     pub created_at: i64,
     pub updated_at: i64,
@@ -259,6 +265,17 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate v6: {e}"))?;
     }
+    if version < 7 {
+        conn.execute_batch(
+            "BEGIN;
+             -- P2b 网页剪藏：来源链接 + 原文快照附件 id（与服务端 006 同步）
+             ALTER TABLE pages ADD COLUMN source_url TEXT;
+             ALTER TABLE pages ADD COLUMN snapshot_attachment_id TEXT;
+             PRAGMA user_version = 7;
+             COMMIT;",
+        )
+        .map_err(|e| format!("migrate v7: {e}"))?;
+    }
     Ok(())
 }
 
@@ -287,6 +304,8 @@ pub fn row_to_page(row: &rusqlite::Row) -> rusqlite::Result<PageMeta> {
             let raw: String = row.get("tags_json")?;
             serde_json::from_str(&raw).unwrap_or_default()
         },
+        source_url: row.get("source_url")?,
+        snapshot_attachment_id: row.get("snapshot_attachment_id")?,
         sort_order: row.get("sort_order")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,

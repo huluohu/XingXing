@@ -146,6 +146,8 @@ pub fn create_page(state: State<'_, DbState>, input: CreatePageInput) -> CmdResu
         icon: None,
         cover: None,
         tags: Vec::new(),
+        source_url: None,
+        snapshot_attachment_id: None,
         sort_order: max_order.map(|m| m + 1.0).unwrap_or(0.0),
         created_at: now,
         updated_at: now,
@@ -190,6 +192,8 @@ pub struct PagePatch {
     pub icon: Option<Option<String>>,
     pub cover: Option<Option<String>>,
     pub tags: Option<Vec<String>>,
+    pub source_url: Option<Option<String>>,
+    pub snapshot_attachment_id: Option<Option<String>>,
     pub parent_id: Option<Option<String>>,
     pub sort_order: Option<f64>,
     pub deleted_at: Option<Option<i64>>,
@@ -215,6 +219,12 @@ pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> C
     if let Some(tags) = patch.tags {
         page.tags = tags;
     }
+    if let Some(source_url) = patch.source_url {
+        page.source_url = source_url;
+    }
+    if let Some(snapshot_attachment_id) = patch.snapshot_attachment_id {
+        page.snapshot_attachment_id = snapshot_attachment_id;
+    }
     if let Some(parent_id) = patch.parent_id {
         page.parent_id = parent_id;
     }
@@ -227,8 +237,9 @@ pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> C
     conn.execute(
         "UPDATE pages SET title = ?1, icon = ?2, cover = ?3, tags_json = ?4,
                           parent_id = ?5, sort_order = ?6, deleted_at = ?7,
-                          updated_at = ?8
-         WHERE id = ?9",
+                          updated_at = ?8, source_url = ?9,
+                          snapshot_attachment_id = ?10
+         WHERE id = ?11",
         params![
             page.title,
             page.icon,
@@ -238,6 +249,8 @@ pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> C
             page.sort_order,
             page.deleted_at,
             now_ms(),
+            page.source_url,
+            page.snapshot_attachment_id,
             page.id
         ],
     )
@@ -712,6 +725,8 @@ pub fn create_row(
         icon: None,
         cover: None,
         tags: Vec::new(),
+        source_url: None,
+        snapshot_attachment_id: None,
         sort_order: 0.0,
         created_at: now,
         updated_at: now,

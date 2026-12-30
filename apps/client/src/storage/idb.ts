@@ -39,6 +39,8 @@ function normalizePage(page: PageMeta): PageMeta {
     ...page,
     cover: page.cover ?? null,
     tags: Array.isArray(page.tags) ? page.tags : [],
+    sourceUrl: page.sourceUrl ?? null,
+    snapshotAttachmentId: page.snapshotAttachmentId ?? null,
     kind: page.kind ?? "page",
     databaseId: page.databaseId ?? null,
   };
@@ -630,6 +632,8 @@ export class IdbStorage implements Storage {
       icon: null,
       cover: null,
       tags: [],
+      sourceUrl: null,
+      snapshotAttachmentId: null,
       sortOrder: siblings.length
         ? Math.max(...siblings.map((p) => p.sortOrder)) + 1
         : 0,
@@ -968,6 +972,8 @@ export class IdbStorage implements Storage {
       icon: null,
       cover: null,
       tags: [],
+      sourceUrl: null,
+      snapshotAttachmentId: null,
       sortOrder: 0,
       createdAt: now,
       updatedAt: now,

@@ -79,6 +79,8 @@ export class TauriStorage implements Storage {
       ...p,
       cover: p.cover ?? null,
       tags: Array.isArray(p.tags) ? p.tags : [],
+      sourceUrl: p.sourceUrl ?? null,
+      snapshotAttachmentId: p.snapshotAttachmentId ?? null,
       kind: p.kind ?? "page",
       databaseId: p.databaseId ?? null,
     }));
