@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, FileText, MoreHorizontal, PenLine, Plus, Trash2 } from "lucide-react";
+import { ChevronRight, Database, FileText, MoreHorizontal, PenLine, Plus, Trash2 } from "lucide-react";
 import type { PageMeta } from "@xingxing/core";
 
 export interface TreeNode {
@@ -8,7 +8,7 @@ export interface TreeNode {
 }
 
 export function buildTree(pages: PageMeta[]): TreeNode[] {
-  const alive = pages.filter((p) => p.deletedAt === null);
+  const alive = pages.filter((p) => p.deletedAt === null && p.kind !== "row");
   const byParent = new Map<string | null, PageMeta[]>();
   for (const p of alive) {
     const key = p.parentId && alive.some((a) => a.id === p.parentId) ? p.parentId : null;
@@ -132,7 +132,7 @@ export default function PageTree(props: Props) {
           </span>
           <span className="tree-icon-slot">
             <span className="tree-page-icon">
-              {page.icon ?? <FileText size={16} strokeWidth={1.7} />}
+              {page.icon ?? (page.kind === "database" ? <Database size={16} strokeWidth={1.7} /> : <FileText size={16} strokeWidth={1.7} />)}
             </span>
           </span>
           {renamingId === page.id ? (

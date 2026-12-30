@@ -4,6 +4,7 @@ import {
   Check,
   ChevronUp,
   Clock,
+  Database,
   Hash,
   Type,
   Upload,
@@ -35,6 +36,7 @@ import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
 import EditorPane from "./components/EditorPane";
 import SearchPalette from "./components/SearchPalette";
+import DatabaseView from "./components/DatabaseView";
 
 const storage: Storage = isTauri() ? new TauriStorage() : new IdbStorage();
 // 测试/诊断钩子：脚本量测搜索性能与索引状态用
@@ -406,7 +408,7 @@ export default function App() {
       const list = await storage.listPages(ws.id);
       setPages(list);
       const first = list
-        .filter((p) => p.deletedAt === null && p.parentId === null)
+        .filter((p) => p.deletedAt === null && p.parentId === null && p.kind !== "row")
         .sort((a, b) => a.sortOrder - b.sortOrder)[0];
       if (first) setSelectedId(first.id);
     })();
@@ -487,7 +489,7 @@ export default function App() {
   const recentPages = useMemo(
     () =>
       alivePages
-        .filter((p) => p.id !== selectedId)
+        .filter((p) => p.id !== selectedId && p.kind !== "row")
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 5),
     [alivePages, selectedId],
@@ -496,7 +498,7 @@ export default function App() {
   const favPages = useMemo(
     () =>
       alivePages
-        .filter((p) => favorites.has(p.id))
+        .filter((p) => favorites.has(p.id) && p.kind !== "row")
         .sort((a, b) => a.createdAt - b.createdAt),
     [alivePages, favorites],
   );
@@ -509,6 +511,24 @@ export default function App() {
     setFocusTitleFor(page.id);
     setDrawerOpen(false);
   };
+
+  const createDatabase = async () => {
+    if (!workspace) return;
+    const page = await storage.createPage({
+      workspaceId: workspace.id,
+      parentId: null,
+      kind: "database",
+      title: "未命名数据库",
+    });
+    setPages((prev) => [...prev, page]);
+    setSelectedId(page.id);
+    setDrawerOpen(false);
+  };
+
+  const reloadPages = useCallback(async () => {
+    if (!workspace) return;
+    setPages(await storage.listPages(workspace.id));
+  }, [workspace]);
 
   const renamePage = async (id: string, title: string) => {
     setPages((prev) => prev.map((p) => (p.id === id ? { ...p, title } : p)));
@@ -529,14 +549,19 @@ export default function App() {
 
   const confirmDelete = async () => {
     if (!deleteTarget) return;
-    const ids = [deleteTarget.id, ...descendantsOf(deleteTarget.id)];
+    const ids = [
+      deleteTarget.id,
+      ...descendantsOf(deleteTarget.id),
+      // 删数据库页连带其行页（回收站可逐个恢复）
+      ...pages.filter((p) => p.databaseId === deleteTarget.id).map((p) => p.id),
+    ];
     const now = Date.now();
     for (const id of ids) await storage.updatePage(id, { deletedAt: now });
     const next = pages.map((p) => (ids.includes(p.id) ? { ...p, deletedAt: now } : p));
     setPages(next);
     if (selectedId && ids.includes(selectedId)) {
       const fallback = next
-        .filter((p) => p.deletedAt === null && p.parentId === null)
+        .filter((p) => p.deletedAt === null && p.parentId === null && p.kind !== "row")
         .sort((a, b) => a.sortOrder - b.sortOrder)[0];
       setSelectedId(fallback?.id ?? null);
     }
@@ -588,6 +613,12 @@ export default function App() {
     if (!selected) return [] as PageMeta[];
     const byId = new Map(alivePages.map((p) => [p.id, p]));
     const parts: PageMeta[] = [];
+    if (selected.kind === "row" && selected.databaseId) {
+      const db = byId.get(selected.databaseId);
+      if (db) parts.push(db);
+      parts.push(selected);
+      return parts;
+    }
     let cur: PageMeta | undefined = selected;
     while (cur) {
       parts.unshift(cur);
@@ -724,6 +755,9 @@ export default function App() {
         <div className="sidebar-foot">
           <button className="new-page-btn" onClick={() => void createPage(null)}>
             <Plus size={16} strokeWidth={1.8} /> 新建页面
+          </button>
+          <button className="foot-row" onClick={() => void createDatabase()}>
+            <Database size={16} strokeWidth={1.8} /> 新建数据库
           </button>
           <button className="foot-row" onClick={() => setTrashOpen(true)}>
             <Trash2 size={16} strokeWidth={1.8} /> 回收站
@@ -888,7 +922,8 @@ export default function App() {
               className={
                 "editor-wrap" +
                 (selected.cover ? " has-cover" : "") +
-                (selected.icon ? " has-icon" : "")
+                (selected.icon ? " has-icon" : "") +
+                (selected.kind === "database" ? " db-wrap" : "")
               }
             >
               <div className="title-controls">
@@ -956,6 +991,20 @@ export default function App() {
                   }
                 }}
               />
+              {selected.kind === "database" ? (
+                <DatabaseView
+                  key={selected.id}
+                  pageId={selected.id}
+                  storage={storage}
+                  onOpenRow={(id) => {
+                    setSelectedId(id);
+                    setDrawerOpen(false);
+                  }}
+                  onMutate={() => void reloadPages()}
+                  showToast={showToast}
+                />
+              ) : (
+              <>
               <div className="page-props">
                 <button
                   className="props-toggle"
@@ -1070,6 +1119,8 @@ export default function App() {
                 onChange={handleDocChange}
                 onHeadings={setHeadings}
               />
+              </>
+              )}
             </div>
           </div>
         ) : (

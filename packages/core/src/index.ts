@@ -16,11 +16,17 @@ export interface Workspace {
   serverUrl: string | null;
 }
 
+/** 页面种类：普通页 / 数据库页（表格视图）/ 数据库行页（不进侧栏树，学 Notion）。 */
+export type PageKind = "page" | "database" | "row";
+
 /** 页面元数据（关系表）：标题、树结构、排序、回收站。 */
 export interface PageMeta {
   id: string;
   workspaceId: string;
   parentId: string | null;
+  kind: PageKind;
+  /** 行页所属数据库页 id；非行页为 null。 */
+  databaseId: string | null;
   title: string;
   /** 页面图标（emoji 或内置标识），可空。 */
   icon: string | null;
@@ -58,6 +64,114 @@ export interface CreatePageInput {
   workspaceId: string;
   parentId: string | null;
   title?: string;
+  /** 默认 page；database=建数据库页（同时落默认数据库定义）。 */
+  kind?: PageKind;
+}
+
+/* ---------- 数据库（M1b 表格视图，自研轻量，不用 BlockNote XL GPL 包） ---------- */
+
+export type PropertyType =
+  | "text"
+  | "number"
+  | "select"
+  | "multiSelect"
+  | "date"
+  | "checkbox"
+  | "url";
+
+/** 单选/多选的选项：颜色为调色板键（前端映射浅底+深字，Notion chip 同款）。 */
+export interface SelectOption {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface PropertyDef {
+  id: string;
+  name: string;
+  type: PropertyType;
+  /** select / multiSelect 专用。 */
+  options?: SelectOption[];
+  width: number;
+  hidden: boolean;
+}
+
+/** 单元格值：select 存选项 id，multiSelect 存选项 id 数组，date 存 YYYY-MM-DD。 */
+export type CellValue = string | number | boolean | string[] | null;
+
+export type FilterOp =
+  | "contains"
+  | "notContains"
+  | "equals"
+  | "notEquals"
+  | "isEmpty"
+  | "isNotEmpty"
+  | "gt"
+  | "lt"
+  | "checked"
+  | "unchecked"
+  | "before"
+  | "after";
+
+export interface DbFilter {
+  id: string;
+  /** 属性 id；"title" 为标题列。 */
+  propertyId: string;
+  op: FilterOp;
+  value?: string;
+}
+
+export interface DbSort {
+  propertyId: string;
+  direction: "asc" | "desc";
+}
+
+/** 视图状态随数据库定义持久化（筛选/排序/分组/列宽隐藏都在定义里）。 */
+export interface DatabaseDef {
+  pageId: string;
+  /** 不含标题列（标题列隐式绑定行页标题，恒为首列）。 */
+  properties: PropertyDef[];
+  titleWidth: number;
+  filters: DbFilter[];
+  sorts: DbSort[];
+  groupBy: string | null;
+}
+
+export interface DatabaseRow {
+  page: PageMeta;
+  values: Record<string, CellValue>;
+  sortOrder: number;
+}
+
+export interface DatabaseData {
+  def: DatabaseDef;
+  rows: DatabaseRow[];
+}
+
+/** 新建数据库的默认定义：状态单选 + 日期，Notion 新建数据库同款起步。 */
+export function defaultDatabaseDef(pageId: string): DatabaseDef {
+  return {
+    pageId,
+    titleWidth: 280,
+    properties: [
+      {
+        id: newId(),
+        name: "状态",
+        type: "select",
+        width: 150,
+        hidden: false,
+        options: [
+          { id: newId(), name: "未开始", color: "gray" },
+          { id: newId(), name: "进行中", color: "blue" },
+          { id: newId(), name: "已完成", color: "green" },
+        ],
+      },
+      { id: newId(), name: "日期", type: "date", width: 150, hidden: false },
+    ],
+    filters: [],
+    sorts: [],
+    groupBy: null,
+  };
 }
 
 export interface PagePatch {
@@ -113,6 +227,22 @@ export interface Storage {
    * 关系由实现内部在保存时从文档提取增量维护；已删除来源不返回。
    */
   getBacklinks(pageId: string): Promise<Backlink[]>;
+
+  /* ---------- 数据库（M1b） ---------- */
+
+  /** 读数据库定义 + 全部未删除行（行页元数据+属性值，按 sortOrder）。非数据库页返回 null。 */
+  getDatabase(pageId: string): Promise<DatabaseData | null>;
+  /** 保存数据库定义（列/选项/视图状态整体覆盖）。 */
+  saveDatabaseDef(def: DatabaseDef): Promise<void>;
+  /** 在数据库里新建一行（行页 kind=row，parentId=null 不进侧栏树），标题进搜索索引。 */
+  createRow(databaseId: string, title?: string): Promise<PageMeta>;
+  /** 覆盖一行属性值。 */
+  updateRowValues(
+    rowPageId: string,
+    values: Record<string, CellValue>,
+  ): Promise<void>;
+  /** 行手动排序：按给定顺序重写 sortOrder。 */
+  reorderRows(databaseId: string, orderedRowIds: string[]): Promise<void>;
 }
 
 /** 搜索命中：高亮区间相对 title / snippet 字符串。 */

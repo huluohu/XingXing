@@ -1,7 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   Backlink,
+  CellValue,
   CreatePageInput,
+  DatabaseData,
+  DatabaseDef,
   PageDoc,
   PageMeta,
   PagePatch,
@@ -69,12 +72,15 @@ export class TauriStorage implements Storage {
       ...p,
       cover: p.cover ?? null,
       tags: Array.isArray(p.tags) ? p.tags : [],
+      kind: p.kind ?? "page",
+      databaseId: p.databaseId ?? null,
     }));
     for (const p of pages) this.metaCache.set(p.id, p);
     return pages;
   }
   async createPage(input: CreatePageInput): Promise<PageMeta> {
-    const page = await invoke<PageMeta>("create_page", { input });
+    const raw = await invoke<PageMeta>("create_page", { input });
+    const page = { ...raw, kind: raw.kind ?? "page", databaseId: raw.databaseId ?? null };
     this.metaCache.set(page.id, page);
     this.scheduleIndex(page.id, null);
     return page;
@@ -147,6 +153,33 @@ export class TauriStorage implements Storage {
         updatedAt: record.updatedAt,
       },
     });
+  }
+
+  /* ---------- 数据库（M1b） ---------- */
+
+  getDatabase(pageId: string): Promise<DatabaseData | null> {
+    return invoke("get_database", { pageId });
+  }
+  async saveDatabaseDef(def: DatabaseDef): Promise<void> {
+    await invoke("save_database_def", { def });
+  }
+  async createRow(databaseId: string, title = ""): Promise<PageMeta> {
+    const page = await invoke<PageMeta>("create_row", { databaseId, title });
+    this.metaCache.set(page.id, page);
+    this.scheduleIndex(page.id, null);
+    return page;
+  }
+  async updateRowValues(
+    rowPageId: string,
+    values: Record<string, CellValue>,
+  ): Promise<void> {
+    await invoke("update_row_values", { rowPageId, values });
+  }
+  async reorderRows(
+    databaseId: string,
+    orderedRowIds: string[],
+  ): Promise<void> {
+    await invoke("reorder_rows", { databaseId, orderedRowIds });
   }
 
   async getBacklinks(pageId: string): Promise<Backlink[]> {

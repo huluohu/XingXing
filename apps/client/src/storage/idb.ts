@@ -1,7 +1,11 @@
 import { openDB, type IDBPDatabase } from "idb";
 import {
+  defaultDatabaseDef,
   newId,
   type Backlink,
+  type CellValue,
+  type DatabaseData,
+  type DatabaseDef,
   type CreatePageInput,
   type PageDoc,
   type PageMeta,
@@ -28,7 +32,16 @@ function normalizePage(page: PageMeta): PageMeta {
     ...page,
     cover: page.cover ?? null,
     tags: Array.isArray(page.tags) ? page.tags : [],
+    kind: page.kind ?? "page",
+    databaseId: page.databaseId ?? null,
   };
+}
+
+interface RowValuesRecord {
+  rowPageId: string;
+  databaseId: string;
+  values: Record<string, CellValue>;
+  sortOrder: number;
 }
 
 interface LinkRecord {
@@ -69,7 +82,7 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  * - 首次建索引走 Web Worker 全量算，主线程只写库；之后保存/改名/删除增量更新单页。
  */
 const DB_NAME = "xingxing";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 interface TermRecord {
   term: string;
@@ -99,6 +112,14 @@ export class IdbStorage implements Storage {
           db.createObjectStore("search_terms", { keyPath: "term" });
           db.createObjectStore("search_pages", { keyPath: "pageId" });
           db.createObjectStore("search_meta", { keyPath: "key" });
+        }
+        if (oldVersion < 4) {
+          // 数据库（M1b）：定义（列/选项/视图状态）+ 行属性值
+          db.createObjectStore("databases", { keyPath: "pageId" });
+          const rowValues = db.createObjectStore("row_values", {
+            keyPath: "rowPageId",
+          });
+          rowValues.createIndex("by-database", "databaseId");
         }
         if (oldVersion < 3) {
           // 双链关系表：source 页正文引用 target 页（保存时提取维护）
@@ -521,6 +542,8 @@ export class IdbStorage implements Storage {
       id: newId(),
       workspaceId: input.workspaceId,
       parentId: input.parentId,
+      kind: input.kind ?? "page",
+      databaseId: null,
       title: input.title ?? "",
       icon: null,
       cover: null,
@@ -533,6 +556,9 @@ export class IdbStorage implements Storage {
       deletedAt: null,
     };
     await this.store.put("pages", page);
+    if (page.kind === "database") {
+      await this.store.put("databases", defaultDatabaseDef(page.id));
+    }
     this.scheduleReindex(page.id);
     return page;
   }
@@ -552,11 +578,13 @@ export class IdbStorage implements Storage {
 
   async purgePage(id: string): Promise<void> {
     const tx = this.store.transaction(
-      ["pages", "docs", "page_links"],
+      ["pages", "docs", "page_links", "databases", "row_values"],
       "readwrite",
     );
     await tx.objectStore("pages").delete(id);
     await tx.objectStore("docs").delete(id);
+    await tx.objectStore("databases").delete(id);
+    await tx.objectStore("row_values").delete(id);
     const linkStore = tx.objectStore("page_links");
     for (const index of ["by-source", "by-target"] as const) {
       const keys = (await linkStore.index(index).getAllKeys(id)) as string[];
@@ -574,5 +602,108 @@ export class IdbStorage implements Storage {
     await this.store.put("docs", doc);
     this.scheduleReindex(doc.pageId);
     await this.refreshLinks(doc.pageId, doc.content);
+  }
+
+  /* ---------- 数据库（M1b） ---------- */
+
+  async getDatabase(pageId: string): Promise<DatabaseData | null> {
+    const def = (await this.store.get("databases", pageId)) as
+      | DatabaseDef
+      | undefined;
+    if (!def) return null;
+    const records = (await this.store.getAllFromIndex(
+      "row_values",
+      "by-database",
+      pageId,
+    )) as RowValuesRecord[];
+    const rows: DatabaseData["rows"] = [];
+    for (const rec of records) {
+      const page = (await this.store.get("pages", rec.rowPageId)) as
+        | PageMeta
+        | undefined;
+      if (!page || page.deletedAt !== null) continue;
+      rows.push({
+        page: normalizePage(page),
+        values: rec.values ?? {},
+        sortOrder: rec.sortOrder,
+      });
+    }
+    rows.sort(
+      (a, b) => a.sortOrder - b.sortOrder || a.page.createdAt - b.page.createdAt,
+    );
+    return { def, rows };
+  }
+
+  async saveDatabaseDef(def: DatabaseDef): Promise<void> {
+    await this.store.put("databases", def);
+  }
+
+  async createRow(databaseId: string, title = ""): Promise<PageMeta> {
+    const dbPage = (await this.store.get("pages", databaseId)) as
+      | PageMeta
+      | undefined;
+    if (!dbPage) throw new Error("database page not found");
+    const records = (await this.store.getAllFromIndex(
+      "row_values",
+      "by-database",
+      databaseId,
+    )) as RowValuesRecord[];
+    const now = Date.now();
+    const page: PageMeta = {
+      id: newId(),
+      workspaceId: dbPage.workspaceId,
+      parentId: null,
+      kind: "row",
+      databaseId,
+      title,
+      icon: null,
+      cover: null,
+      tags: [],
+      sortOrder: 0,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    const tx = this.store.transaction(["pages", "row_values"], "readwrite");
+    await tx.objectStore("pages").put(page);
+    await tx.objectStore("row_values").put({
+      rowPageId: page.id,
+      databaseId,
+      values: {},
+      sortOrder: records.length
+        ? Math.max(...records.map((r) => r.sortOrder)) + 1
+        : 0,
+    } satisfies RowValuesRecord);
+    await tx.done;
+    this.scheduleReindex(page.id);
+    return page;
+  }
+
+  async updateRowValues(
+    rowPageId: string,
+    values: Record<string, CellValue>,
+  ): Promise<void> {
+    const rec = (await this.store.get("row_values", rowPageId)) as
+      | RowValuesRecord
+      | undefined;
+    if (!rec) return;
+    await this.store.put("row_values", { ...rec, values });
+  }
+
+  async reorderRows(
+    databaseId: string,
+    orderedRowIds: string[],
+  ): Promise<void> {
+    const tx = this.store.transaction("row_values", "readwrite");
+    const store = tx.objectStore("row_values");
+    for (let i = 0; i < orderedRowIds.length; i++) {
+      const rec = (await store.get(orderedRowIds[i])) as
+        | RowValuesRecord
+        | undefined;
+      if (rec && rec.databaseId === databaseId) {
+        void store.put({ ...rec, sortOrder: i });
+      }
+    }
+    await tx.done;
   }
 }

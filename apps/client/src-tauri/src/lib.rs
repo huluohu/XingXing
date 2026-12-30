@@ -33,6 +33,11 @@ pub fn run() {
             storage::search_index_count,
             storage::search_pages,
             storage::get_backlinks,
+            storage::get_database,
+            storage::save_database_def,
+            storage::create_row,
+            storage::update_row_values,
+            storage::reorder_rows,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

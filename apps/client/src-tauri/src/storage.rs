@@ -33,6 +33,10 @@ pub struct PageMeta {
     pub id: String,
     pub workspace_id: String,
     pub parent_id: Option<String>,
+    /// "page" | "database" | "row"（M1b；行页不进侧栏树）
+    pub kind: String,
+    /// 行页所属数据库页 id（M1b）
+    pub database_id: Option<String>,
     pub title: String,
     pub icon: Option<String>,
     /// 封面：preset:<id> 或 data URL（M1a）
@@ -178,6 +182,29 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate v3: {e}"))?;
     }
+    if version < 4 {
+        conn.execute_batch(
+            "BEGIN;
+             -- M1b 数据库：页面种类/所属库 + 定义（列/选项/视图状态 JSON）
+             -- + 行属性值（values_json，sort_order 手动排序）
+             ALTER TABLE pages ADD COLUMN kind TEXT NOT NULL DEFAULT 'page';
+             ALTER TABLE pages ADD COLUMN database_id TEXT;
+             CREATE TABLE databases (
+                 page_id TEXT PRIMARY KEY REFERENCES pages(id),
+                 def_json TEXT NOT NULL
+             );
+             CREATE TABLE row_values (
+                 row_page_id TEXT PRIMARY KEY REFERENCES pages(id),
+                 database_id TEXT NOT NULL,
+                 values_json TEXT NOT NULL DEFAULT '{}',
+                 sort_order REAL NOT NULL DEFAULT 0
+             );
+             CREATE INDEX idx_row_values_database ON row_values(database_id);
+             PRAGMA user_version = 4;
+             COMMIT;",
+        )
+        .map_err(|e| format!("migrate v4: {e}"))?;
+    }
     Ok(())
 }
 
@@ -197,6 +224,8 @@ fn row_to_page(row: &rusqlite::Row) -> rusqlite::Result<PageMeta> {
         id: row.get("id")?,
         workspace_id: row.get("workspace_id")?,
         parent_id: row.get("parent_id")?,
+        kind: row.get("kind")?,
+        database_id: row.get("database_id")?,
         title: row.get("title")?,
         icon: row.get("icon")?,
         cover: row.get("cover")?,
@@ -302,6 +331,31 @@ pub struct CreatePageInput {
     pub workspace_id: String,
     pub parent_id: Option<String>,
     pub title: Option<String>,
+    pub kind: Option<String>,
+}
+
+/// 新建数据库默认定义，与 core defaultDatabaseDef 同形（状态单选+日期）。
+fn default_database_def(page_id: &str) -> serde_json::Value {
+    let uid = || uuid::Uuid::new_v4().to_string();
+    serde_json::json!({
+        "pageId": page_id,
+        "titleWidth": 300,
+        "properties": [
+            {
+                "id": uid(), "name": "状态", "type": "select",
+                "width": 160, "hidden": false,
+                "options": [
+                    { "id": uid(), "name": "未开始", "color": "gray" },
+                    { "id": uid(), "name": "进行中", "color": "blue" },
+                    { "id": uid(), "name": "已完成", "color": "green" }
+                ]
+            },
+            { "id": uid(), "name": "日期", "type": "date", "width": 160, "hidden": false }
+        ],
+        "filters": [],
+        "sorts": [],
+        "groupBy": null
+    })
 }
 
 #[tauri::command]
@@ -320,6 +374,8 @@ pub fn create_page(state: State<'_, DbState>, input: CreatePageInput) -> CmdResu
         id: uuid::Uuid::new_v4().to_string(),
         workspace_id: input.workspace_id,
         parent_id: input.parent_id,
+        kind: input.kind.unwrap_or_else(|| "page".to_string()),
+        database_id: None,
         title: input.title.unwrap_or_default(),
         icon: None,
         cover: None,
@@ -330,13 +386,16 @@ pub fn create_page(state: State<'_, DbState>, input: CreatePageInput) -> CmdResu
         deleted_at: None,
     };
     conn.execute(
-        "INSERT INTO pages (id, workspace_id, parent_id, title, icon, cover, tags_json,
-                            sort_order, created_at, updated_at, deleted_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO pages (id, workspace_id, parent_id, kind, database_id, title,
+                            icon, cover, tags_json, sort_order, created_at,
+                            updated_at, deleted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             page.id,
             page.workspace_id,
             page.parent_id,
+            page.kind,
+            page.database_id,
             page.title,
             page.icon,
             page.cover,
@@ -348,6 +407,13 @@ pub fn create_page(state: State<'_, DbState>, input: CreatePageInput) -> CmdResu
         ],
     )
     .map_err(|e| e.to_string())?;
+    if page.kind == "database" {
+        conn.execute(
+            "INSERT INTO databases (page_id, def_json) VALUES (?1, ?2)",
+            params![page.id, default_database_def(&page.id).to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(page)
 }
 
@@ -428,6 +494,10 @@ pub fn purge_page(state: State<'_, DbState>, id: String) -> CmdResult<()> {
         params![id],
     )
     .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM databases WHERE page_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM row_values WHERE row_page_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM pages WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -825,4 +895,188 @@ pub fn search_pages(state: State<'_, DbState>, input: SearchInput) -> CmdResult<
         }
     }
     Ok(out)
+}
+
+/* ---------- 数据库（M1b，镜像 core Storage 数据库接口） ---------- */
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseRow {
+    pub page: PageMeta,
+    pub values: serde_json::Value,
+    pub sort_order: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseData {
+    pub def: serde_json::Value,
+    pub rows: Vec<DatabaseRow>,
+}
+
+#[tauri::command]
+pub fn get_database(state: State<'_, DbState>, page_id: String) -> CmdResult<Option<DatabaseData>> {
+    let conn = lock(&state)?;
+    let def_json: Option<String> = conn
+        .query_row(
+            "SELECT def_json FROM databases WHERE page_id = ?1",
+            params![page_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(def_json) = def_json else { return Ok(None) };
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.*, rv.values_json, rv.sort_order AS row_sort
+             FROM row_values rv JOIN pages p ON p.id = rv.row_page_id
+             WHERE rv.database_id = ?1 AND p.deleted_at IS NULL
+             ORDER BY rv.sort_order, p.created_at",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![page_id], |row| {
+            let values_raw: String = row.get("values_json")?;
+            Ok(DatabaseRow {
+                page: row_to_page(row)?,
+                values: serde_json::from_str(&values_raw)
+                    .unwrap_or_else(|_| serde_json::json!({})),
+                sort_order: row.get("row_sort")?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(Some(DatabaseData {
+        def: serde_json::from_str(&def_json).unwrap_or(serde_json::Value::Null),
+        rows: out,
+    }))
+}
+
+#[tauri::command]
+pub fn save_database_def(state: State<'_, DbState>, def: serde_json::Value) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    let page_id = def
+        .get("pageId")
+        .and_then(|v| v.as_str())
+        .ok_or("def.pageId missing")?
+        .to_string();
+    conn.execute(
+        "INSERT INTO databases (page_id, def_json) VALUES (?1, ?2)
+         ON CONFLICT(page_id) DO UPDATE SET def_json = excluded.def_json",
+        params![page_id, def.to_string()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn create_row(
+    state: State<'_, DbState>,
+    database_id: String,
+    title: Option<String>,
+) -> CmdResult<PageMeta> {
+    let mut conn = lock(&state)?;
+    let workspace_id: String = conn
+        .query_row(
+            "SELECT workspace_id FROM pages WHERE id = ?1",
+            params![database_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let max_order: Option<f64> = conn
+        .query_row(
+            "SELECT MAX(sort_order) FROM row_values WHERE database_id = ?1",
+            params![database_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let now = now_ms();
+    let page = PageMeta {
+        id: uuid::Uuid::new_v4().to_string(),
+        workspace_id,
+        parent_id: None,
+        kind: "row".to_string(),
+        database_id: Some(database_id.clone()),
+        title: title.unwrap_or_default(),
+        icon: None,
+        cover: None,
+        tags: Vec::new(),
+        sort_order: 0.0,
+        created_at: now,
+        updated_at: now,
+        deleted_at: None,
+    };
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO pages (id, workspace_id, parent_id, kind, database_id, title,
+                            icon, cover, tags_json, sort_order, created_at,
+                            updated_at, deleted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            page.id,
+            page.workspace_id,
+            page.parent_id,
+            page.kind,
+            page.database_id,
+            page.title,
+            page.icon,
+            page.cover,
+            "[]",
+            page.sort_order,
+            page.created_at,
+            page.updated_at,
+            page.deleted_at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO row_values (row_page_id, database_id, values_json, sort_order)
+         VALUES (?1, ?2, '{}', ?3)",
+        params![
+            page.id,
+            database_id,
+            max_order.map(|m| m + 1.0).unwrap_or(0.0)
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(page)
+}
+
+#[tauri::command]
+pub fn update_row_values(
+    state: State<'_, DbState>,
+    row_page_id: String,
+    values: serde_json::Value,
+) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    conn.execute(
+        "UPDATE row_values SET values_json = ?1 WHERE row_page_id = ?2",
+        params![values.to_string(), row_page_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reorder_rows(
+    state: State<'_, DbState>,
+    database_id: String,
+    ordered_row_ids: Vec<String>,
+) -> CmdResult<()> {
+    let mut conn = lock(&state)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for (i, id) in ordered_row_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE row_values SET sort_order = ?1
+             WHERE row_page_id = ?2 AND database_id = ?3",
+            params![i as f64, id, database_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
 }
