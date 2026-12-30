@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ChevronRight,
+  ChevronsUpDown,
+  FileText,
+  Image as ImageIcon,
   Link2,
   ListTree,
   Menu,
+  MessageSquare,
+  MoreHorizontal,
   PanelLeft,
   Plus,
   Search,
+  Smile,
+  Star,
   Trash2,
 } from "lucide-react";
 import type { PageMeta, Storage, Workspace } from "@xingxing/core";
@@ -34,6 +42,65 @@ export default function App() {
   const [trashOpen, setTrashOpen] = useState(false);
   const [focusTitleFor, setFocusTitleFor] = useState<string | null>(null);
   const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 720);
+  const [toast, setToast] = useState<string | null>(null);
+  const [iconPicker, setIconPicker] = useState<{ x: number; y: number } | null>(null);
+  const [topMenu, setTopMenu] = useState<{ x: number; y: number } | null>(null);
+  const [favorites, setFavorites] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem("xx-favorites") ?? "[]") as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const searchRef = useRef<HTMLInputElement>(null);
+  const toastTimer = useRef<number | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  /* Cmd/Ctrl+K 聚焦搜索（M1 升级为命令面板） */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setDrawerOpen(true);
+        setSidebarCollapsed(false);
+        window.setTimeout(() => searchRef.current?.focus(), 60);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  /* 点击空白关闭浮层 */
+  useEffect(() => {
+    if (!iconPicker && !topMenu) return;
+    const close = () => {
+      setIconPicker(null);
+      setTopMenu(null);
+    };
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, [iconPicker, topMenu]);
+
+  const toggleFavorite = (id: string) => {
+    setFavorites((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      localStorage.setItem("xx-favorites", JSON.stringify([...next]));
+      return next;
+    });
+  };
+
+  const setPageIcon = async (icon: string | null) => {
+    if (!selectedId) return;
+    setPages((prev) => prev.map((p) => (p.id === selectedId ? { ...p, icon } : p)));
+    await storage.updatePage(selectedId, { icon });
+    setIconPicker(null);
+  };
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= 720);
@@ -237,15 +304,15 @@ export default function App() {
   };
 
   const breadcrumb = useMemo(() => {
-    if (!selected) return "";
+    if (!selected) return [] as PageMeta[];
     const byId = new Map(alivePages.map((p) => [p.id, p]));
-    const parts: string[] = [];
+    const parts: PageMeta[] = [];
     let cur: PageMeta | undefined = selected;
     while (cur) {
-      parts.unshift(cur.title || "无标题");
+      parts.unshift(cur);
       cur = cur.parentId ? byId.get(cur.parentId) : undefined;
     }
-    return parts.join(" / ");
+    return parts;
   }, [selected, alivePages]);
 
   const appClass =
@@ -260,18 +327,33 @@ export default function App() {
 
       {/* 左栏 */}
       <aside className="sidebar">
-        <div className="workspace-head">
+        <button
+          className="workspace-head"
+          title="切换工作区（M1）"
+          onClick={() => showToast("多工作区切换在 M1 落地")}
+        >
           <img src="/icon-512.png" alt="狌狌" />
           <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
-        </div>
+          <span className="ws-switch">
+            <ChevronsUpDown size={15} />
+          </span>
+        </button>
         <label className="search-box">
           <Search size={15} />
           <input
+            ref={searchRef}
             placeholder="搜索页面"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setFilter("");
+                (e.target as HTMLInputElement).blur();
+              }
+            }}
             aria-label="搜索页面"
           />
+          <kbd className="kbd">⌘K</kbd>
         </label>
         <div className="sidebar-section">
           <span>页面</span>
@@ -317,15 +399,113 @@ export default function App() {
           >
             {isMobile ? <Menu size={18} /> : <PanelLeft size={18} />}
           </button>
-          <span className="crumb">{breadcrumb}</span>
+          <nav className="crumbs" aria-label="面包屑">
+            {breadcrumb.map((p, i) => {
+              const isCurrent = i === breadcrumb.length - 1;
+              const inner = (
+                <>
+                  <span className="crumb-icon">
+                    {p.icon ?? <FileText size={15} />}
+                  </span>
+                  <span
+                    style={{
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {p.title || "无标题"}
+                  </span>
+                </>
+              );
+              return (
+                <span key={p.id} style={{ display: "inline-flex", alignItems: "center", minWidth: 0 }}>
+                  {i > 0 && (
+                    <span className="crumb-sep">
+                      <ChevronRight size={14} />
+                    </span>
+                  )}
+                  {isCurrent ? (
+                    <span className="crumb current">{inner}</span>
+                  ) : (
+                    <button className="crumb" onClick={() => setSelectedId(p.id)}>
+                      {inner}
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+          </nav>
           {selected && (
-            <span className="save-state">{saveState === "saving" ? "保存中…" : "已保存"}</span>
+            <>
+              <span className="save-state">{saveState === "saving" ? "保存中…" : "已保存"}</span>
+              <button
+                className="text-btn"
+                onClick={() => showToast("绑定服务端后可生成分享链接（M2）")}
+              >
+                分享
+              </button>
+              <button
+                className={"icon-btn" + (favorites.has(selected.id) ? " fav" : "")}
+                aria-label={favorites.has(selected.id) ? "取消收藏" : "收藏"}
+                title={favorites.has(selected.id) ? "取消收藏" : "收藏"}
+                onClick={() => toggleFavorite(selected.id)}
+              >
+                <Star
+                  size={17}
+                  fill={favorites.has(selected.id) ? "currentColor" : "none"}
+                />
+              </button>
+              <button
+                className="icon-btn"
+                aria-label="更多操作"
+                title="更多操作"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                  setTopMenu({ x: rect.right - 196, y: rect.bottom + 6 });
+                }}
+              >
+                <MoreHorizontal size={18} />
+              </button>
+            </>
           )}
         </div>
 
         {selected && docReadyFor === selected.id ? (
           <div className="editor-scroll">
             <div className="editor-wrap">
+              <div className="title-controls">
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                    setIconPicker({ x: rect.left, y: rect.bottom + 6 });
+                  }}
+                >
+                  <Smile size={15} /> 添加图标
+                </button>
+                <button disabled title="封面图在 M1 落地">
+                  <ImageIcon size={15} /> 添加封面
+                </button>
+                <button disabled title="评论在二期落地">
+                  <MessageSquare size={15} /> 添加评论
+                </button>
+              </div>
+              {selected.icon && (
+                <button
+                  className="page-icon-big"
+                  aria-label="更换页面图标"
+                  title="更换图标"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                    setIconPicker({ x: rect.left, y: rect.bottom + 6 });
+                  }}
+                >
+                  {selected.icon}
+                </button>
+              )}
               <input
                 ref={titleRef}
                 className="page-title"
@@ -364,8 +544,8 @@ export default function App() {
           </div>
         ) : (
           <div className="empty-state">
-            {/* 吉祥物主图，来源 brand/mascot-final-main.webp */}
-            <img src="/mascot-main.webp" alt="狌狌吉祥物：奶白围巾猿" />
+            {/* 吉祥物主图去底版，源图 brand/mascot-final-main.webp */}
+            <img src="/mascot-main.png" alt="狌狌吉祥物：奶白围巾猿" />
             <h2>记往事，通往来</h2>
             <p>
               这是你的本地知识库：不注册、不联网，装上就能写。
@@ -431,6 +611,65 @@ export default function App() {
           <Link2 size={18} />
         </button>
       </nav>
+
+      {/* 图标选择 */}
+      {iconPicker && selected && (
+        <div
+          className="icon-picker"
+          style={{
+            left: Math.min(iconPicker.x, window.innerWidth - 330),
+            top: Math.min(iconPicker.y, window.innerHeight - 260),
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="grid">
+            {["📄","📚","💡","🎯","🌱","🔥","⭐","🧭","🗂️","✏️","🧠","📅","✅","🚀","🏠","💼","🎨","🔬","📖","🌙","☀️","🍵","🐒","🦉"].map(
+              (emo) => (
+                <button key={emo} aria-label={`图标 ${emo}`} onClick={() => void setPageIcon(emo)}>
+                  {emo}
+                </button>
+              ),
+            )}
+          </div>
+          {selected.icon && (
+            <button className="remove" onClick={() => void setPageIcon(null)}>
+              移除图标
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 顶栏更多菜单 */}
+      {topMenu && selected && (
+        <div
+          className="context-menu"
+          style={{ left: topMenu.x, top: topMenu.y, transformOrigin: "top right" }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              setTopMenu(null);
+              void navigator.clipboard
+                ?.writeText(selected.title || "无标题")
+                .then(() => showToast("已复制页面标题"));
+            }}
+          >
+            <FileText size={15} /> 复制页面标题
+          </button>
+          <div className="menu-sep" />
+          <button
+            className="danger"
+            onClick={() => {
+              setTopMenu(null);
+              setDeleteTarget(selected);
+            }}
+          >
+            <Trash2 size={15} /> 删除页面
+          </button>
+        </div>
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
 
       {/* 删除确认 */}
       {deleteTarget && (

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, FileText, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronRight, FileText, MoreHorizontal, PenLine, Plus, Trash2 } from "lucide-react";
 import type { PageMeta } from "@xingxing/core";
 
 export interface TreeNode {
@@ -66,6 +66,7 @@ export default function PageTree(props: Props) {
         <div
           className={
             "tree-row" +
+            (children.length > 0 ? " has-children" : "") +
             (props.selectedId === page.id ? " selected" : "") +
             (hint ? ` drop-${hint}` : "")
           }
@@ -109,21 +110,23 @@ export default function PageTree(props: Props) {
             setMenu({ page, x: e.clientX, y: e.clientY });
           }}
         >
-          {children.length > 0 ? (
-            <button
-              className={"tree-chevron" + (isOpen ? " open" : "")}
-              aria-label={isOpen ? "折叠" : "展开"}
-              onClick={(e) => {
-                e.stopPropagation();
-                toggle(page.id);
-              }}
-            >
-              <ChevronRight size={15} />
-            </button>
-          ) : (
-            <span className="tree-chevron-spacer" />
-          )}
-          <FileText size={15} color="var(--xx-ink-faint)" style={{ flex: "none" }} />
+          <span className="tree-icon-slot">
+            <span className="tree-page-icon">
+              {page.icon ?? <FileText size={16} strokeWidth={1.8} />}
+            </span>
+            {children.length > 0 && (
+              <button
+                className={"tree-chevron" + (isOpen ? " open" : "")}
+                aria-label={isOpen ? "折叠" : "展开"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggle(page.id);
+                }}
+              >
+                <ChevronRight size={15} />
+              </button>
+            )}
+          </span>
           {renamingId === page.id ? (
             <RenameInput
               initial={page.title}
@@ -199,8 +202,9 @@ export default function PageTree(props: Props) {
               setRenamingId(menu.page.id);
             }}
           >
-            <FileText size={15} /> 重命名
+            <PenLine size={15} /> 重命名
           </button>
+          <div className="menu-sep" />
           <button
             className="danger"
             onClick={() => {
@@ -208,7 +212,7 @@ export default function PageTree(props: Props) {
               props.onDeleteRequest(menu.page);
             }}
           >
-            <FileText size={15} /> 删除
+            <Trash2 size={15} /> 删除
           </button>
         </div>
       )}
