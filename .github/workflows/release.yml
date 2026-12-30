@@ -89,6 +89,7 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           draft: true
+          overwrite_files: true
           files: dist-desktop/*
 
   android:
@@ -136,6 +137,7 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           draft: true
+          overwrite_files: true
           files: dist-apk/*.apk
 
   web:
@@ -163,6 +165,7 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           draft: true
+          overwrite_files: true
           files: xingxing-web-*.tar.gz
 
   docker:
