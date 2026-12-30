@@ -93,8 +93,12 @@ jobs:
           find apps/client/src-tauri/target -path "*bundle*" -type f \
             \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*setup.exe" -o -name "*.msi" \) \
             -exec cp {} dist-desktop/ \;
-          for f in dist-desktop/*; do mv "$f" "dist-desktop/$(basename "$f" | sed 's/狌狌/xingxing/g')"; done
+          for f in dist-desktop/*; do
+            n="$(basename "$f" | sed 's/狌狌/xingxing/g')"
+            if [ "$(basename "$f")" != "$n" ]; then mv "$f" "dist-desktop/$n"; fi
+          done
           ls -la dist-desktop
+          for f in dist-desktop/*; do echo "::warning::asset $(basename "$f")"; done
       - name: 删除同名旧资产（重跑覆盖）
         shell: bash
         env:
