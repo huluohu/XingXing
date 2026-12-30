@@ -53,10 +53,14 @@ try {
   };
   // [[ 触发偶有竞态（BlockNote suggestion 检测），没弹出就删掉重打
   const openLinkMenu = async () => {
-    for (let i = 0; i < 4; i++) {
+    // 先点进正文末尾确保焦点在编辑器（CI/慢机下 Enter 后焦点偶有未落正文）
+    await page.locator(".bn-editor [data-content-type='paragraph']").last().click();
+    await page.keyboard.press("End");
+    await page.waitForTimeout(250);
+    for (let i = 0; i < 8; i++) {
       await page.keyboard.type("[[", { delay: 140 });
       try {
-        await page.waitForSelector(".bn-suggestion-menu-item", { timeout: 2500 });
+        await page.waitForSelector(".bn-suggestion-menu-item", { timeout: 5000 });
         await page.waitForTimeout(300);
         return;
       } catch {
@@ -85,14 +89,14 @@ try {
   await page.keyboard.press("Enter");
   await page.waitForTimeout(350);
   await page.keyboard.type("狌狌的定位：本地优先，数据在自己手里。");
-  await page.mouse.move(700, 300);
-  await page.waitForTimeout(300);
+  await page.mouse.move(700, 220);
+  await page.waitForSelector(".title-controls button:has-text('添加图标')", { state: "visible", timeout: 8000 });
   await page.click(".title-controls button:has-text('添加图标')");
   await page.waitForSelector(".icon-picker");
   await page.click(".icon-picker button[aria-label='图标 💡']");
   await page.waitForTimeout(300);
-  await page.mouse.move(700, 300);
-  await page.waitForTimeout(300);
+  await page.mouse.move(700, 220);
+  await page.waitForSelector(".title-controls button:has-text('添加封面')", { state: "visible", timeout: 8000 });
   await page.click(".title-controls button:has-text('添加封面')");
   await page.waitForSelector(".cover-pop");
   await page.click(".cover-swatch[aria-label='封面 朱砂']");
@@ -119,8 +123,18 @@ try {
   await page.waitForTimeout(500);
   const linkText = await page.locator(".page-link").first().textContent();
   check("双链插入显示图标+标题", (linkText ?? "").includes("产品思考"), linkText ?? "");
-  await page.keyboard.type("，以及 @");
-  await page.waitForSelector(".bn-suggestion-menu-item", { timeout: 8000 });
+  await page.keyboard.type("，以及 ");
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.type("@", { delay: 140 });
+    try {
+      await page.waitForSelector(".bn-suggestion-menu-item", { timeout: 4000 });
+      break;
+    } catch {
+      await page.keyboard.press("Backspace");
+      await page.waitForTimeout(300);
+      if (i === 5) throw new Error("@ 菜单始终未弹出");
+    }
+  }
   await page.waitForTimeout(300);
   const atMenu = await page.evaluate(() => document.body.innerText);
   check("@ 弹出页面选择", atMenu.includes("链接到页面"));
@@ -137,14 +151,15 @@ try {
 
   // 反链面板真数据 + 15 截图
   await page.click(".rail button[aria-label='反向链接']");
-  await page.waitForTimeout(700);
+  await page.waitForSelector(".backlink-item", { timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(500);
   const bl = await page.locator(".backlink-item").allTextContents();
   check("反链出现来源页+上下文", bl.length === 1 && bl[0].includes("竞品观察") && bl[0].includes("定位依据见"), bl.join(" | "));
   await page.screenshot({ path: path.join(shots, "15-backlinks-1440.png") });
 
   // 改名同步：目标改名后来源页链接显示新标题
   await page.fill(".page-title", "产品思考 v2");
-  await page.waitForTimeout(900);
+  await page.waitForTimeout(1800);
   await selectInTree("竞品观察");
   const renamed = await page.locator(".page-link").first().textContent();
   check("改名后链接同步", (renamed ?? "").includes("产品思考 v2"), renamed ?? "");
@@ -158,15 +173,21 @@ try {
   await page.waitForTimeout(700);
   await selectInTree("产品思考 v2");
   await page.click(".rail button[aria-label='反向链接']");
-  await page.waitForTimeout(700);
+  await page.waitForSelector(".backlink-item", { timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(500);
   check("删来源后反链消失", (await page.locator(".backlink-item").count()) === 0);
 
   // 删除变灰：新来源链到目标，删目标后链接变灰
   await newPage("读书笔记");
   await page.keyboard.type("参考 ");
   await openLinkMenu();
-  await page.keyboard.type("产品");
-  await page.waitForTimeout(600);
+  await page.keyboard.type("产品", { delay: 160 });
+  await page.waitForFunction(
+    () => document.querySelector(".bn-suggestion-menu")?.textContent?.includes("产品思考"),
+    null,
+    { timeout: 10000 },
+  );
+  await page.waitForTimeout(400);
   await page.keyboard.press("Enter");
   await page.waitForTimeout(500);
   await page.waitForTimeout(1300);
