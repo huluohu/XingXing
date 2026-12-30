@@ -82,6 +82,23 @@ export interface Storage {
 
   getPageDoc(pageId: string): Promise<PageDoc | null>;
   savePageDoc(doc: PageDoc): Promise<void>;
+
+  /**
+   * 本地全文搜索（标题+正文，中文 bigram 预分词 + 拼音全拼/首字母）。
+   * 索引由实现内部增量维护（保存/改名/删除时更新），调用方只管查。
+   */
+  searchPages(query: string, limit?: number): Promise<SearchHit[]>;
+}
+
+/** 搜索命中：高亮区间相对 title / snippet 字符串。 */
+export interface SearchHit {
+  pageId: string;
+  title: string;
+  icon: string | null;
+  score: number;
+  snippet: string;
+  highlights: [number, number][];
+  titleHighlights: [number, number][];
 }
 
 /** 本地生成全局唯一 ID（不依赖服务端，绑/解绑不换 ID）。 */

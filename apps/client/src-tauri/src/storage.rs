@@ -4,8 +4,8 @@
 //! - 不用 tauri-plugin-sql（连接池无事务原语，多表原子写会锁库）；
 //!   单写连接 Mutex 串行 + WAL，迁移用 user_version。
 //! - bundled SQLite（FTS5 版本锁死自己手里），不用系统版。
-//! - 中文搜索走应用层预分词写入 unicode61 FTS5 表（M1 实现分词），
-//!   M0 只建表预留。
+//! - 中文搜索走应用层预分词（TS search/core：汉字 bigram+unigram、拼音）
+//!   写入 unicode61 FTS5 表；search_meta 存原文与拼音供摘要/拼音扫描。
 //! - ID 本地生成全局唯一；同步状态是工作区属性，不分裂命名空间。
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -135,6 +135,25 @@ fn migrate(conn: &Connection) -> Result<(), String> {
              COMMIT;",
         )
         .map_err(|e| format!("migrate v1: {e}"))?;
+    }
+    if version < 2 {
+        conn.execute_batch(
+            "BEGIN;
+             -- 搜索单页记录：原文纯文本（摘要）+ 拼音全拼/首字母（子串扫描）
+             CREATE TABLE search_meta (
+                 page_id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL DEFAULT '',
+                 icon TEXT,
+                 body_text TEXT NOT NULL DEFAULT '',
+                 title_pinyin TEXT NOT NULL DEFAULT '',
+                 title_initials TEXT NOT NULL DEFAULT '',
+                 body_initials TEXT NOT NULL DEFAULT '',
+                 updated_at INTEGER NOT NULL DEFAULT 0
+             );
+             PRAGMA user_version = 2;
+             COMMIT;",
+        )
+        .map_err(|e| format!("migrate v2: {e}"))?;
     }
     Ok(())
 }
@@ -359,6 +378,8 @@ pub fn purge_page(state: State<'_, DbState>, id: String) -> CmdResult<()> {
         .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM pages_fts WHERE page_id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM search_meta WHERE page_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM pages WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -402,4 +423,211 @@ pub fn save_page_doc(state: State<'_, DbState>, doc: PageDoc) -> CmdResult<()> {
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/* ---------- 本地搜索（FTS5 预分词镜像） ---------- */
+
+/// TS 侧算好的单页索引记录（分词/拼音双端共用 search/core 规则）。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchIndexRecord {
+    pub page_id: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub body_text: String,
+    pub title_pinyin: String,
+    pub title_initials: String,
+    pub body_initials: String,
+    /// 预分词文本（空格分隔、保留词频），写 FTS5 unicode61 表
+    pub segmented_title: String,
+    pub segmented_body: String,
+    pub updated_at: i64,
+}
+
+#[tauri::command]
+pub fn index_page(state: State<'_, DbState>, record: SearchIndexRecord) -> CmdResult<()> {
+    let mut conn = lock(&state)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO search_meta (page_id, title, icon, body_text, title_pinyin,
+                                  title_initials, body_initials, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(page_id) DO UPDATE SET
+             title = excluded.title, icon = excluded.icon,
+             body_text = excluded.body_text, title_pinyin = excluded.title_pinyin,
+             title_initials = excluded.title_initials,
+             body_initials = excluded.body_initials,
+             updated_at = excluded.updated_at",
+        params![
+            record.page_id,
+            record.title,
+            record.icon,
+            record.body_text,
+            record.title_pinyin,
+            record.title_initials,
+            record.body_initials,
+            record.updated_at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM pages_fts WHERE page_id = ?1",
+        params![record.page_id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO pages_fts (page_id, title, body) VALUES (?1, ?2, ?3)",
+        params![record.page_id, record.segmented_title, record.segmented_body],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remove_page_index(state: State<'_, DbState>, page_id: String) -> CmdResult<()> {
+    let mut conn = lock(&state)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM pages_fts WHERE page_id = ?1", params![page_id])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM search_meta WHERE page_id = ?1", params![page_id])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn search_index_count(state: State<'_, DbState>) -> CmdResult<i64> {
+    let conn = lock(&state)?;
+    conn.query_row("SELECT COUNT(*) FROM search_meta", [], |r| r.get(0))
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchInput {
+    pub terms: Vec<String>,
+    pub prefix_terms: Vec<String>,
+    pub phrases: Vec<String>,
+    pub pinyin: Option<String>,
+    pub limit: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchRow {
+    pub page_id: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub score: f64,
+    pub body_text: String,
+}
+
+/// FTS MATCH（bm25 标题列权重 10）+ 短语/拼音加分，与 Web 端同一套权重口径。
+#[tauri::command]
+pub fn search_pages(state: State<'_, DbState>, input: SearchInput) -> CmdResult<Vec<SearchRow>> {
+    let conn = lock(&state)?;
+    let mut scores: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+
+    let mut match_parts: Vec<String> = Vec::new();
+    for term in &input.terms {
+        match_parts.push(format!("\"{}\"", term.replace('"', "")));
+    }
+    for prefix in &input.prefix_terms {
+        match_parts.push(format!("\"{}\"*", prefix.replace('"', "")));
+    }
+    if !match_parts.is_empty() {
+        let match_expr = match_parts.join(" OR ");
+        let mut stmt = conn
+            .prepare(
+                "SELECT page_id, bm25(pages_fts, 0.0, 10.0, 1.0) AS rank
+                 FROM pages_fts WHERE pages_fts MATCH ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![match_expr], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (page_id, rank) = row.map_err(|e| e.to_string())?;
+            // bm25 越小越相关（负值），取负作正分
+            *scores.entry(page_id).or_insert(0.0) += -rank;
+        }
+    }
+
+    // 短语/拼音加分：扫 search_meta（标题权重远高于正文，与 Web bonusScore 一致）
+    let mut stmt = conn
+        .prepare(
+            "SELECT page_id, title, body_text, title_pinyin, title_initials,
+                    body_initials FROM search_meta",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let (page_id, title, body, t_py, t_init, b_init) =
+            row.map_err(|e| e.to_string())?;
+        let mut bonus = 0.0;
+        let title_l = title.to_lowercase();
+        let body_l = body.to_lowercase();
+        for phrase in &input.phrases {
+            if title_l.contains(phrase.as_str()) {
+                bonus += 30.0;
+            } else if body_l.contains(phrase.as_str()) {
+                bonus += 10.0;
+            }
+        }
+        if let Some(py) = &input.pinyin {
+            if t_py.contains(py.as_str()) {
+                bonus += 50.0;
+            } else if t_init.contains(py.as_str()) {
+                bonus += 45.0;
+            } else if b_init.contains(py.as_str()) {
+                bonus += 6.0;
+            }
+        }
+        if bonus > 0.0 {
+            *scores.entry(page_id).or_insert(0.0) += bonus;
+        }
+    }
+
+    let mut ranked: Vec<(String, f64)> = scores
+        .into_iter()
+        .filter(|(_, s)| *s > 0.0)
+        .collect();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    ranked.truncate(input.limit.max(0) as usize);
+
+    let mut out = Vec::new();
+    for (page_id, score) in ranked {
+        let row: Option<(String, Option<String>, String)> = conn
+            .query_row(
+                "SELECT title, icon, body_text FROM search_meta WHERE page_id = ?1",
+                params![page_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some((title, icon, body_text)) = row {
+            out.push(SearchRow {
+                page_id,
+                title,
+                icon,
+                score,
+                body_text,
+            });
+        }
+    }
+    Ok(out)
 }

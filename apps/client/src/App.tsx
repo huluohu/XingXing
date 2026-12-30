@@ -26,8 +26,11 @@ import { IdbStorage } from "./storage/idb";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
 import EditorPane from "./components/EditorPane";
+import SearchPalette from "./components/SearchPalette";
 
 const storage: Storage = isTauri() ? new TauriStorage() : new IdbStorage();
+// 测试/诊断钩子：脚本量测搜索性能与索引状态用
+(window as unknown as { __xxStorage?: Storage }).__xxStorage = storage;
 
 type RailPanel = "outline" | "backlinks" | null;
 
@@ -108,7 +111,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [docContent, setDocContent] = useState<unknown>(null);
   const [docReadyFor, setDocReadyFor] = useState<string | null>(null);
-  const [filter, setFilter] = useState("");
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [railPanel, setRailPanel] = useState<RailPanel>(null);
@@ -192,7 +195,6 @@ export default function App() {
       return new Set();
     }
   });
-  const searchRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<number | null>(null);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -200,14 +202,12 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  /* Cmd/Ctrl+K 聚焦搜索（M1 升级为命令面板） */
+  /* Cmd/Ctrl+K 开关命令面板 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setDrawerOpen(true);
-        setSidebarCollapsed(false);
-        window.setTimeout(() => searchRef.current?.focus(), 60);
+        setPaletteOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -342,25 +342,7 @@ export default function App() {
   );
   const selected = alivePages.find((p) => p.id === selectedId) ?? null;
 
-  const filteredPages = useMemo(() => {
-    if (!filter.trim()) return pages;
-    const q = filter.trim().toLowerCase();
-    const hit = new Set(
-      alivePages.filter((p) => p.title.toLowerCase().includes(q)).map((p) => p.id),
-    );
-    // 命中页的祖先一并保留，树才不散
-    const byId = new Map(alivePages.map((p) => [p.id, p]));
-    for (const id of [...hit]) {
-      let cur = byId.get(id);
-      while (cur?.parentId) {
-        hit.add(cur.parentId);
-        cur = byId.get(cur.parentId);
-      }
-    }
-    return pages.filter((p) => hit.has(p.id));
-  }, [pages, alivePages, filter]);
-
-  const tree = useMemo(() => buildTree(filteredPages), [filteredPages]);
+  const tree = useMemo(() => buildTree(pages), [pages]);
 
   const recentPages = useMemo(
     () =>
@@ -383,7 +365,6 @@ export default function App() {
     if (!workspace) return;
     const page = await storage.createPage({ workspaceId: workspace.id, parentId });
     setPages((prev) => [...prev, page]);
-    setFilter("");
     setSelectedId(page.id);
     setFocusTitleFor(page.id);
     setDrawerOpen(false);
@@ -521,33 +502,15 @@ export default function App() {
           </span>
         </div>
         <div className="sidebar-nav">
-          <label className="nav-row search-box">
+          <button
+            className="nav-row"
+            aria-label="搜索"
+            onClick={() => setPaletteOpen(true)}
+          >
             <Search size={16} strokeWidth={1.8} />
-            <input
-              ref={searchRef}
-              placeholder="搜索"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  setFilter("");
-                  (e.target as HTMLInputElement).blur();
-                }
-              }}
-              aria-label="搜索页面"
-            />
-            {filter ? (
-              <button
-                className="search-clear"
-                aria-label="清除搜索"
-                onClick={() => setFilter("")}
-              >
-                <X size={14} />
-              </button>
-            ) : (
-              <kbd className="kbd">⌘K</kbd>
-            )}
-          </label>
+            <span className="nav-label">搜索</span>
+            <kbd className="kbd">⌘K</kbd>
+          </button>
           <button
             className={"nav-row" + (!selectedId ? " active" : "")}
             onClick={() => {
@@ -559,7 +522,7 @@ export default function App() {
             <span className="nav-label">主页</span>
           </button>
         </div>
-        {favPages.length > 0 && !filter && (
+        {favPages.length > 0 && (
           <div className="fav-section">
             <div className="sidebar-section">
               <span>收藏</span>
@@ -604,7 +567,7 @@ export default function App() {
         <PageTree
           nodes={tree}
           selectedId={selectedId}
-          filter={filter}
+          filter=""
           onSelect={(id) => {
             setSelectedId(id);
             setDrawerOpen(false);
@@ -964,6 +927,21 @@ export default function App() {
           <Link2 size={19} strokeWidth={1.9} />
         </button>
       </nav>
+      )}
+
+      {paletteOpen && (
+        <SearchPalette
+          recent={[...alivePages]
+            .sort((x, y) => y.updatedAt - x.updatedAt)
+            .slice(0, 8)}
+          onSearch={(q) => storage.searchPages(q)}
+          onSelect={(pageId) => {
+            setSelectedId(pageId);
+            setPaletteOpen(false);
+            setDrawerOpen(false);
+          }}
+          onClose={() => setPaletteOpen(false)}
+        />
       )}
 
       {/* 主题选择浮层 */}

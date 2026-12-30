@@ -157,7 +157,7 @@ try {
   const seed = buildSeed("__WS__");
   const counts = await page.evaluate(async (seed) => {
     const db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open("xingxing", 1);
+      const req = indexedDB.open("xingxing");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });

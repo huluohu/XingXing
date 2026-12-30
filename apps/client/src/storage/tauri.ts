@@ -4,17 +4,52 @@ import type {
   PageDoc,
   PageMeta,
   PagePatch,
+  SearchHit,
   Storage,
   Workspace,
 } from "@xingxing/core";
+import {
+  buildPageIndex,
+  makeSnippet,
+  parseQuery,
+  segmentText,
+  titleHighlights,
+} from "../search/core";
 
 /**
  * 桌面/移动存储实现：Tauri command → Rust rusqlite（src-tauri/src/storage.rs）。
  * 与 IndexedDB 实现镜像同一 Storage 接口。
+ *
+ * 搜索：分词/拼音在 TS 侧算（与 Web 端同一套 search/core，双端规则一致），
+ * Rust 侧存 search_meta + 预分词文本进 FTS5 unicode61 表，查询走
+ * MATCH + bm25（标题列权重 10）+ 拼音子串扫描，摘要/高亮回 TS 拼。
  */
+interface SearchRow {
+  pageId: string;
+  title: string;
+  icon: string | null;
+  score: number;
+  bodyText: string;
+}
+
 export class TauriStorage implements Storage {
+  private metaCache = new Map<string, PageMeta>();
+  private pendingTimers = new Map<string, number>();
+  private pendingWork = new Set<Promise<void>>();
+
   async init(): Promise<void> {
-    // Rust 侧 setup 已打开数据库并跑迁移
+    // Rust 侧 setup 已打开数据库并跑迁移；索引缺失时补建（一次性）
+    const ws = await this.getWorkspace();
+    if (!ws) return;
+    const pages = await this.listPages(ws.id);
+    const alive = pages.filter((p) => p.deletedAt === null);
+    const indexed = await invoke<number>("search_index_count");
+    if (indexed !== alive.length) {
+      for (const page of alive) {
+        const doc = await this.getPageDoc(page.id);
+        await this.indexPage(page, doc?.content ?? null);
+      }
+    }
   }
   getWorkspace(): Promise<Workspace | null> {
     return invoke("get_workspace");
@@ -27,23 +62,112 @@ export class TauriStorage implements Storage {
   ): Promise<void> {
     await invoke("update_workspace", { patch });
   }
-  listPages(workspaceId: string): Promise<PageMeta[]> {
-    return invoke("list_pages", { workspaceId });
+  async listPages(workspaceId: string): Promise<PageMeta[]> {
+    const pages = await invoke<PageMeta[]>("list_pages", { workspaceId });
+    for (const p of pages) this.metaCache.set(p.id, p);
+    return pages;
   }
-  createPage(input: CreatePageInput): Promise<PageMeta> {
-    return invoke("create_page", { input });
+  async createPage(input: CreatePageInput): Promise<PageMeta> {
+    const page = await invoke<PageMeta>("create_page", { input });
+    this.metaCache.set(page.id, page);
+    this.scheduleIndex(page.id, null);
+    return page;
   }
   async updatePage(id: string, patch: PagePatch): Promise<void> {
     await invoke("update_page", { id, patch });
+    const cached = this.metaCache.get(id);
+    if (cached) {
+      this.metaCache.set(id, { ...cached, ...patch, updatedAt: Date.now() });
+    }
+    if (
+      patch.title !== undefined ||
+      patch.icon !== undefined ||
+      patch.deletedAt !== undefined
+    ) {
+      this.scheduleIndex(id, undefined);
+    }
   }
   async purgePage(id: string): Promise<void> {
     await invoke("purge_page", { id });
+    this.metaCache.delete(id);
   }
   getPageDoc(pageId: string): Promise<PageDoc | null> {
     return invoke("get_page_doc", { pageId });
   }
   async savePageDoc(doc: PageDoc): Promise<void> {
     await invoke("save_page_doc", { doc });
+    this.scheduleIndex(doc.pageId, doc.content);
+  }
+
+  /* ---------- 搜索索引维护 ---------- */
+
+  private scheduleIndex(pageId: string, content: unknown): void {
+    const existing = this.pendingTimers.get(pageId);
+    if (existing) window.clearTimeout(existing);
+    const timer = window.setTimeout(() => {
+      this.pendingTimers.delete(pageId);
+      const work = (async () => {
+        const page = this.metaCache.get(pageId);
+        if (!page) return;
+        if (page.deletedAt !== null) {
+          await invoke("remove_page_index", { pageId });
+          return;
+        }
+        const body =
+          content !== undefined
+            ? content
+            : (await this.getPageDoc(pageId))?.content ?? null;
+        await this.indexPage(page, body);
+      })().catch(() => undefined);
+      this.pendingWork.add(work);
+      void work.finally(() => this.pendingWork.delete(work));
+    }, 250);
+    this.pendingTimers.set(pageId, timer);
+  }
+
+  private async indexPage(page: PageMeta, content: unknown): Promise<void> {
+    const record = buildPageIndex(page, content);
+    await invoke("index_page", {
+      record: {
+        pageId: record.pageId,
+        title: record.title,
+        icon: record.icon,
+        bodyText: record.bodyText,
+        titlePinyin: record.titlePinyin,
+        titleInitials: record.titleInitials,
+        bodyInitials: record.bodyInitials,
+        segmentedTitle: segmentText(record.title),
+        segmentedBody: segmentText(record.bodyText),
+        updatedAt: record.updatedAt,
+      },
+    });
+  }
+
+  async searchPages(query: string, limit = 20): Promise<SearchHit[]> {
+    await Promise.all([...this.pendingWork]);
+    const q = parseQuery(query);
+    if (q.terms.length === 0 && !q.pinyin) return [];
+    const rows = await invoke<SearchRow[]>("search_pages", {
+      input: {
+        terms: q.terms,
+        prefixTerms: q.prefixTerms,
+        phrases: q.phrases,
+        pinyin: q.pinyin,
+        limit,
+      },
+    });
+    return rows.map((row) => {
+      const { snippet, highlights } = makeSnippet(row.bodyText, q);
+      return {
+        pageId: row.pageId,
+        title: row.title,
+        icon: row.icon,
+        score: row.score,
+        snippet,
+        highlights,
+        titleHighlights: titleHighlights(row.title, q),
+      };
+    });
   }
 }
 

@@ -28,6 +28,10 @@ pub fn run() {
             storage::purge_page,
             storage::get_page_doc,
             storage::save_page_doc,
+            storage::index_page,
+            storage::remove_page_index,
+            storage::search_index_count,
+            storage::search_pages,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
