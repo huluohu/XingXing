@@ -126,11 +126,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: 安装 NDK 与平台
+      - name: 安装 NDK 与平台（用 runner 预装 SDK，不走 setup-android）
         run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
@@ -146,7 +149,11 @@ jobs:
       - name: 构建 APK（arm64 + x86_64）
         working-directory: apps/client
         run: |
-          npx tauri android build --debug --apk --target aarch64 --target x86_64
+          set -o pipefail
+          npx tauri android build --debug --apk --target aarch64 --target x86_64 2>&1 | tee /tmp/apk-build.log || {
+            tail -n 40 /tmp/apk-build.log | while IFS= read -r line; do echo "::error::${line}"; done
+            exit 1
+          }
       - name: 收集 APK
         run: |
           mkdir -p dist-apk
