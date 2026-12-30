@@ -192,6 +192,12 @@ export default function EditorPane({
   uploadFile,
   onEditorReady,
 }: Props) {
+  /* 双链菜单读最新页面列表（SuggestionMenuController 可能缓存 getItems 闭包，
+     pages prop 更新后菜单仍拿旧列表——CI 实测菜单缺目标页/含当前页） */
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
+  const pageIdRef = useRef(pageId);
+  pageIdRef.current = pageId;
   /* 协作会话随页面创建/销毁（父组件 key=pageId 保证切页重建） */
   const [session] = useState<PageCollab | null>(() =>
     collab
@@ -539,8 +545,8 @@ export default function EditorPane({
      回车/点击插入 pageLink + 空格（空格让光标能继续打字）。 */
   const getPageLinkItems = async (query: string) => {
     const q = query.trim().toLowerCase();
-    return pages
-      .filter((p) => p.deletedAt === null && p.id !== pageId)
+    return pagesRef.current
+      .filter((p) => p.deletedAt === null && p.id !== pageIdRef.current)
       .filter((p) => !q || (p.title || "无标题").toLowerCase().includes(q))
       .sort((a, b) => (a.title || "").localeCompare(b.title || "", "zh-CN"))
       .slice(0, 12)

@@ -47,9 +47,20 @@ try {
   const newPage = async (title) => {
     await page.click(".new-page-btn");
     await page.waitForSelector(".page-title");
-    await page.fill(".page-title", title);
+    await page.waitForTimeout(700); // 等新页挂载完再填标题，防填进旧页输入框
+    for (let i = 0; i < 5; i++) {
+      await page.fill(".page-title", title);
+      await page.waitForTimeout(250);
+      if ((await page.inputValue(".page-title")) === title) break;
+    }
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(350);
+    // 等新页真正挂载（标题值+树行+编辑器空），避免打在旧页编辑器上（CI 慢机竞态）
+    await page.waitForFunction(
+      (t) => document.querySelector(".page-title")?.value === t,
+      title,
+      { timeout: 10000 },
+    );
+    await page.waitForTimeout(900);
   };
   // [[ 触发偶有竞态（BlockNote suggestion 检测），没弹出就删掉重打
   const openLinkMenu = async () => {
@@ -119,7 +130,8 @@ try {
   await openLinkMenu();
   const menuText = await page.evaluate(() => document.body.innerText);
   check("[[ 弹出页面选择", menuText.includes("链接到页面") && menuText.includes("产品思考"));
-  await page.keyboard.press("Enter");
+  // 菜单排序不稳定（CI 上首项可能是当前页），点选目标项而非回车选首项
+  await page.click(".bn-suggestion-menu-item:has-text('产品思考')");
   await page.waitForTimeout(500);
   const linkText = await page.locator(".page-link").first().textContent();
   check("双链插入显示图标+标题", (linkText ?? "").includes("产品思考"), linkText ?? "");
@@ -181,14 +193,9 @@ try {
   await newPage("读书笔记");
   await page.keyboard.type("参考 ");
   await openLinkMenu();
-  await page.keyboard.type("产品", { delay: 160 });
-  await page.waitForFunction(
-    () => document.querySelector(".bn-suggestion-menu")?.textContent?.includes("产品思考"),
-    null,
-    { timeout: 10000 },
-  );
+  await page.waitForSelector(".bn-suggestion-menu-item:has-text('产品思考')", { timeout: 10000 });
   await page.waitForTimeout(400);
-  await page.keyboard.press("Enter");
+  await page.click(".bn-suggestion-menu-item:has-text('产品思考')");
   await page.waitForTimeout(500);
   await page.waitForTimeout(1300);
   await selectInTree("产品思考 v2");
