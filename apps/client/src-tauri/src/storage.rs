@@ -205,6 +205,32 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate v4: {e}"))?;
     }
+    if version < 5 {
+        conn.execute_batch(
+            "BEGIN;
+             -- M1c 版本历史：快照含内容 JSON，保存时节流打版，每页留 50 版
+             CREATE TABLE page_versions (
+                 id TEXT PRIMARY KEY,
+                 page_id TEXT NOT NULL REFERENCES pages(id),
+                 title TEXT NOT NULL DEFAULT '',
+                 chars INTEGER NOT NULL DEFAULT 0,
+                 content_json TEXT NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+             CREATE INDEX idx_page_versions_page ON page_versions(page_id, created_at DESC);
+             -- M1c 用户模板（内置模板在前端，不落库）
+             CREATE TABLE templates (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 icon TEXT,
+                 content_json TEXT NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+             PRAGMA user_version = 5;
+             COMMIT;",
+        )
+        .map_err(|e| format!("migrate v5: {e}"))?;
+    }
     Ok(())
 }
 
@@ -498,6 +524,8 @@ pub fn purge_page(state: State<'_, DbState>, id: String) -> CmdResult<()> {
         .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM row_values WHERE row_page_id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM page_versions WHERE page_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM pages WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -686,6 +714,8 @@ pub fn save_page_doc(state: State<'_, DbState>, doc: PageDoc) -> CmdResult<()> {
         )
         .map_err(|e| e.to_string())?;
     }
+    // M1c 节流快照（与 IndexedDB 实现同规则）
+    maybe_snapshot(&tx, &doc.page_id, &doc.content)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1078,5 +1108,292 @@ pub fn reorder_rows(
         .map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/* ---------- 版本历史 + 模板（M1c，镜像 core Storage） ---------- */
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageVersionMeta {
+    pub id: String,
+    pub page_id: String,
+    pub title: String,
+    pub chars: i64,
+    pub created_at: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageVersion {
+    pub id: String,
+    pub page_id: String,
+    pub title: String,
+    pub chars: i64,
+    pub created_at: i64,
+    pub content: serde_json::Value,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageTemplate {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub content: serde_json::Value,
+    pub created_at: i64,
+}
+
+/// 正文字数（不含空白）：递归数 text 字段，与 TS contentChars 同规则。
+fn content_chars(node: &serde_json::Value) -> i64 {
+    match node {
+        serde_json::Value::Array(items) => items.iter().map(content_chars).sum(),
+        serde_json::Value::Object(map) => {
+            let mut n = 0i64;
+            if let Some(serde_json::Value::String(text)) = map.get("text") {
+                n += text.chars().filter(|c| !c.is_whitespace()).count() as i64;
+            }
+            for key in ["content", "rows", "cells", "children"] {
+                if let Some(v) = map.get(key) {
+                    n += content_chars(v);
+                }
+            }
+            n
+        }
+        _ => 0,
+    }
+}
+
+fn write_snapshot(
+    conn: &Connection,
+    page_id: &str,
+    content: &serde_json::Value,
+    chars: i64,
+) -> CmdResult<PageVersionMeta> {
+    let title: String = conn
+        .query_row("SELECT title FROM pages WHERE id = ?1", params![page_id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let meta = PageVersionMeta {
+        id: uuid::Uuid::new_v4().to_string(),
+        page_id: page_id.to_string(),
+        title,
+        chars,
+        created_at: now_ms(),
+    };
+    conn.execute(
+        "INSERT INTO page_versions (id, page_id, title, chars, content_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            meta.id,
+            meta.page_id,
+            meta.title,
+            meta.chars,
+            content.to_string(),
+            meta.created_at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    // 每页保留最近 50 版
+    conn.execute(
+        "DELETE FROM page_versions WHERE page_id = ?1 AND id NOT IN (
+             SELECT id FROM page_versions WHERE page_id = ?1
+             ORDER BY created_at DESC LIMIT 50)",
+        params![page_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(meta)
+}
+
+/// 节流：距上一版 ≥5 分钟、或字数变化 ≥20% 且 ≥200 字才打一版。
+fn maybe_snapshot(
+    conn: &Connection,
+    page_id: &str,
+    content: &serde_json::Value,
+) -> CmdResult<()> {
+    let latest: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT chars, created_at FROM page_versions
+             WHERE page_id = ?1 ORDER BY created_at DESC LIMIT 1",
+            params![page_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let chars = content_chars(content);
+    if let Some((latest_chars, latest_at)) = latest {
+        let aged = now_ms() - latest_at >= 5 * 60 * 1000;
+        let delta = (chars - latest_chars).abs();
+        let big_change = delta >= 200 && (delta as f64) >= latest_chars as f64 * 0.2;
+        if !aged && !big_change {
+            return Ok(());
+        }
+    }
+    write_snapshot(conn, page_id, content, chars)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_versions(
+    state: State<'_, DbState>,
+    page_id: String,
+) -> CmdResult<Vec<PageVersionMeta>> {
+    let conn = lock(&state)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, page_id, title, chars, created_at FROM page_versions
+             WHERE page_id = ?1 ORDER BY created_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![page_id], |row| {
+            Ok(PageVersionMeta {
+                id: row.get(0)?,
+                page_id: row.get(1)?,
+                title: row.get(2)?,
+                chars: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn get_version(
+    state: State<'_, DbState>,
+    version_id: String,
+) -> CmdResult<Option<PageVersion>> {
+    let conn = lock(&state)?;
+    let row: Option<(String, String, String, i64, i64, String)> = conn
+        .query_row(
+            "SELECT id, page_id, title, chars, created_at, content_json
+             FROM page_versions WHERE id = ?1",
+            params![version_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(row.map(|(id, page_id, title, chars, created_at, content_json)| PageVersion {
+        id,
+        page_id,
+        title,
+        chars,
+        created_at,
+        content: serde_json::from_str(&content_json).unwrap_or(serde_json::Value::Null),
+    }))
+}
+
+#[tauri::command]
+pub fn create_version(
+    state: State<'_, DbState>,
+    page_id: String,
+) -> CmdResult<Option<PageVersionMeta>> {
+    let conn = lock(&state)?;
+    let content_json: Option<String> = conn
+        .query_row(
+            "SELECT content_json FROM page_docs WHERE page_id = ?1",
+            params![page_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match content_json {
+        None => Ok(None),
+        Some(json) => {
+            let content: serde_json::Value =
+                serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+            let chars = content_chars(&content);
+            Ok(Some(write_snapshot(&conn, &page_id, &content, chars)?))
+        }
+    }
+}
+
+#[tauri::command]
+pub fn list_templates(state: State<'_, DbState>) -> CmdResult<Vec<PageTemplate>> {
+    let conn = lock(&state)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, name, icon, content_json, created_at FROM templates
+             ORDER BY created_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            let content_json: String = row.get(3)?;
+            Ok(PageTemplate {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                icon: row.get(2)?,
+                content: serde_json::from_str(&content_json)
+                    .unwrap_or(serde_json::Value::Null),
+                created_at: row.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTemplateInput {
+    pub name: String,
+    pub icon: Option<String>,
+    pub content: serde_json::Value,
+}
+
+#[tauri::command]
+pub fn save_template(
+    state: State<'_, DbState>,
+    input: SaveTemplateInput,
+) -> CmdResult<PageTemplate> {
+    let conn = lock(&state)?;
+    let template = PageTemplate {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: input.name,
+        icon: input.icon,
+        content: input.content,
+        created_at: now_ms(),
+    };
+    conn.execute(
+        "INSERT INTO templates (id, name, icon, content_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            template.id,
+            template.name,
+            template.icon,
+            template.content.to_string(),
+            template.created_at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(template)
+}
+
+#[tauri::command]
+pub fn delete_template(state: State<'_, DbState>, id: String) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    conn.execute("DELETE FROM templates WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
     Ok(())
 }

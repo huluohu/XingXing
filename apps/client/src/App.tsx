@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Archive,
   Calendar,
   Check,
+  Download,
+  FileDown,
+  History,
+  LayoutTemplate,
   ChevronUp,
   Clock,
   Database,
@@ -30,19 +35,38 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Backlink, PageMeta, Storage, Workspace } from "@xingxing/core";
+import type {
+  Backlink,
+  PageMeta,
+  PageTemplate,
+  PageVersion,
+  PageVersionMeta,
+  Storage,
+  Workspace,
+} from "@xingxing/core";
 import { IdbStorage } from "./storage/idb";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
 import EditorPane from "./components/EditorPane";
 import SearchPalette from "./components/SearchPalette";
 import DatabaseView from "./components/DatabaseView";
+import { contentToHtml } from "./io/markdown";
+import { BUILTIN_TEMPLATES } from "./io/templates";
+import {
+  downloadBlob,
+  exportPage,
+  exportWorkspace,
+  filesToEntries,
+  importEntries,
+  importZipFile,
+  type ImportReport,
+} from "./io/transfer";
 
 const storage: Storage = isTauri() ? new TauriStorage() : new IdbStorage();
 // 测试/诊断钩子：脚本量测搜索性能与索引状态用
 (window as unknown as { __xxStorage?: Storage }).__xxStorage = storage;
 
-type RailPanel = "outline" | "backlinks" | null;
+type RailPanel = "outline" | "backlinks" | "history" | null;
 
 type ThemeChoice = "system" | "light" | "dark" | "warm" | "eye";
 type ResolvedTheme = Exclude<ThemeChoice, "system">;
@@ -263,6 +287,18 @@ export default function App() {
   );
   const [tagDraft, setTagDraft] = useState("");
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
+  /* M1c：版本历史 / 模板 / 导入导出 */
+  const [versions, setVersions] = useState<PageVersionMeta[]>([]);
+  const [versionPreview, setVersionPreview] = useState<PageVersion | null>(null);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [userTemplates, setUserTemplates] = useState<PageTemplate[]>([]);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importReport, setImportReport] = useState<ImportReport | null>(null);
+  const [saveTplName, setSaveTplName] = useState<string | null>(null);
+  const [docEpoch, setDocEpoch] = useState(0);
+  const importMdRef = useRef<HTMLInputElement>(null);
+  const importDirRef = useRef<HTMLInputElement>(null);
+  const importZipRef = useRef<HTMLInputElement>(null);
   const coverFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -525,6 +561,136 @@ export default function App() {
     setDrawerOpen(false);
   };
 
+  /* ---------- M1c 导入导出 / 版本 / 模板 ---------- */
+
+  const doExportPage = async (format: "md" | "html") => {
+    if (!selected) return;
+    await flushDoc();
+    await exportPage(storage, selected, pages, format);
+    showToast(`已导出「${selected.title || "无标题"}.${format}」`);
+  };
+
+  const doExportWorkspace = async () => {
+    if (!workspace) return;
+    await flushDoc();
+    const { blob, filename, pageCount } = await exportWorkspace(
+      storage,
+      workspace.name,
+      pages,
+    );
+    downloadBlob(blob, filename);
+    showToast(`已导出工作区（${pageCount} 页）`);
+  };
+
+  const finishImport = async (report: ImportReport) => {
+    setImportOpen(false);
+    setImportReport(report);
+    await reloadPages();
+  };
+
+  const onImportFiles = async (files: File[], kind: "md" | "dir" | "zip") => {
+    if (!workspace || files.length === 0) return;
+    try {
+      const report =
+        kind === "zip"
+          ? await importZipFile(storage, workspace.id, files[0], pages)
+          : await importEntries(
+              storage,
+              workspace.id,
+              await filesToEntries(files),
+              pages,
+            );
+      await finishImport(report);
+    } catch (err) {
+      setImportOpen(false);
+      setImportReport({
+        createdPages: 0,
+        createdDatabases: 0,
+        createdRows: 0,
+        failed: [
+          {
+            name: files[0]?.name ?? "导入文件",
+            reason: err instanceof Error ? err.message : String(err),
+          },
+        ],
+        skipped: [],
+        details: [],
+      });
+    }
+  };
+
+  const openHistory = async () => {
+    if (!selected) return;
+    await flushDoc();
+    setRailPanel("history");
+    setVersions(await storage.listVersions(selected.id));
+  };
+
+  const restoreVersion = async (version: PageVersion) => {
+    if (!selected) return;
+    await flushDoc();
+    await storage.createVersion(selected.id); // 恢复前自动备份当前
+    await storage.savePageDoc({
+      pageId: selected.id,
+      content: version.content,
+      yjsState: null,
+      updatedAt: Date.now(),
+    });
+    setDocContent(version.content);
+    setDocEpoch((v) => v + 1);
+    setPageStats({ ...computeStats(version.content), docUpdatedAt: Date.now() });
+    setVersionPreview(null);
+    setVersions(await storage.listVersions(selected.id));
+    showToast("已恢复到该版本（恢复前内容已备份）");
+  };
+
+  const openTemplates = async () => {
+    setUserTemplates(await storage.listTemplates());
+    setTemplatesOpen(true);
+  };
+
+  const createFromTemplate = async (
+    title: string,
+    icon: string | null,
+    content: unknown,
+  ) => {
+    if (!workspace) return;
+    const dateStr = new Date().toLocaleDateString("zh-CN", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+    const page = await storage.createPage({
+      workspaceId: workspace.id,
+      parentId: null,
+      title: title.replace("{date}", dateStr),
+    });
+    if (icon) await storage.updatePage(page.id, { icon });
+    await storage.savePageDoc({
+      pageId: page.id,
+      content: structuredClone(content),
+      yjsState: null,
+      updatedAt: Date.now(),
+    });
+    setPages((prev) => [...prev, { ...page, icon }]);
+    setTemplatesOpen(false);
+    setSelectedId(page.id);
+    setDrawerOpen(false);
+  };
+
+  const saveAsTemplate = async () => {
+    if (!selected || saveTplName === null) return;
+    await flushDoc();
+    const doc = await storage.getPageDoc(selected.id);
+    await storage.saveTemplate({
+      name: saveTplName.trim() || selected.title || "未命名模板",
+      icon: selected.icon,
+      content: doc?.content ?? [],
+    });
+    setSaveTplName(null);
+    showToast("已存为模板");
+  };
+
   const reloadPages = useCallback(async () => {
     if (!workspace) return;
     setPages(await storage.listPages(workspace.id));
@@ -758,6 +924,15 @@ export default function App() {
           </button>
           <button className="foot-row" onClick={() => void createDatabase()}>
             <Database size={16} strokeWidth={1.8} /> 新建数据库
+          </button>
+          <button className="foot-row" onClick={() => void openTemplates()}>
+            <LayoutTemplate size={16} strokeWidth={1.8} /> 模板
+          </button>
+          <button className="foot-row" onClick={() => setImportOpen(true)}>
+            <Download size={16} strokeWidth={1.8} /> 导入
+          </button>
+          <button className="foot-row" onClick={() => void doExportWorkspace()}>
+            <Archive size={16} strokeWidth={1.8} /> 导出工作区
           </button>
           <button className="foot-row" onClick={() => setTrashOpen(true)}>
             <Trash2 size={16} strokeWidth={1.8} /> 回收站
@@ -1107,7 +1282,7 @@ export default function App() {
                 )}
               </div>
               <EditorPane
-                key={selected.id}
+                key={`${selected.id}-${docEpoch}`}
                 dark={resolvedTheme === "dark"}
                 pageId={selected.id}
                 pages={pages}
@@ -1144,7 +1319,13 @@ export default function App() {
       {selected && railPanel && (
         <aside className="side-panel">
           <div className="panel-head">
-            <h3>{railPanel === "outline" ? "大纲" : "反向链接"}</h3>
+            <h3>
+              {railPanel === "outline"
+                ? "大纲"
+                : railPanel === "history"
+                  ? "版本历史"
+                  : "反向链接"}
+            </h3>
             <button
               className="panel-close"
               aria-label="关闭面板"
@@ -1158,10 +1339,50 @@ export default function App() {
               ? headings.length > 0
                 ? `共 ${headings.length} 个标题`
                 : "暂无标题"
-              : `${backlinks.length} 个页面引用本页`}
+              : railPanel === "history"
+                ? `共 ${versions.length} 个版本 · 保存时自动打版`
+                : `${backlinks.length} 个页面引用本页`}
           </div>
           <div className="panel-body">
-            {railPanel === "outline" ? (
+            {railPanel === "history" ? (
+              versions.length === 0 ? (
+                <div className="panel-empty">
+                  <div className="tile">
+                    <History size={20} strokeWidth={1.7} />
+                  </div>
+                  <p>还没有版本。编辑并保存后会自动打版，之后每次大改或间隔五分钟再留一版。</p>
+                </div>
+              ) : (
+                <div className="version-list">
+                  {versions.map((v, i) => {
+                    const older = versions[i + 1];
+                    const diff = older ? v.chars - older.chars : null;
+                    return (
+                      <button
+                        key={v.id}
+                        className="version-item"
+                        onClick={() =>
+                          void storage
+                            .getVersion(v.id)
+                            .then((full) => full && setVersionPreview(full))
+                        }
+                      >
+                        <span className="v-time">{formatTime(v.createdAt)}</span>
+                        <span className="v-meta">
+                          {v.chars.toLocaleString("zh-CN")} 字
+                          {diff !== null && diff !== 0 && (
+                            <span className={diff > 0 ? "v-diff up" : "v-diff down"}>
+                              {diff > 0 ? ` +${diff}` : ` ${diff}`}
+                            </span>
+                          )}
+                          {i === 0 && <span className="v-current">最新</span>}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )
+            ) : railPanel === "outline" ? (
               headings.length === 0 ? (
                 <div className="panel-empty">
                   <div className="tile">
@@ -1294,6 +1515,16 @@ export default function App() {
           onClick={() => setRailPanel(railPanel === "backlinks" ? null : "backlinks")}
         >
           <Link2 size={19} strokeWidth={1.9} />
+        </button>
+        <button
+          className={railPanel === "history" ? "active" : ""}
+          aria-label="版本历史"
+          data-tooltip="版本历史"
+          onClick={() =>
+            railPanel === "history" ? setRailPanel(null) : void openHistory()
+          }
+        >
+          <History size={19} strokeWidth={1.9} />
         </button>
       </nav>
       )}
@@ -1455,6 +1686,38 @@ export default function App() {
           >
             <FileText size={15} /> 复制页面标题
           </button>
+          <button
+            onClick={() => {
+              setTopMenu(null);
+              void openHistory();
+            }}
+          >
+            <History size={15} /> 版本历史
+          </button>
+          <button
+            onClick={() => {
+              setTopMenu(null);
+              void doExportPage("md");
+            }}
+          >
+            <FileDown size={15} /> 导出 Markdown
+          </button>
+          <button
+            onClick={() => {
+              setTopMenu(null);
+              void doExportPage("html");
+            }}
+          >
+            <FileDown size={15} /> 导出 HTML
+          </button>
+          <button
+            onClick={() => {
+              setTopMenu(null);
+              setSaveTplName(selected.title || "");
+            }}
+          >
+            <LayoutTemplate size={15} /> 存为模板
+          </button>
           <div className="menu-sep" />
           <button
             className="danger"
@@ -1465,6 +1728,252 @@ export default function App() {
           >
             <Trash2 size={15} /> 删除页面
           </button>
+        </div>
+      )}
+
+
+      {/* 导入：MD 文件 / 文件夹 / Notion 导出包 */}
+      {importOpen && (
+        <div className="modal-backdrop" onClick={() => setImportOpen(false)}>
+          <div className="modal import-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>导入</h3>
+            <p>把已有笔记带进来。导入后会给一份对账报告，成功、失败、跳过逐项列明。</p>
+            <div className="import-options">
+              <button onClick={() => importMdRef.current?.click()}>
+                <FileText size={18} strokeWidth={1.8} />
+                <span>
+                  <strong>Markdown 文件</strong>
+                  <small>可多选，首个一级标题作页名</small>
+                </span>
+              </button>
+              <button onClick={() => importDirRef.current?.click()}>
+                <Archive size={18} strokeWidth={1.8} />
+                <span>
+                  <strong>Markdown 文件夹</strong>
+                  <small>按目录结构建页面树</small>
+                </span>
+              </button>
+              <button onClick={() => importZipRef.current?.click()}>
+                <Download size={18} strokeWidth={1.8} />
+                <span>
+                  <strong>Notion 导出包</strong>
+                  <small>ZIP 内的 MD 建页、CSV 建数据库</small>
+                </span>
+              </button>
+            </div>
+            <div className="modal-actions">
+              <button className="ghost-btn" onClick={() => setImportOpen(false)}>
+                取消
+              </button>
+            </div>
+            <input
+              ref={importMdRef}
+              type="file"
+              accept=".md,text/markdown"
+              multiple
+              hidden
+              aria-label="选择 Markdown 文件"
+              onChange={(e) => {
+                void onImportFiles([...(e.target.files ?? [])], "md");
+                e.target.value = "";
+              }}
+            />
+            <input
+              ref={importDirRef}
+              type="file"
+              multiple
+              hidden
+              aria-label="选择 Markdown 文件夹"
+              {...({ webkitdirectory: "" } as Record<string, string>)}
+              onChange={(e) => {
+                void onImportFiles([...(e.target.files ?? [])], "dir");
+                e.target.value = "";
+              }}
+            />
+            <input
+              ref={importZipRef}
+              type="file"
+              accept=".zip,application/zip"
+              hidden
+              aria-label="选择 Notion 导出包"
+              onChange={(e) => {
+                void onImportFiles([...(e.target.files ?? [])], "zip");
+                e.target.value = "";
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* 导入对账报告 */}
+      {importReport && (
+        <div className="modal-backdrop" onClick={() => setImportReport(null)}>
+          <div className="modal report-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>导入完成</h3>
+            <div className="report-stats">
+              <span>
+                <strong>{importReport.createdPages}</strong> 页
+              </span>
+              <span>
+                <strong>{importReport.createdDatabases}</strong> 个数据库
+              </span>
+              <span>
+                <strong>{importReport.createdRows}</strong> 行
+              </span>
+              <span>
+                <strong>{importReport.failed.length}</strong> 失败
+              </span>
+              <span>
+                <strong>{importReport.skipped.length}</strong> 跳过
+              </span>
+            </div>
+            <div className="report-list">
+              {importReport.details.map((d, i) => (
+                <div key={`d${i}`} className="report-row ok">
+                  ✓ {d}
+                </div>
+              ))}
+              {importReport.failed.map((f, i) => (
+                <div key={`f${i}`} className="report-row fail">
+                  ✗ {f.name} —— {f.reason}
+                </div>
+              ))}
+              {importReport.skipped.map((f, i) => (
+                <div key={`s${i}`} className="report-row skip">
+                  – {f.name} —— {f.reason}
+                </div>
+              ))}
+            </div>
+            <div className="modal-actions">
+              <button className="primary-btn" onClick={() => setImportReport(null)}>
+                完成
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 模板库 */}
+      {templatesOpen && (
+        <div className="modal-backdrop" onClick={() => setTemplatesOpen(false)}>
+          <div className="modal templates-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>模板</h3>
+            <p>选一个模板新建页面，内容已备好结构，改成你的就行。</p>
+            <div className="template-grid">
+              {BUILTIN_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  className="template-card"
+                  onClick={() =>
+                    void createFromTemplate(tpl.title, tpl.icon, tpl.blocks())
+                  }
+                >
+                  <span className="tpl-icon">{tpl.icon}</span>
+                  <strong>{tpl.name}</strong>
+                  <small>{tpl.desc}</small>
+                </button>
+              ))}
+              {userTemplates.map((tpl) => (
+                <div key={tpl.id} className="template-card-wrap">
+                  <button
+                    className="template-card"
+                    onClick={() =>
+                      void createFromTemplate(tpl.name, tpl.icon, tpl.content)
+                    }
+                  >
+                    <span className="tpl-icon">{tpl.icon ?? "📄"}</span>
+                    <strong>{tpl.name}</strong>
+                    <small>我的模板 · {formatTime(tpl.createdAt)}</small>
+                  </button>
+                  <button
+                    className="tpl-delete"
+                    aria-label={`删除模板 ${tpl.name}`}
+                    title="删除模板"
+                    onClick={() =>
+                      void storage
+                        .deleteTemplate(tpl.id)
+                        .then(() => storage.listTemplates())
+                        .then(setUserTemplates)
+                    }
+                  >
+                    <Trash2 size={14} strokeWidth={1.8} />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="modal-actions">
+              <button className="ghost-btn" onClick={() => setTemplatesOpen(false)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 存为模板 */}
+      {saveTplName !== null && (
+        <div className="modal-backdrop" onClick={() => setSaveTplName(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>存为模板</h3>
+            <p>当前页内容存入模板库，之后从「模板」一键新建同结构页面。</p>
+            <input
+              className="tpl-name-input"
+              aria-label="模板名称"
+              value={saveTplName}
+              autoFocus
+              onChange={(e) => setSaveTplName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  void saveAsTemplate();
+                }
+              }}
+            />
+            <div className="modal-actions">
+              <button className="ghost-btn" onClick={() => setSaveTplName(null)}>
+                取消
+              </button>
+              <button className="primary-btn" onClick={() => void saveAsTemplate()}>
+                保存模板
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 版本预览（只读） */}
+      {versionPreview && (
+        <div className="modal-backdrop" onClick={() => setVersionPreview(null)}>
+          <div className="modal version-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>
+              {versionPreview.title || "无标题"}
+              <span className="version-when">
+                {formatTime(versionPreview.createdAt)} ·{" "}
+                {versionPreview.chars.toLocaleString("zh-CN")} 字
+              </span>
+            </h3>
+            <div
+              className="version-preview"
+              dangerouslySetInnerHTML={{
+                __html:
+                  contentToHtml(versionPreview.content, {
+                    pageTitle: (id) =>
+                      pages.find((p) => p.id === id && p.deletedAt === null)
+                        ?.title ?? null,
+                  }) || "<p>（空内容）</p>",
+              }}
+            />
+            <div className="modal-actions">
+              <button className="ghost-btn" onClick={() => setVersionPreview(null)}>
+                关闭
+              </button>
+              <button
+                className="primary-btn"
+                onClick={() => void restoreVersion(versionPreview)}
+              >
+                恢复此版本
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

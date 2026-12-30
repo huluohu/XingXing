@@ -38,6 +38,12 @@ pub fn run() {
             storage::create_row,
             storage::update_row_values,
             storage::reorder_rows,
+            storage::list_versions,
+            storage::get_version,
+            storage::create_version,
+            storage::list_templates,
+            storage::save_template,
+            storage::delete_template,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

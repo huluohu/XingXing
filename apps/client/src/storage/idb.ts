@@ -10,6 +10,9 @@ import {
   type PageDoc,
   type PageMeta,
   type PagePatch,
+  type PageTemplate,
+  type PageVersion,
+  type PageVersionMeta,
   type SearchHit,
   type Storage,
   type Workspace,
@@ -82,7 +85,7 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  * - 首次建索引走 Web Worker 全量算，主线程只写库；之后保存/改名/删除增量更新单页。
  */
 const DB_NAME = "xingxing";
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 interface TermRecord {
   term: string;
@@ -120,6 +123,14 @@ export class IdbStorage implements Storage {
             keyPath: "rowPageId",
           });
           rowValues.createIndex("by-database", "databaseId");
+        }
+        if (oldVersion < 5) {
+          // 版本历史（M1c）：快照含内容，按页索引；模板：用户存的模板
+          const versions = db.createObjectStore("page_versions", {
+            keyPath: "id",
+          });
+          versions.createIndex("by-page", "pageId");
+          db.createObjectStore("templates", { keyPath: "id" });
         }
         if (oldVersion < 3) {
           // 双链关系表：source 页正文引用 target 页（保存时提取维护）
@@ -578,13 +589,18 @@ export class IdbStorage implements Storage {
 
   async purgePage(id: string): Promise<void> {
     const tx = this.store.transaction(
-      ["pages", "docs", "page_links", "databases", "row_values"],
+      ["pages", "docs", "page_links", "databases", "row_values", "page_versions"],
       "readwrite",
     );
     await tx.objectStore("pages").delete(id);
     await tx.objectStore("docs").delete(id);
     await tx.objectStore("databases").delete(id);
     await tx.objectStore("row_values").delete(id);
+    const versionKeys = (await tx
+      .objectStore("page_versions")
+      .index("by-page")
+      .getAllKeys(id)) as string[];
+    for (const key of versionKeys) void tx.objectStore("page_versions").delete(key);
     const linkStore = tx.objectStore("page_links");
     for (const index of ["by-source", "by-target"] as const) {
       const keys = (await linkStore.index(index).getAllKeys(id)) as string[];
@@ -602,6 +618,120 @@ export class IdbStorage implements Storage {
     await this.store.put("docs", doc);
     this.scheduleReindex(doc.pageId);
     await this.refreshLinks(doc.pageId, doc.content);
+    await this.maybeSnapshot(doc.pageId, doc.content);
+  }
+
+  /* ---------- 版本历史 + 模板（M1c） ---------- */
+
+  /** 正文字数（不含空白），快照节流与列表展示共用。 */
+  private contentChars(content: unknown): number {
+    let chars = 0;
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) return node.forEach(walk);
+      if (node && typeof node === "object") {
+        const o = node as Record<string, unknown>;
+        if (typeof o.text === "string") chars += o.text.replace(/\s/g, "").length;
+        if (o.content) walk(o.content);
+        if (o.rows) walk(o.rows);
+        if (o.cells) walk(o.cells);
+        if (o.children) walk(o.children);
+      }
+    };
+    walk(content);
+    return chars;
+  }
+
+  /**
+   * 节流快照：距上一版 ≥5 分钟、或字数变化 ≥20% 且 ≥200 字才打一版，
+   * 避免每次自动保存都堆版本；每页保留最近 50 版。
+   */
+  private async maybeSnapshot(pageId: string, content: unknown): Promise<void> {
+    const versions = await this.listVersions(pageId);
+    const latest = versions[0];
+    const chars = this.contentChars(content);
+    if (latest) {
+      const aged = Date.now() - latest.createdAt >= 5 * 60 * 1000;
+      const delta = Math.abs(chars - latest.chars);
+      const bigChange = delta >= 200 && delta >= latest.chars * 0.2;
+      if (!aged && !bigChange) return;
+      if (chars === latest.chars && !aged) return;
+    }
+    await this.writeSnapshot(pageId, content, chars);
+  }
+
+  private async writeSnapshot(
+    pageId: string,
+    content: unknown,
+    chars: number,
+  ): Promise<PageVersionMeta> {
+    const page = (await this.store.get("pages", pageId)) as
+      | PageMeta
+      | undefined;
+    const version: PageVersion = {
+      id: newId(),
+      pageId,
+      title: page?.title ?? "",
+      chars,
+      createdAt: Date.now(),
+      content: structuredClone(content),
+    };
+    await this.store.put("page_versions", version);
+    const all = await this.listVersions(pageId);
+    for (const old of all.slice(50)) {
+      await this.store.delete("page_versions", old.id);
+    }
+    const { content: _content, ...meta } = version;
+    return meta;
+  }
+
+  async listVersions(pageId: string): Promise<PageVersionMeta[]> {
+    const rows = (await this.store.getAllFromIndex(
+      "page_versions",
+      "by-page",
+      pageId,
+    )) as PageVersion[];
+    return rows
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(({ content: _content, ...meta }) => meta);
+  }
+
+  async getVersion(versionId: string): Promise<PageVersion | null> {
+    return (
+      ((await this.store.get("page_versions", versionId)) as
+        | PageVersion
+        | undefined) ?? null
+    );
+  }
+
+  async createVersion(pageId: string): Promise<PageVersionMeta | null> {
+    const doc = await this.getPageDoc(pageId);
+    if (!doc) return null;
+    return this.writeSnapshot(pageId, doc.content, this.contentChars(doc.content));
+  }
+
+  async listTemplates(): Promise<PageTemplate[]> {
+    const rows = (await this.store.getAll("templates")) as PageTemplate[];
+    return rows.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async saveTemplate(input: {
+    name: string;
+    icon: string | null;
+    content: unknown;
+  }): Promise<PageTemplate> {
+    const template: PageTemplate = {
+      id: newId(),
+      name: input.name,
+      icon: input.icon,
+      content: structuredClone(input.content),
+      createdAt: Date.now(),
+    };
+    await this.store.put("templates", template);
+    return template;
+  }
+
+  async deleteTemplate(id: string): Promise<void> {
+    await this.store.delete("templates", id);
   }
 
   /* ---------- 数据库（M1b） ---------- */

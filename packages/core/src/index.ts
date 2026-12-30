@@ -243,6 +243,47 @@ export interface Storage {
   ): Promise<void>;
   /** 行手动排序：按给定顺序重写 sortOrder。 */
   reorderRows(databaseId: string, orderedRowIds: string[]): Promise<void>;
+
+  /* ---------- 版本历史 + 模板（M1c） ---------- */
+
+  /**
+   * 版本列表（新→旧）。快照由实现内部在 savePageDoc 时节流生成：
+   * 同页距上一版 ≥5 分钟、或字数变化 ≥20% 且 ≥200 字时打一版，
+   * 每页保留最近 50 版。
+   */
+  listVersions(pageId: string): Promise<PageVersionMeta[]>;
+  /** 读某一版的完整内容（预览/恢复用）。 */
+  getVersion(versionId: string): Promise<PageVersion | null>;
+  /** 强制以当前文档打一版快照（恢复前备份用）；无文档返回 null。 */
+  createVersion(pageId: string): Promise<PageVersionMeta | null>;
+
+  /** 用户模板列表（内置模板在前端，不落库）。 */
+  listTemplates(): Promise<PageTemplate[]>;
+  saveTemplate(input: { name: string; icon: string | null; content: unknown }): Promise<PageTemplate>;
+  deleteTemplate(id: string): Promise<void>;
+}
+
+/** 版本快照元数据（列表用，不含内容）。 */
+export interface PageVersionMeta {
+  id: string;
+  pageId: string;
+  title: string;
+  /** 快照正文字数（不含空白）。 */
+  chars: number;
+  createdAt: number;
+}
+
+export interface PageVersion extends PageVersionMeta {
+  content: unknown;
+}
+
+/** 用户存的页面模板（内容为 BlockNote 文档 JSON）。 */
+export interface PageTemplate {
+  id: string;
+  name: string;
+  icon: string | null;
+  content: unknown;
+  createdAt: number;
 }
 
 /** 搜索命中：高亮区间相对 title / snippet 字符串。 */

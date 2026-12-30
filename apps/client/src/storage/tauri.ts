@@ -8,6 +8,9 @@ import type {
   PageDoc,
   PageMeta,
   PagePatch,
+  PageTemplate,
+  PageVersion,
+  PageVersionMeta,
   SearchHit,
   Storage,
   Workspace,
@@ -180,6 +183,31 @@ export class TauriStorage implements Storage {
     orderedRowIds: string[],
   ): Promise<void> {
     await invoke("reorder_rows", { databaseId, orderedRowIds });
+  }
+
+  /* ---------- 版本历史 + 模板（M1c，Rust 侧节流快照） ---------- */
+
+  listVersions(pageId: string): Promise<PageVersionMeta[]> {
+    return invoke("list_versions", { pageId });
+  }
+  getVersion(versionId: string): Promise<PageVersion | null> {
+    return invoke("get_version", { versionId });
+  }
+  createVersion(pageId: string): Promise<PageVersionMeta | null> {
+    return invoke("create_version", { pageId });
+  }
+  listTemplates(): Promise<PageTemplate[]> {
+    return invoke("list_templates");
+  }
+  saveTemplate(input: {
+    name: string;
+    icon: string | null;
+    content: unknown;
+  }): Promise<PageTemplate> {
+    return invoke("save_template", { input });
+  }
+  async deleteTemplate(id: string): Promise<void> {
+    await invoke("delete_template", { id });
   }
 
   async getBacklinks(pageId: string): Promise<Backlink[]> {
