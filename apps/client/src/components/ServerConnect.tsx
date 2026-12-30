@@ -1,8 +1,11 @@
-// 连接服务端对话框：填服务器地址 + 登录/注册，选服务端工作区后进入联机模式。
-// 单机数据不动；断开连接回到本地工作区（绑定合并在 M2b）。
+// 连接/绑定服务端对话框（M2b）：
+// - 打开服务端工作区：多端同一份数据，本地工作区原样保留。
+// - 绑定本地工作区：本地全部页面/数据库/版本/模板上行合并（同 id 保留、
+//   冲突生成副本并报告），之后本地成为同步镜像，解绑照常单机。
 import { useState } from "react";
-import { Cloud, LogOut, Server } from "lucide-react";
+import { Cloud, Link2, LogOut, Server, Unlink } from "lucide-react";
 import {
+  ApiStorage,
   authToServer,
   clearServerSession,
   normalizeBaseUrl,
@@ -10,6 +13,25 @@ import {
   type ServerSession,
   type ServerWorkspace,
 } from "../storage/api";
+import { IdbStorage } from "../storage/idb";
+import { LinkedStorage } from "../storage/linked";
+import { collectLocalWorkspace } from "../sync/bind";
+
+interface Pending {
+  baseUrl: string;
+  email: string;
+  accessToken: string;
+  refreshToken: string;
+  workspaces: ServerWorkspace[];
+}
+
+interface BindReport {
+  created: number;
+  skipped: number;
+  conflicts: { id: string; title: string; copyId: string }[];
+  templatesCreated: number;
+  templatesSkipped: number;
+}
 
 export default function ServerConnect({
   session,
@@ -27,22 +49,17 @@ export default function ServerConnect({
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState<{
-    baseUrl: string;
-    email: string;
-    accessToken: string;
-    refreshToken: string;
-    workspaces: ServerWorkspace[];
-  } | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [report, setReport] = useState<BindReport | null>(null);
 
-  const enter = (workspaceId: string, p = pending) => {
-    if (!p) return;
+  const enter = (workspaceId: string, p: Pending, bound = false) => {
     saveServerSession({
       baseUrl: p.baseUrl,
       email: p.email,
       accessToken: p.accessToken,
       refreshToken: p.refreshToken,
       workspaceId,
+      bound,
     });
     location.reload();
   };
@@ -61,15 +78,13 @@ export default function ServerConnect({
         email.trim(),
         password,
       );
-      const p = {
+      setPending({
         baseUrl: url,
         email: email.trim(),
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken,
         workspaces,
-      };
-      if (workspaces.length === 1) enter(workspaces[0].id, p);
-      else setPending(p);
+      });
     } catch (e) {
       setError(
         e instanceof Error
@@ -81,6 +96,68 @@ export default function ServerConnect({
     } finally {
       setBusy(false);
     }
+  };
+
+  /** 绑定：本地全量上行合并到目标工作区，报告出来再进联机。 */
+  const bind = async (ws: ServerWorkspace) => {
+    if (!pending) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const local = new IdbStorage();
+      await local.init();
+      const { payload } = await collectLocalWorkspace(local);
+      const candidate: ServerSession = {
+        baseUrl: pending.baseUrl,
+        email: pending.email,
+        accessToken: pending.accessToken,
+        refreshToken: pending.refreshToken,
+        workspaceId: ws.id,
+        bound: true,
+      };
+      const api = new ApiStorage(candidate);
+      const result = await api.importWorkspace(payload);
+      // 本地镜像工作区记录切到服务端 id：解绑后继续用这份
+      await local.mirrorWorkspace({
+        id: ws.id,
+        name: ws.name,
+        createdAt: ws.createdAt,
+        updatedAt: Date.now(),
+        syncState: "linked",
+        serverUrl: pending.baseUrl,
+      });
+      saveServerSession(candidate);
+      setReport(result);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "绑定失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 解绑：先全量镜像落本地，再断开；服务端数据不删，本地照常单机。 */
+  const unbind = async () => {
+    if (!session) return;
+    setBusy(true);
+    try {
+      const linked = new LinkedStorage(session);
+      await linked.init();
+      await linked.mirrorAll();
+      const local = new IdbStorage();
+      await local.init();
+      const ws = await local.getWorkspace();
+      if (ws) {
+        await local.mirrorWorkspace({
+          ...ws,
+          syncState: "local",
+          serverUrl: null,
+        });
+      }
+    } catch {
+      /* 镜像失败也允许解绑，本地已有逐页镜像兜底 */
+    }
+    clearServerSession();
+    location.reload();
   };
 
   const disconnect = async () => {
@@ -103,38 +180,89 @@ export default function ServerConnect({
         onClick={(e) => e.stopPropagation()}
       >
         <h3>
-          <Server size={17} strokeWidth={1.8} /> 连接服务端
+          <Server size={17} strokeWidth={1.8} /> 连接 / 绑定服务端
         </h3>
-        {session && !pending ? (
+        {report ? (
           <>
             <p>
-              已连接 {session.baseUrl}（{session.email}），当前打开的是服务端
-              工作区。断开后回到这台设备上的本地工作区，本地数据不受影响。
+              绑定完成：上行 {report.created} 页
+              {report.skipped > 0 && `，${report.skipped} 页与服务端相同已跳过`}
+              {report.templatesCreated > 0 &&
+                `，模板 ${report.templatesCreated} 个`}
+              。
+              {report.conflicts.length > 0 &&
+                `其中 ${report.conflicts.length} 页与服务端同 id 内容不同，已生成冲突副本（${report.conflicts
+                  .map((c) => c.title || "无标题")
+                  .join("、")}），服务端原页未被覆盖。`}
+            </p>
+            <p>之后本地与服务端实时同步；解绑后本地完整保留，照常单机使用。</p>
+            <div className="modal-actions">
+              <button className="primary-btn" onClick={() => location.reload()}>
+                进入同步工作区
+              </button>
+            </div>
+          </>
+        ) : session && !pending ? (
+          <>
+            <p>
+              {session.bound
+                ? `本地工作区已绑定 ${session.baseUrl}（${session.email}），改动实时同步，离线改动重连自动合并。解绑后本地数据完整保留，服务端数据不删。`
+                : `已连接 ${session.baseUrl}（${session.email}），当前打开的是服务端工作区。断开后回到这台设备上的本地工作区，本地数据不受影响。`}
             </p>
             <div className="modal-actions">
               <button className="ghost-btn" onClick={onClose}>
                 关闭
               </button>
-              <button className="danger-btn" onClick={() => void disconnect()}>
-                <LogOut size={15} strokeWidth={1.8} /> 断开连接
-              </button>
+              {session.bound ? (
+                <button
+                  className="danger-btn"
+                  disabled={busy}
+                  onClick={() => void unbind()}
+                >
+                  <Unlink size={15} strokeWidth={1.8} /> 解绑（本地保留）
+                </button>
+              ) : (
+                <button className="danger-btn" onClick={() => void disconnect()}>
+                  <LogOut size={15} strokeWidth={1.8} /> 断开连接
+                </button>
+              )}
             </div>
           </>
         ) : pending ? (
           <>
-            <p>选择要打开的服务端工作区：</p>
+            <p>
+              选择服务端工作区：直接打开，或把这台设备上的本地工作区绑定上去
+              （全部页面上行合并，不迁移、不丢数据）。
+            </p>
             <div className="connect-ws-list">
               {pending.workspaces.map((w) => (
-                <button key={w.id} onClick={() => enter(w.id)}>
-                  <Cloud size={16} strokeWidth={1.8} />
-                  <span>{w.name}</span>
-                  <small>{w.role === "owner" ? "所有者" : w.role}</small>
-                </button>
+                <div key={w.id} className="connect-ws-row">
+                  <span className="connect-ws-name">
+                    <Cloud size={16} strokeWidth={1.8} />
+                    <span>{w.name}</span>
+                    <small>{w.role === "owner" ? "所有者" : w.role}</small>
+                  </span>
+                  <button
+                    className="ghost-btn"
+                    disabled={busy}
+                    onClick={() => enter(w.id, pending)}
+                  >
+                    打开
+                  </button>
+                  <button
+                    className="primary-btn"
+                    disabled={busy}
+                    onClick={() => void bind(w)}
+                  >
+                    <Link2 size={14} strokeWidth={1.8} /> 绑定本地
+                  </button>
+                </div>
               ))}
               {pending.workspaces.length === 0 && (
                 <p className="connect-empty">这个账号还没有工作区，注册时会自动创建一个。</p>
               )}
             </div>
+            {error && <div className="connect-error">{error}</div>}
             <div className="modal-actions">
               <button className="ghost-btn" onClick={() => setPending(null)}>
                 返回
@@ -144,8 +272,8 @@ export default function ServerConnect({
         ) : (
           <>
             <p>
-              连上自托管或官方服务端后，打开的是服务端工作区，多端同一份数据。
-              本地工作区原样保留，断开即回单机。
+              连上自托管或官方服务端后可多端同步、实时协作。本地工作区可直接
+              绑定上行，同一个工作区不用迁移；不连也功能完整。
             </p>
             <label className="connect-field">
               <span>服务器地址</span>
@@ -200,7 +328,7 @@ export default function ServerConnect({
                 disabled={busy}
                 onClick={() => void submit()}
               >
-                {busy ? "连接中…" : mode === "login" ? "登录并连接" : "注册并连接"}
+                {busy ? "连接中…" : mode === "login" ? "登录" : "注册"}
               </button>
             </div>
           </>

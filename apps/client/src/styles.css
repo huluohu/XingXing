@@ -802,6 +802,50 @@ input {
   flex: none;
   margin-left: 4px;
 }
+.sync-bar.offline .sync-dot { background: #d97706; }
+.sync-bar.syncing .sync-dot {
+  background: #2563eb;
+  animation: xx-pulse 1.2s ease-in-out infinite;
+}
+@keyframes xx-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+/* 在线成员头像（顶栏，Notion 协作同款叠放） */
+.presence {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 2px;
+}
+.presence-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--xx-bg);
+  margin-left: -5px;
+}
+.presence-avatar:first-child { margin-left: 0; }
+.presence-more {
+  font-size: 11px;
+  color: var(--xx-ink-faint);
+  margin-left: 3px;
+}
+/* 协作者光标名签常显（BlockNote 上游默认折叠、active 才展开） */
+.bn-editor .bn-collaboration-cursor__base .bn-collaboration-cursor__label {
+  max-width: 20rem;
+  max-height: 1.1rem;
+  padding: 0.1rem 0.3rem;
+  top: -17px;
+  left: 0;
+  border-radius: 3px 3px 3px 0;
+  font-size: 11px;
+}
 
 /* Cmd+K 命令面板 */
 .palette-backdrop {
@@ -3580,4 +3624,18 @@ td.db-cell .db-checkbox {
 .connect-ws-list button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connect-ws-list button small { color: var(--xx-ink-faint); font-size: 12px; }
 .connect-empty { color: var(--xx-ink-soft); font-size: 13.5px; }
+.connect-ws-row {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 4px 4px 12px;
+  border: 1px solid var(--xx-border); border-radius: var(--xx-radius);
+}
+.connect-ws-name {
+  display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0;
+  font-size: 14px; color: var(--xx-ink);
+}
+.connect-ws-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connect-ws-name small { color: var(--xx-ink-faint); font-size: 12px; flex: none; }
+.connect-ws-row .ghost-btn, .connect-ws-row .primary-btn {
+  height: 32px; padding: 0 12px; font-size: 13px; flex: none;
+  display: inline-flex; align-items: center; gap: 5px;
+}
 .danger-btn { display: inline-flex; align-items: center; gap: 6px; }

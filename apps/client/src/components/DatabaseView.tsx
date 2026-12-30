@@ -131,6 +131,8 @@ interface Props {
   /** 行增删/改名后通知 App 刷新页面列表（搜索/双链/面包屑靠它）。 */
   onMutate: () => void;
   showToast: (msg: string) => void;
+  /** 元数据事件到达时递增，触发重拉（他人改了数据库/行值）。 */
+  refreshKey?: number;
 }
 
 type Pop =
@@ -146,6 +148,7 @@ export default function DatabaseView({
   onOpenRow,
   onMutate,
   showToast,
+  refreshKey = 0,
 }: Props) {
   const [def, setDef] = useState<DatabaseDef | null>(null);
   const [rows, setRows] = useState<DatabaseRow[]>([]);
@@ -168,7 +171,7 @@ export default function DatabaseView({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
 
   /* 点击空白关闭浮层（浮层内部 stopPropagation） */
   useEffect(() => {

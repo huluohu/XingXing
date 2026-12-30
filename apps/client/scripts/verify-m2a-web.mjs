@@ -63,20 +63,22 @@ try {
   await page.waitForSelector(".empty-state img");
   check("服务端托管 Web 客户端（单机空状态）", true);
 
-  await page.click("text=连接服务端");
+  await page.click("text=连接 / 绑定服务端");
   await page.waitForSelector(".connect-modal");
   await page.click("text=没有账号？注册");
   await page.fill("[aria-label='邮箱']", "web@test.dev");
   await page.fill("[aria-label='密码']", "password-web");
   await page.screenshot({ path: path.join(shots, "21-server-login.png") });
-  await page.click("text=注册并连接");
+  await page.getByRole("button", { name: "注册", exact: true }).click();
+  await page.waitForSelector(".connect-ws-row");
+  await page.click(".connect-ws-row .ghost-btn");
   await page.waitForFunction(
-    () => document.querySelector(".sync-bar")?.textContent?.includes("已连接"),
+    () => document.querySelector(".sync-bar")?.textContent?.includes("已同步"),
     { timeout: 15000 },
   );
   await page.waitForSelector(".empty-state img", { timeout: 15000 });
   const syncText = await page.textContent(".sync-bar");
-  check("注册后进入联机模式", syncText?.includes("已连接") ?? false, syncText ?? "");
+  check("注册后进入联机模式", syncText?.includes("已同步") ?? false, syncText ?? "");
 
   await page.click("text=新建第一页");
   await page.waitForSelector(".page-title");
@@ -106,11 +108,13 @@ try {
   page2.on("pageerror", (e) => console.log("PAGEERROR2", e.message));
   await page2.goto(BASE, { waitUntil: "networkidle" });
   await page2.waitForSelector(".empty-state img");
-  await page2.click("text=连接服务端");
+  await page2.click("text=连接 / 绑定服务端");
   await page2.waitForSelector(".connect-modal");
   await page2.fill("[aria-label='邮箱']", "web@test.dev");
   await page2.fill("[aria-label='密码']", "password-web");
-  await page2.click("text=登录并连接");
+  await page2.getByRole("button", { name: "登录", exact: true }).click();
+  await page2.waitForSelector(".connect-ws-row");
+  await page2.click(".connect-ws-row .ghost-btn");
   await page2.waitForSelector(".page-title", { timeout: 15000 });
   await page2.waitForTimeout(600);
   const title2 = await page2.inputValue(".page-title");

@@ -46,7 +46,13 @@ import type {
   Workspace,
 } from "@xingxing/core";
 import { IdbStorage } from "./storage/idb";
-import { ApiStorage, loadServerSession } from "./storage/api";
+import { CLIENT_ID, loadServerSession } from "./storage/api";
+import { LinkedStorage } from "./storage/linked";
+import {
+  connectEvents,
+  userColor,
+  type PresenceUser,
+} from "./sync/collab";
 import ServerConnect from "./components/ServerConnect";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
@@ -66,11 +72,9 @@ import {
 } from "./io/transfer";
 
 const serverSession = loadServerSession();
-const storage: Storage = serverSession
-  ? new ApiStorage(serverSession)
-  : isTauri()
-    ? new TauriStorage()
-    : new IdbStorage();
+const linkedStorage = serverSession ? new LinkedStorage(serverSession) : null;
+const storage: Storage =
+  linkedStorage ?? (isTauri() ? new TauriStorage() : new IdbStorage());
 // 测试/诊断钩子：脚本量测搜索性能与索引状态用
 (window as unknown as { __xxStorage?: Storage }).__xxStorage = storage;
 
@@ -111,8 +115,20 @@ const COVER_PRESETS: { id: string; name: string; css: string }[] = [
   { id: "paper", name: "宣纸", css: "linear-gradient(120deg,#fdfbf7,#e8e0d0)" },
 ];
 
-function coverStyle(cover: string | null): React.CSSProperties | undefined {
+function coverStyle(
+  cover: string | null,
+  resolvedUrl?: string | null,
+): React.CSSProperties | undefined {
   if (!cover) return undefined;
+  if (cover.startsWith("attachment:")) {
+    return resolvedUrl
+      ? {
+          backgroundImage: `url(${resolvedUrl})`,
+          backgroundSize: "cover",
+          backgroundPosition: "center",
+        }
+      : { background: "var(--xx-side)" };
+  }
   if (cover.startsWith("preset:")) {
     const preset = COVER_PRESETS.find((c) => c.id === cover.slice(7));
     return preset ? { background: preset.css } : undefined;
@@ -300,6 +316,15 @@ export default function App() {
   const [versionPreview, setVersionPreview] = useState<PageVersion | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  /* M2b 同步状态：事件连接/文档连接/离线队列/在线成员 */
+  const [eventsOnline, setEventsOnline] = useState(false);
+  const [collabOnline, setCollabOnline] = useState(false);
+  const [pendingSync, setPendingSync] = useState(
+    () => linkedStorage?.api.pendingCount() ?? 0,
+  );
+  const [presenceUsers, setPresenceUsers] = useState<PresenceUser[]>([]);
+  const [dbRefreshKey, setDbRefreshKey] = useState(0);
+  const [resolvedCover, setResolvedCover] = useState<string | null>(null);
   const [userTemplates, setUserTemplates] = useState<PageTemplate[]>([]);
   const [importOpen, setImportOpen] = useState(false);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
@@ -401,7 +426,24 @@ export default function App() {
       canvas.width = Math.round(img.naturalWidth * scale);
       canvas.height = Math.round(img.naturalHeight * scale);
       canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
-      void setPageCover(canvas.toDataURL("image/jpeg", 0.82));
+      if (linkedStorage) {
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) return;
+            void linkedStorage.api
+              .uploadAttachment(blob)
+              .then((url) => {
+                const m = url.match(/\/api\/attachments\/([^?]+)/);
+                return setPageCover(m ? `attachment:${m[1]}` : url);
+              })
+              .catch(() => showToast("封面上传失败，检查网络后重试"));
+          },
+          "image/jpeg",
+          0.82,
+        );
+      } else {
+        void setPageCover(canvas.toDataURL("image/jpeg", 0.82));
+      }
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -431,6 +473,23 @@ export default function App() {
   }, [selectedId, railPanel, saveState]);
 
   useEffect(() => {
+    const cover = pages.find((p) => p.id === selectedId)?.cover;
+    if (!cover?.startsWith("attachment:") || !linkedStorage) {
+      setResolvedCover(null);
+      return;
+    }
+    let cancelled = false;
+    void linkedStorage.api
+      .resolveAttachment(cover.slice("attachment:".length))
+      .then((url) => {
+        if (!cancelled) setResolvedCover(url);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, pages]);
+
+  useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= 720);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
@@ -457,6 +516,39 @@ export default function App() {
         .sort((a, b) => a.sortOrder - b.sortOrder)[0];
       if (first) setSelectedId(first.id);
     })();
+  }, []);
+
+  const reloadPagesRef = useRef<() => Promise<void>>(async () => {});
+  /* M2b 元数据事件：他人改页面树/数据库 → 重拉；重连 → 重放离线队列+全量镜像 */
+  useEffect(() => {
+    if (!serverSession || !linkedStorage) return;
+    linkedStorage.api.onQueueChange = setPendingSync;
+    const disconnect = connectEvents(serverSession, CLIENT_ID, {
+      onStatus: (online) => {
+        setEventsOnline(online);
+        if (online) {
+          void linkedStorage.api.flushQueue();
+          void linkedStorage.mirrorAll();
+        }
+      },
+      onEvent: (event) => {
+        if (event.type === "presence" && event.users) {
+          setPresenceUsers(
+            event.users.map((u) => ({
+              id: u.id,
+              name: u.name || u.email.split("@")[0],
+              color: userColor(u.email),
+            })),
+          );
+        }
+        if (event.type === "meta" && event.origin !== CLIENT_ID) {
+          void reloadPagesRef.current();
+          setDbRefreshKey((v) => v + 1);
+        }
+      },
+    });
+    return disconnect;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /* ---------- 选中页面时加载文档 ---------- */
@@ -639,6 +731,17 @@ export default function App() {
     if (!selected) return;
     await flushDoc();
     await storage.createVersion(selected.id); // 恢复前自动备份当前
+    if (linkedStorage) {
+      window.dispatchEvent(
+        new CustomEvent("xx-restore-doc", {
+          detail: { pageId: selected.id, content: version.content },
+        }),
+      );
+      setVersionPreview(null);
+      setVersions(await storage.listVersions(selected.id));
+      showToast("已恢复到该版本（恢复前内容已备份）");
+      return;
+    }
     await storage.savePageDoc({
       pageId: selected.id,
       content: version.content,
@@ -704,6 +807,7 @@ export default function App() {
     if (!workspace) return;
     setPages(await storage.listPages(workspace.id));
   }, [workspace]);
+  reloadPagesRef.current = reloadPages;
 
   const renamePage = async (id: string, title: string) => {
     setPages((prev) => prev.map((p) => (p.id === id ? { ...p, title } : p)));
@@ -818,14 +922,14 @@ export default function App() {
         <div className="workspace-head">
           <button
             className="workspace-main"
-            title={serverSession ? "服务端工作区" : "本地工作区"}
+            title={serverSession ? (serverSession.bound ? "已绑定服务端 · 本地与服务端实时同步" : "服务端工作区") : "本地工作区"}
             onClick={() => setConnectOpen(true)}
           >
             <img src="/icon-512.png" alt="狌狌" />
             <span className="workspace-text">
               <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
               <span className="workspace-sub">
-                {serverSession ? "服务端工作区" : "本地工作区"}
+                {serverSession ? (serverSession.bound ? "已绑定 · 实时同步" : "服务端工作区") : "本地工作区"}
               </span>
             </span>
             <span className="ws-switch">
@@ -965,20 +1069,36 @@ export default function App() {
           </button>
           <button className="foot-row" onClick={() => setConnectOpen(true)}>
             <Cloud size={16} strokeWidth={1.8} />{" "}
-            {serverSession ? "服务器工作区" : "连接服务端"}
+            {serverSession
+              ? serverSession.bound
+                ? "已绑定服务端"
+                : "服务器工作区"
+              : "连接 / 绑定服务端"}
           </button>
           <div
-            className="sync-bar"
+            className={
+              "sync-bar" +
+              (serverSession && !eventsOnline ? " offline" : "") +
+              (serverSession && eventsOnline && pendingSync > 0 ? " syncing" : "")
+            }
             title={
               serverSession
-                ? `已连接 ${serverSession.baseUrl}`
+                ? `${serverSession.baseUrl} · ${serverSession.email}`
                 : "单机模式：不注册、不联网，功能完整"
             }
           >
             <span className="sync-dot" />
-            {serverSession
-              ? `已连接 ${new URL(serverSession.baseUrl).host}`
-              : "数据只在这台设备"}
+            {!serverSession
+              ? "本地工作区 · 数据只在这台设备"
+              : !eventsOnline
+                ? pendingSync > 0
+                  ? `离线 · ${pendingSync} 项待同步`
+                  : "离线 · 改动保存在本地"
+                : pendingSync > 0
+                  ? `同步中 · 还剩 ${pendingSync} 项`
+                  : collabOnline
+                    ? "已同步 · 实时协作中"
+                    : "已同步"}
           </div>
         </div>
       </aside>
@@ -1055,6 +1175,22 @@ export default function App() {
           </nav>
           {selected && (
             <div className="topbar-actions">
+              {serverSession && presenceUsers.length > 0 && (
+                <span className="presence" title={presenceUsers.map((u) => u.name).join("、")}>
+                  {presenceUsers.slice(0, 4).map((u, i) => (
+                    <span
+                      key={`${u.name}-${i}`}
+                      className="presence-avatar"
+                      style={{ background: u.color }}
+                    >
+                      {u.name.slice(0, 1).toUpperCase()}
+                    </span>
+                  ))}
+                  {presenceUsers.length > 4 && (
+                    <span className="presence-more">+{presenceUsers.length - 4}</span>
+                  )}
+                </span>
+              )}
               <span className="save-state">{saveState === "saving" ? "保存中…" : "已保存"}</span>
               <button
                 className="text-btn"
@@ -1102,7 +1238,7 @@ export default function App() {
             }}
           >
             {selected.cover && (
-              <div className="page-cover" style={coverStyle(selected.cover)}>
+              <div className="page-cover" style={coverStyle(selected.cover, resolvedCover)}>
                 <div className="cover-actions">
                   <button
                     onClick={(e) => {
@@ -1201,6 +1337,7 @@ export default function App() {
                   }}
                   onMutate={() => void reloadPages()}
                   showToast={showToast}
+                  refreshKey={dbRefreshKey}
                 />
               ) : (
               <>
@@ -1317,6 +1454,22 @@ export default function App() {
                 initialContent={docContent}
                 onChange={handleDocChange}
                 onHeadings={setHeadings}
+                collab={
+                  serverSession && linkedStorage
+                    ? {
+                        session: serverSession,
+                        claimSeed: (id) => linkedStorage.api.claimSeed(id),
+                        onPresence: setPresenceUsers,
+                        onStatus: (status) =>
+                          setCollabOnline(status === "connected"),
+                      }
+                    : null
+                }
+                uploadFile={
+                  linkedStorage
+                    ? (file) => linkedStorage.api.uploadAttachment(file)
+                    : undefined
+                }
               />
               </>
               )}

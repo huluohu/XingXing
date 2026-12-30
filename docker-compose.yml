@@ -12,11 +12,15 @@ services:
     environment:
       - DATABASE_URL=postgres://xingxing:change-me-postgres@postgres:5432/xingxing
       - ALLOW_REGISTRATION=true
+      # 附件当前存本地文件系统（下面 volumes 挂载）；S3_* 为预留，尚未启用
+      - ATTACHMENT_DIR=/app/data/attachments
       - S3_ENDPOINT=http://minio:9000
       - S3_BUCKET=xingxing
       - S3_ACCESS_KEY=xingxing
       - S3_SECRET_KEY=change-me-minio
       - PUBLIC_URL=https://xingxing.example.com
+    volumes:
+      - ./data/attachments:/app/data/attachments
     depends_on:
       - postgres
       - minio

@@ -510,7 +510,48 @@ export class IdbStorage implements Storage {
 
   async getWorkspace(): Promise<Workspace | null> {
     const all = (await this.store.getAll("workspaces")) as Workspace[];
-    return all[0] ?? null;
+    // 绑定镜像与原本地工作区并存时，以活跃标记为准（解绑后继续用镜像那份）
+    const activeId = localStorage.getItem("xx-active-workspace");
+    return all.find((w) => w.id === activeId) ?? all[0] ?? null;
+  }
+
+  /* ---------- M2b 本地镜像（联机数据落本地，解绑照常单机） ---------- */
+
+  async mirrorWorkspace(ws: Workspace): Promise<void> {
+    await this.store.put("workspaces", ws);
+    localStorage.setItem("xx-active-workspace", ws.id);
+  }
+  async mirrorPages(pages: PageMeta[]): Promise<void> {
+    const tx = this.store.transaction("pages", "readwrite");
+    for (const p of pages) void tx.store.put(p);
+    await tx.done;
+    for (const p of pages) this.scheduleReindex(p.id);
+  }
+  async mirrorDoc(doc: PageDoc): Promise<void> {
+    await this.store.put("docs", { ...doc, yjsState: null });
+    this.scheduleReindex(doc.pageId);
+    await this.refreshLinks(doc.pageId, doc.content);
+  }
+  async mirrorDatabase(data: DatabaseData): Promise<void> {
+    await this.store.put("databases", data.def);
+    const tx = this.store.transaction("row_values", "readwrite");
+    for (const row of data.rows) {
+      void tx.store.put({
+        rowPageId: row.page.id,
+        databaseId: data.def.pageId,
+        values: row.values,
+        sortOrder: row.sortOrder,
+      });
+    }
+    await tx.done;
+  }
+  async mirrorTemplates(templates: PageTemplate[]): Promise<void> {
+    const tx = this.store.transaction("templates", "readwrite");
+    for (const t of templates) void tx.store.put(t);
+    await tx.done;
+  }
+  async mirrorVersion(version: PageVersion): Promise<void> {
+    await this.store.put("page_versions", version);
   }
 
   async createWorkspace(name: string): Promise<Workspace> {

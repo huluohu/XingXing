@@ -24,7 +24,18 @@ export interface ServerSession {
   accessToken: string;
   refreshToken: string;
   workspaceId: string;
+  /** 本地工作区已绑定到此服务端工作区（解绑后回本地镜像继续单机）。 */
+  bound?: boolean;
 }
+
+/** 本端标识：元数据事件回声过滤 + 离线队列归属。 */
+export const CLIENT_ID =
+  localStorage.getItem("xx-client-id") ??
+  (() => {
+    const id = crypto.randomUUID();
+    localStorage.setItem("xx-client-id", id);
+    return id;
+  })();
 
 const SESSION_KEY = "xx-server-session";
 
@@ -73,6 +84,7 @@ async function rawRequest<T>(
     headers: {
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      "x-xx-client": CLIENT_ID,
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -115,12 +127,70 @@ export async function authToServer(
   return { tokens, workspaces };
 }
 
+interface QueuedWrite {
+  method: string;
+  path: string;
+  body?: unknown;
+  at: number;
+}
+const QUEUE_KEY = "xx-offline-queue";
+
 export class ApiStorage implements Storage {
   private session: ServerSession;
   private refreshing: Promise<boolean> | null = null;
+  /** 离线待同步条数变化回调（状态条用）。 */
+  onQueueChange: ((pending: number) => void) | null = null;
 
   constructor(session: ServerSession) {
     this.session = { ...session };
+  }
+
+  get currentSession(): ServerSession {
+    return this.session;
+  }
+
+  private queue(): QueuedWrite[] {
+    try {
+      return JSON.parse(localStorage.getItem(QUEUE_KEY) ?? "[]") as QueuedWrite[];
+    } catch {
+      return [];
+    }
+  }
+  pendingCount(): number {
+    return this.queue().length;
+  }
+  private enqueue(write: QueuedWrite) {
+    // 同路径同方法只留最新一条（元数据 LWW）
+    const q = this.queue().filter(
+      (w) => !(w.method === write.method && w.path === write.path),
+    );
+    q.push(write);
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+    this.onQueueChange?.(q.length);
+  }
+  /** 重连后重放离线队列；仍失败的保留。 */
+  async flushQueue(): Promise<void> {
+    const q = this.queue();
+    if (!q.length) return;
+    const remain: QueuedWrite[] = [];
+    for (const w of q) {
+      try {
+        await this.request(w.method, w.path, w.body);
+      } catch {
+        remain.push(w);
+      }
+    }
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(remain));
+    this.onQueueChange?.(remain.length);
+  }
+  /** 可排队的写：网络失败入队不抛（离线待同步），业务错误照抛。 */
+  private async queuedWrite(method: string, path: string, body?: unknown) {
+    try {
+      await this.request(method, path, body);
+    } catch (e) {
+      if ((e as { status?: number }).status) throw e;
+      this.enqueue({ method, path, body, at: Date.now() });
+    }
   }
 
   private async request<T>(
@@ -222,7 +292,7 @@ export class ApiStorage implements Storage {
     return page;
   }
   async updatePage(id: string, patch: PagePatch): Promise<void> {
-    await this.request("PATCH", `/api/pages/${id}`, patch);
+    await this.queuedWrite("PATCH", `/api/pages/${id}`, patch);
   }
   async purgePage(id: string): Promise<void> {
     await this.request("DELETE", `/api/pages/${id}`);
@@ -235,9 +305,70 @@ export class ApiStorage implements Storage {
     return doc;
   }
   async savePageDoc(doc: PageDoc): Promise<void> {
-    await this.request("PUT", `/api/pages/${doc.pageId}/doc`, {
+    await this.queuedWrite("PUT", `/api/pages/${doc.pageId}/doc`, {
       content: doc.content,
+      ...(doc.yjsState && doc.yjsState !== "present"
+        ? { yjsState: doc.yjsState }
+        : {}),
     });
+  }
+  /** 存量文档种子化 claim（首开客户端从快照建 Y.Doc，防双端重复种子）。 */
+  async claimSeed(pageId: string): Promise<boolean> {
+    try {
+      const r = await this.request<{ claimed: boolean }>(
+        "POST",
+        `/api/pages/${pageId}/doc/seed-claim`,
+        {},
+      );
+      return r.claimed;
+    } catch {
+      return false;
+    }
+  }
+  /** 上传附件，返回可直接进文档/封面的签名 URL。 */
+  async uploadAttachment(file: Blob): Promise<string> {
+    const r = await fetch(
+      `${this.session.baseUrl}/api/workspaces/${this.session.workspaceId}/attachments`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${this.session.accessToken}`,
+          "content-type": file.type || "application/octet-stream",
+          "x-xx-client": CLIENT_ID,
+        },
+        body: file,
+      },
+    );
+    if (!r.ok) throw new Error(`附件上传失败（${r.status}）`);
+    const data = (await r.json()) as { attachment: { url: string } };
+    return this.session.baseUrl + data.attachment.url;
+  }
+  /** attachment:<id> 封面换新鲜签名 URL。 */
+  async resolveAttachment(id: string): Promise<string | null> {
+    try {
+      const r = await this.request<{ url: string }>(
+        "GET",
+        `/api/attachments/${id}/url`,
+      );
+      return this.session.baseUrl + r.url;
+    } catch {
+      return null;
+    }
+  }
+  /** 绑定上行：本地工作区全量导入目标工作区，返回合并报告。 */
+  async importWorkspace(payload: unknown): Promise<{
+    created: number;
+    skipped: number;
+    conflicts: { id: string; title: string; copyId: string }[];
+    templatesCreated: number;
+    templatesSkipped: number;
+  }> {
+    const r = await this.request<{ report: never }>(
+      "POST",
+      `/api/workspaces/${this.session.workspaceId}/import`,
+      payload,
+    );
+    return r.report;
   }
   async searchPages(query: string, limit = 20): Promise<SearchHit[]> {
     const { hits } = await this.request<{ hits: SearchHit[] }>(
@@ -261,7 +392,7 @@ export class ApiStorage implements Storage {
     return database;
   }
   async saveDatabaseDef(def: DatabaseDef): Promise<void> {
-    await this.request("PUT", `/api/pages/${def.pageId}/database`, { def });
+    await this.queuedWrite("PUT", `/api/pages/${def.pageId}/database`, { def });
   }
   async createRow(databaseId: string, title = ""): Promise<PageMeta> {
     const { page } = await this.request<{ page: PageMeta }>(
@@ -275,7 +406,7 @@ export class ApiStorage implements Storage {
     rowPageId: string,
     values: Record<string, CellValue>,
   ): Promise<void> {
-    await this.request("PUT", `/api/rows/${rowPageId}/values`, { values });
+    await this.queuedWrite("PUT", `/api/rows/${rowPageId}/values`, { values });
   }
   async reorderRows(databaseId: string, orderedRowIds: string[]): Promise<void> {
     await this.request("POST", `/api/pages/${databaseId}/rows/reorder`, {

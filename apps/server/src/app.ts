@@ -1,8 +1,15 @@
 // 狌狌服务端 API（M2a）：账号 + 工作区/成员权限 + 页面/文档/数据库/
 // 搜索/反链/版本/模板 REST + Web 客户端静态托管。
 // 形态铁律：单机不依赖本服务；联机是同一工作区的另一种状态（M2b 绑定合并）。
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
 import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
@@ -23,7 +30,9 @@ import type {
   SearchHit,
   Workspace,
 } from "@xingxing/core";
+import { WebSocketServer } from "ws";
 import type { Db } from "./db.js";
+import { EventsHub, createCollab } from "./collab.js";
 import {
   LINK_PLACEHOLDER,
   bonusScore,
@@ -167,7 +176,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     origin: true,
     credentials: false,
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE"],
-    allowedHeaders: ["authorization", "content-type"],
+    allowedHeaders: ["authorization", "content-type", "x-xx-client"],
   });
   await app.register(rateLimit, { max: 1200, timeWindow: "1 minute" });
   // 空 JSON 体（如 DELETE 带 content-type 无 body）按 {} 处理
@@ -215,12 +224,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     "/api/auth/login",
     "/api/auth/refresh",
   ]);
-  app.addHook("preHandler", async (req) => {
-    const url = req.url.split("?")[0];
-    if (!url.startsWith("/api/") || publicPaths.has(url)) return;
-    const auth = req.headers.authorization ?? "";
-    const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    if (!token) throw new ApiError(401, "unauthorized", "请先登录");
+  /** access token → 用户（REST 与 WS 共用同一校验）。 */
+  async function verifyAccessToken(token: string): Promise<AuthUser | null> {
+    if (!token) return null;
     const rows = await db.query<Row>(
       `SELECT u.id, u.email, u.name, u.is_admin, s.id AS session_id,
               s.access_expires_at
@@ -229,17 +235,151 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       [hashToken(token)],
     );
     const r = rows[0];
-    if (!r || Number(r.access_expires_at) < now()) {
-      throw new ApiError(401, "unauthorized", "登录已过期");
-    }
-    req.user = {
+    if (!r || Number(r.access_expires_at) < now()) return null;
+    return {
       id: r.id as string,
       email: r.email as string,
       name: r.name as string,
       isAdmin: Boolean(r.is_admin),
       sessionId: r.session_id as string,
     };
+  }
+  app.addHook("preHandler", async (req) => {
+    const url = req.url.split("?")[0];
+    if (!url.startsWith("/api/") || publicPaths.has(url)) return;
+    // 附件下载可用签名 URL（<img> 无法带 Bearer），路由内自验签名
+    if (req.method === "GET" && /^\/api\/attachments\/[^/]+$/.test(url)) return;
+    const auth = req.headers.authorization ?? "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+    if (!token) throw new ApiError(401, "unauthorized", "请先登录");
+    const user = await verifyAccessToken(token);
+    if (!user) throw new ApiError(401, "unauthorized", "登录已过期");
+    req.user = user;
   });
+
+  /* ---------- M2b 同步基础设施：事件广播 + 附件存储 ---------- */
+  const events = new EventsHub();
+  /** REST 变更后广播元数据事件；origin 为发起端 clientId，客户端忽略回声。 */
+  const emit = (req: FastifyRequest, workspaceId: string, kind: string, id?: string) => {
+    events.broadcast(workspaceId, {
+      kind,
+      id,
+      origin: (req.headers["x-xx-client"] as string) || undefined,
+    });
+  };
+
+  const attachmentDir = process.env.ATTACHMENT_DIR ?? "./data/attachments";
+  let attachmentSecret: string | null = null;
+  async function getAttachmentSecret(): Promise<string> {
+    if (attachmentSecret) return attachmentSecret;
+    const rows = await db.query<Row>("SELECT value FROM kv WHERE key='attachment_secret'");
+    if (rows[0]) {
+      attachmentSecret = rows[0].value as string;
+    } else {
+      attachmentSecret = randomBytes(32).toString("hex");
+      await db.query(
+        "INSERT INTO kv(key,value) VALUES('attachment_secret',$1) ON CONFLICT DO NOTHING",
+        [attachmentSecret],
+      );
+      const again = await db.query<Row>(
+        "SELECT value FROM kv WHERE key='attachment_secret'",
+      );
+      attachmentSecret = (again[0]?.value as string) ?? attachmentSecret;
+    }
+    return attachmentSecret;
+  }
+  /** 附件签名 URL：HMAC(id.exp)，有效期 365 天（图片 URL 会进 Yjs 文档，短效会烂图）。 */
+  async function signedAttachmentUrl(id: string): Promise<string> {
+    const exp = now() + 365 * 24 * 3600 * 1000;
+    const secret = await getAttachmentSecret();
+    const sig = createHmac("sha256", secret).update(`${id}.${exp}`).digest("base64url");
+    return `/api/attachments/${id}?t=${exp}.${sig}`;
+  }
+  async function verifyAttachmentSig(id: string, t: string): Promise<boolean> {
+    const [expStr, sig] = t.split(".");
+    const exp = Number(expStr);
+    if (!exp || exp < now() || !sig) return false;
+    const secret = await getAttachmentSecret();
+    const expect = createHmac("sha256", secret).update(`${id}.${exp}`).digest("base64url");
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expect);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+  /** 内容寻址存附件（本地文件系统起步；S3 兼容接口预留，见 compose 的 S3_*）。 */
+  async function storeAttachment(
+    workspaceId: string,
+    userId: string,
+    bytes: Buffer,
+    mime: string,
+  ): Promise<{ id: string; url: string; size: number; mime: string }> {
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    const existing = await db.query<Row>(
+      "SELECT id FROM attachments WHERE workspace_id=$1 AND sha256=$2",
+      [workspaceId, sha],
+    );
+    let id = existing[0]?.id as string | undefined;
+    if (!id) {
+      id = randomUUID();
+      await mkdir(attachmentDir, { recursive: true });
+      const file = path.join(attachmentDir, sha);
+      if (!existsSync(file)) await writeFile(file, bytes);
+      await db.query(
+        `INSERT INTO attachments(id,workspace_id,sha256,mime,size,created_by,created_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,sha256) DO NOTHING`,
+        [id, workspaceId, sha, mime, bytes.length, userId, now()],
+      );
+      const rows = await db.query<Row>(
+        "SELECT id FROM attachments WHERE workspace_id=$1 AND sha256=$2",
+        [workspaceId, sha],
+      );
+      id = rows[0].id as string;
+    }
+    return { id, url: await signedAttachmentUrl(id), size: bytes.length, mime };
+  }
+  /**
+   * 把内容 JSON 里的 data: 图片抽成附件并改写为签名 URL（绑定上行/粘贴图片）。
+   * 返回改写后的深拷贝；封面 data: 单独处理为 attachment:<id>。
+   */
+  async function extractDataUrls(
+    workspaceId: string,
+    userId: string,
+    value: unknown,
+  ): Promise<unknown> {
+    if (typeof value === "string") {
+      const m = value.match(/^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/);
+      if (m && value.length > 4096) {
+        const bytes = Buffer.from(m[2], "base64");
+        if (bytes.length <= 20 * 1024 * 1024) {
+          const att = await storeAttachment(workspaceId, userId, bytes, m[1]);
+          return att.url;
+        }
+      }
+      return value;
+    }
+    if (Array.isArray(value)) {
+      const out: unknown[] = [];
+      for (const v of value) out.push(await extractDataUrls(workspaceId, userId, v));
+      return out;
+    }
+    if (value && typeof value === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        out[k] = await extractDataUrls(workspaceId, userId, v);
+      }
+      return out;
+    }
+    return value;
+  }
+  async function extractCover(
+    workspaceId: string,
+    userId: string,
+    cover: string | null,
+  ): Promise<string | null> {
+    if (!cover?.startsWith("data:")) return cover;
+    const url = (await extractDataUrls(workspaceId, userId, cover)) as string;
+    const m = url.match(/^\/api\/attachments\/([^?]+)/);
+    return m ? `attachment:${m[1]}` : cover;
+  }
   const me = (req: FastifyRequest): AuthUser => {
     if (!req.user) throw new ApiError(401, "unauthorized", "请先登录");
     return req.user;
@@ -541,6 +681,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       now(),
       id,
     ]);
+    emit(req, id, "workspace", id);
     return { ok: true };
   });
   app.delete("/api/workspaces/:id", async (req) => {
@@ -712,9 +853,20 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       const parent = await getPageRow(parentId);
       if (parent.workspace_id !== id) throw bad("父页面不在本工作区");
     }
+    const clientId = optStr(b, "id", 100) ?? undefined;
+    if (clientId) {
+      const existing = await db.query<Row>("SELECT * FROM pages WHERE id=$1", [clientId]);
+      if (existing[0]) {
+        if (existing[0].workspace_id !== id) throw bad("页面 id 已被占用");
+        return reply.code(200).send({ page: mapPage(existing[0]) });
+      }
+    }
     const page = await db.tx((tx) =>
-      createPageRow(tx, { workspaceId: id, parentId, title, kind, databaseId: null }),
+      createPageRow(tx, {
+        workspaceId: id, parentId, title, kind, databaseId: null, id: clientId,
+      }),
     );
+    emit(req, id, "page", page.id);
     return reply.code(201).send({ page });
   });
 
@@ -732,8 +884,13 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (title !== undefined && title !== null) push("title", title);
     const icon = optStr(b, "icon", 100);
     if (icon !== undefined) push("icon", icon);
-    const cover = optStr(b, "cover", 8 * 1024 * 1024);
-    if (cover !== undefined) push("cover", cover);
+    const coverRaw = optStr(b, "cover", 8 * 1024 * 1024);
+    if (coverRaw !== undefined) {
+      push(
+        "cover",
+        await extractCover(page.workspace_id as string, me(req).id, coverRaw),
+      );
+    }
     if (b.tags !== undefined) {
       if (!Array.isArray(b.tags) || b.tags.some((t) => typeof t !== "string")) {
         throw bad("tags 不合法");
@@ -772,13 +929,15 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       // 标题/图标/删除状态变化同步搜索索引
       await reindexPage(tx, rows[0], await docContent(tx, id));
     });
+    emit(req, page.workspace_id as string, "page", id);
     return { ok: true };
   });
 
   app.delete("/api/pages/:id", async (req) => {
     const { id } = req.params as { id: string };
-    await requirePageRole(req, id, "member");
+    const page = await requirePageRole(req, id, "member");
     await db.query("DELETE FROM pages WHERE id=$1", [id]);
+    emit(req, page.workspace_id as string, "page", id);
     return { ok: true };
   });
 
@@ -786,14 +945,15 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const { id } = req.params as { id: string };
     await requirePageRole(req, id, "viewer");
     const rows = await db.query<Row>(
-      "SELECT content, updated_at FROM page_docs WHERE page_id=$1",
+      "SELECT content, yjs_state IS NOT NULL AS has_yjs, updated_at FROM page_docs WHERE page_id=$1",
       [id],
     );
     const doc: PageDoc | null = rows[0]
       ? {
           pageId: id,
           content: asJson(rows[0].content, []),
-          yjsState: null,
+          // 只标记有无 Yjs 状态（真状态走 WS 同步，不经 REST 下发）
+          yjsState: rows[0].has_yjs ? "present" : null,
           updatedAt: Number(rows[0].updated_at),
         }
       : null;
@@ -804,14 +964,24 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const page = await requirePageRole(req, id, "member");
     const b = body(req);
     if (!("content" in b)) throw bad("缺少 content");
-    const content = b.content;
+    const content = await extractDataUrls(
+      page.workspace_id as string,
+      me(req).id,
+      b.content,
+    );
+    const yjsState =
+      typeof b.yjsState === "string" && b.yjsState
+        ? Buffer.from(b.yjsState, "base64")
+        : null;
     const t = now();
     await db.tx(async (tx) => {
       await tx.query(
-        `INSERT INTO page_docs(page_id,content,updated_at) VALUES($1,$2::jsonb,$3)
+        `INSERT INTO page_docs(page_id,content,yjs_state,updated_at)
+         VALUES($1,$2::jsonb,$3,$4)
          ON CONFLICT(page_id) DO UPDATE SET content=EXCLUDED.content,
+           yjs_state=COALESCE(EXCLUDED.yjs_state, page_docs.yjs_state),
            updated_at=EXCLUDED.updated_at`,
-        [id, JSON.stringify(content ?? []), t],
+        [id, JSON.stringify(content ?? []), yjsState, t],
       );
       await tx.query("UPDATE pages SET updated_at=$1 WHERE id=$2", [t, id]);
       await refreshLinks(tx, id, content);
@@ -951,7 +1121,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   });
   app.put("/api/pages/:id/database", async (req) => {
     const { id } = req.params as { id: string };
-    await requirePageRole(req, id, "member");
+    const dbPage = await requirePageRole(req, id, "member");
     const def = body(req).def as DatabaseDef | undefined;
     if (!def || !Array.isArray(def.properties)) throw bad("数据库定义不合法");
     await db.query(
@@ -959,13 +1129,20 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
        ON CONFLICT(page_id) DO UPDATE SET def=EXCLUDED.def, updated_at=EXCLUDED.updated_at`,
       [id, JSON.stringify({ ...def, pageId: id }), now()],
     );
+    emit(req, dbPage.workspace_id as string, "database", id);
     return { ok: true };
   });
   app.post("/api/pages/:id/rows", async (req, reply) => {
     const { id } = req.params as { id: string };
     const dbPage = await requirePageRole(req, id, "member");
     if (dbPage.kind !== "database") throw bad("不是数据库页");
-    const title = (optStr(body(req), "title", 1000) ?? "") as string;
+    const b = body(req);
+    const title = (optStr(b, "title", 1000) ?? "") as string;
+    const clientId = optStr(b, "id", 100) ?? undefined;
+    if (clientId) {
+      const existing = await db.query<Row>("SELECT * FROM pages WHERE id=$1", [clientId]);
+      if (existing[0]) return reply.code(200).send({ page: mapPage(existing[0]) });
+    }
     const page = await db.tx((tx) =>
       createPageRow(tx, {
         workspaceId: dbPage.workspace_id as string,
@@ -973,13 +1150,15 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         title,
         kind: "row",
         databaseId: id,
+        id: clientId,
       }),
     );
+    emit(req, dbPage.workspace_id as string, "database", id);
     return reply.code(201).send({ page });
   });
   app.put("/api/rows/:id/values", async (req) => {
     const { id } = req.params as { id: string };
-    await requirePageRole(req, id, "member");
+    const rowPage = await requirePageRole(req, id, "member");
     const values = body(req).values;
     if (!values || typeof values !== "object" || Array.isArray(values)) {
       throw bad("values 不合法");
@@ -989,11 +1168,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       [JSON.stringify(values), now(), id],
     );
     if (!rows[0]) throw notFound("行");
+    emit(req, rowPage.workspace_id as string, "database", rowPage.database_id as string);
     return { ok: true };
   });
   app.post("/api/pages/:id/rows/reorder", async (req) => {
     const { id } = req.params as { id: string };
-    await requirePageRole(req, id, "member");
+    const dbPage = await requirePageRole(req, id, "member");
     const ordered = body(req).orderedRowIds;
     if (!Array.isArray(ordered) || ordered.some((x) => typeof x !== "string")) {
       throw bad("orderedRowIds 不合法");
@@ -1006,6 +1186,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         );
       }
     });
+    emit(req, dbPage.workspace_id as string, "database", id);
     return { ok: true };
   });
 
@@ -1110,6 +1291,360 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     await requireRole(req, rows[0].workspace_id as string, "member");
     await db.query("DELETE FROM templates WHERE id=$1", [id]);
     return { ok: true };
+  });
+
+  /* ---------- M2b：文档种子化 claim / 附件 / 绑定导入 ---------- */
+
+  /**
+   * 存量文档（只有 content 快照、无 yjs_state）首次联机打开时，
+   * 由首个客户端 claim 后从快照种子化 Y.Doc，避免双端同时种子化内容翻倍。
+   */
+  app.post("/api/pages/:id/doc/seed-claim", async (req) => {
+    const { id } = req.params as { id: string };
+    await requirePageRole(req, id, "member");
+    const rows = await db.query<Row>(
+      "SELECT yjs_state IS NOT NULL AS has_yjs, seed_claimed_at FROM page_docs WHERE page_id=$1",
+      [id],
+    );
+    if (rows[0]?.has_yjs) return { claimed: false, reason: "exists" };
+    const claimedAt = rows[0]?.seed_claimed_at
+      ? Number(rows[0].seed_claimed_at)
+      : 0;
+    if (claimedAt && now() - claimedAt < 30_000) {
+      return { claimed: false, reason: "in-progress" };
+    }
+    await db.query(
+      `INSERT INTO page_docs(page_id,content,seed_claimed_at,updated_at)
+       VALUES($1,'[]'::jsonb,$2,$2)
+       ON CONFLICT(page_id) DO UPDATE SET seed_claimed_at=$2
+       WHERE page_docs.yjs_state IS NULL`,
+      [id, now()],
+    );
+    return { claimed: true };
+  });
+
+  // 附件上传：原始二进制体（图片/文件），内容寻址去重
+  app.addContentTypeParser(
+    ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "application/octet-stream"],
+    { parseAs: "buffer", bodyLimit: 20 * 1024 * 1024 },
+    (_req, payload, done) => done(null, payload),
+  );
+  app.post("/api/workspaces/:id/attachments", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "member");
+    const bytes = req.body as Buffer;
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw bad("附件内容为空");
+    const mime = (req.headers["content-type"] ?? "application/octet-stream").split(";")[0];
+    const att = await storeAttachment(id, me(req).id, bytes, mime);
+    return reply.code(201).send({ attachment: att });
+  });
+  app.get("/api/attachments/:id/url", async (req) => {
+    const { id } = req.params as { id: string };
+    const rows = await db.query<Row>(
+      "SELECT workspace_id FROM attachments WHERE id=$1",
+      [id],
+    );
+    if (!rows[0]) throw notFound("附件");
+    await requireRole(req, rows[0].workspace_id as string, "viewer");
+    return { url: await signedAttachmentUrl(id) };
+  });
+  app.get("/api/attachments/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const rows = await db.query<Row>("SELECT * FROM attachments WHERE id=$1", [id]);
+    if (!rows[0]) throw notFound("附件");
+    const att = rows[0];
+    // 鉴权：签名 URL（<img> 用）或 Bearer + 工作区成员
+    const t = ((req.query as Row)?.t as string) ?? "";
+    const signed = t ? await verifyAttachmentSig(id, t) : false;
+    if (!signed) {
+      const auth = req.headers.authorization ?? "";
+      const user = await verifyAccessToken(
+        auth.startsWith("Bearer ") ? auth.slice(7) : "",
+      );
+      if (!user) throw new ApiError(401, "unauthorized", "请先登录");
+      const role = await roleOf(user.id, att.workspace_id as string);
+      if (!role) throw forbidden();
+    }
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(path.join(attachmentDir, att.sha256 as string));
+    } catch {
+      throw notFound("附件文件");
+    }
+    return reply
+      .header("content-type", att.mime as string)
+      .header("cache-control", "private, max-age=86400")
+      .send(bytes);
+  });
+
+  /**
+   * 绑定上行合并：本地工作区全部页面/数据库/版本/模板一次性导入目标工作区。
+   * 同 id 保留；同 id 内容相同跳过；同 id 内容不同（或 id 属其他工作区）
+   * 生成「（冲突副本）」新页并在报告里列明，绝不覆盖服务端已有数据。
+   */
+  app.post(
+    "/api/workspaces/:id/import",
+    { bodyLimit: 64 * 1024 * 1024 },
+    async (req) => {
+      const { id: wsId } = req.params as { id: string };
+      await requireRole(req, wsId, "member");
+      const b = body(req);
+      const pagesIn = Array.isArray(b.pages) ? (b.pages as Row[]) : [];
+      const templatesIn = Array.isArray(b.templates) ? (b.templates as Row[]) : [];
+      const report = {
+        created: 0,
+        skipped: 0,
+        conflicts: [] as { id: string; title: string; copyId: string }[],
+        templatesCreated: 0,
+        templatesSkipped: 0,
+      };
+      const idMap = new Map<string, string>(); // 原 id → 落库 id（冲突副本重映射）
+      const remap = (v: unknown): string | null =>
+        typeof v === "string" && v ? (idMap.get(v) ?? v) : null;
+
+      for (const entry of pagesIn) {
+        const meta = (entry.meta ?? {}) as Row;
+        const srcId = meta.id as string;
+        if (!srcId) continue;
+        const content = await extractDataUrls(wsId, me(req).id, entry.content ?? []);
+        const cover = await extractCover(
+          wsId,
+          me(req).id,
+          (meta.cover as string | null) ?? null,
+        );
+        const existing = await db.query<Row>(
+          "SELECT * FROM pages WHERE id=$1",
+          [srcId],
+        );
+        let targetId = srcId;
+        let title = (meta.title as string) ?? "";
+        if (existing[0]) {
+          const sameWs = existing[0].workspace_id === wsId;
+          let identical = false;
+          if (sameWs) {
+            const docRows = await db.query<Row>(
+              "SELECT content FROM page_docs WHERE page_id=$1",
+              [srcId],
+            );
+            const existingContent = docRows[0]
+              ? asJson(docRows[0].content, [])
+              : [];
+            identical =
+              (existing[0].title as string) === title &&
+              JSON.stringify(existingContent) === JSON.stringify(content);
+          }
+          if (identical) {
+            idMap.set(srcId, srcId);
+            report.skipped++;
+            continue;
+          }
+          targetId = randomUUID();
+          title = `${title || "无标题"}（冲突副本）`;
+          report.conflicts.push({ id: srcId, title: (meta.title as string) ?? "", copyId: targetId });
+        }
+        idMap.set(srcId, targetId);
+        const parentId = remap(meta.parentId);
+        const databaseId = remap(meta.databaseId);
+        const t = now();
+        await db.tx(async (tx) => {
+          // 父页/数据库页必须已存在（客户端按父先子后排序发送），否则落根级
+          const parentOk =
+            parentId &&
+            (await tx.query<Row>("SELECT id FROM pages WHERE id=$1 AND workspace_id=$2", [parentId, wsId]))[0];
+          const dbOk =
+            databaseId &&
+            (await tx.query<Row>("SELECT id FROM pages WHERE id=$1 AND workspace_id=$2", [databaseId, wsId]))[0];
+          const pageRows = await tx.query<Row>(
+            `INSERT INTO pages(id,workspace_id,parent_id,kind,database_id,title,
+               icon,cover,tags,sort_order,created_at,updated_at,deleted_at)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13) RETURNING *`,
+            [
+              targetId,
+              wsId,
+              parentOk ? parentId : null,
+              (meta.kind as string) ?? "page",
+              dbOk ? databaseId : null,
+              title,
+              (meta.icon as string | null) ?? null,
+              cover,
+              JSON.stringify(Array.isArray(meta.tags) ? meta.tags : []),
+              Number(meta.sortOrder ?? 0),
+              Number(meta.createdAt ?? t),
+              Number(meta.updatedAt ?? t),
+              meta.deletedAt ? Number(meta.deletedAt) : null,
+            ],
+          );
+          const yjsState =
+            typeof entry.yjsState === "string" && entry.yjsState
+              ? Buffer.from(entry.yjsState, "base64")
+              : null;
+          await tx.query(
+            `INSERT INTO page_docs(page_id,content,yjs_state,updated_at)
+             VALUES($1,$2::jsonb,$3,$4)
+             ON CONFLICT(page_id) DO UPDATE SET content=EXCLUDED.content,
+               yjs_state=COALESCE(EXCLUDED.yjs_state, page_docs.yjs_state),
+               updated_at=EXCLUDED.updated_at`,
+            [targetId, JSON.stringify(content ?? []), yjsState, t],
+          );
+          const database = entry.database as Row | null;
+          if (database?.def) {
+            await tx.query(
+              `INSERT INTO databases(page_id,def,updated_at) VALUES($1,$2::jsonb,$3)
+               ON CONFLICT(page_id) DO UPDATE SET def=EXCLUDED.def, updated_at=EXCLUDED.updated_at`,
+              [targetId, JSON.stringify({ ...(database.def as Row), pageId: targetId }), t],
+            );
+          }
+          if (meta.kind === "row" && dbOk) {
+            await tx.query(
+              `INSERT INTO row_values(row_page_id,database_id,values,sort_order,updated_at)
+               VALUES($1,$2,$3::jsonb,$4,$5)
+               ON CONFLICT(row_page_id) DO UPDATE SET values=EXCLUDED.values,
+                 sort_order=EXCLUDED.sort_order, updated_at=EXCLUDED.updated_at`,
+              [
+                targetId,
+                databaseId,
+                JSON.stringify(entry.rowValues ?? {}),
+                Number(entry.rowSortOrder ?? meta.sortOrder ?? 0),
+                t,
+              ],
+            );
+          }
+          const versions = Array.isArray(entry.versions) ? (entry.versions as Row[]) : [];
+          for (const v of versions) {
+            await tx.query(
+              `INSERT INTO page_versions(id,page_id,title,chars,content,created_at)
+               VALUES($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT(id) DO NOTHING`,
+              [
+                (v.id as string) ?? randomUUID(),
+                targetId,
+                (v.title as string) ?? title,
+                Number(v.chars ?? 0),
+                JSON.stringify(v.content ?? []),
+                Number(v.createdAt ?? t),
+              ],
+            );
+          }
+          await refreshLinks(tx, targetId, content);
+          await reindexPage(tx, pageRows[0], content);
+        });
+        report.created++;
+      }
+
+      for (const tpl of templatesIn) {
+        const tplId = (tpl.id as string) ?? randomUUID();
+        const rows = await db.query<Row>(
+          `INSERT INTO templates(id,workspace_id,name,icon,content,created_by,created_at)
+           VALUES($1,$2,$3,$4,$5::jsonb,$6,$7) ON CONFLICT(id) DO NOTHING RETURNING id`,
+          [
+            tplId,
+            wsId,
+            (tpl.name as string) ?? "未命名模板",
+            (tpl.icon as string | null) ?? null,
+            JSON.stringify(tpl.content ?? []),
+            me(req).id,
+            Number(tpl.createdAt ?? now()),
+          ],
+        );
+        if (rows[0]) report.templatesCreated++;
+        else report.templatesSkipped++;
+      }
+
+      emit(req, wsId, "import");
+      return { report };
+    },
+  );
+
+  /* ---------- M2b：WebSocket 同步（/collab 文档 + /events 元数据） ---------- */
+  const collab = createCollab({
+    verifyToken: async (token) => {
+      const user = await verifyAccessToken(token);
+      return user ? { id: user.id, email: user.email, name: user.name } : null;
+    },
+    roleForPage: async (userId, pageId) => {
+      const rows = await db.query<Row>(
+        "SELECT workspace_id FROM pages WHERE id=$1",
+        [pageId],
+      );
+      if (!rows[0]) return null;
+      const workspaceId = rows[0].workspace_id as string;
+      const role = await roleOf(userId, workspaceId);
+      return role ? { role, workspaceId } : null;
+    },
+    fetchState: async (pageId) => {
+      const rows = await db.query<Row>(
+        "SELECT yjs_state FROM page_docs WHERE page_id=$1",
+        [pageId],
+      );
+      const state = rows[0]?.yjs_state;
+      if (!state) return null;
+      return state instanceof Uint8Array ? state : new Uint8Array(state as ArrayBuffer);
+    },
+    storeState: async (pageId, state) => {
+      await db.query(
+        `INSERT INTO page_docs(page_id,content,yjs_state,updated_at)
+         VALUES($1,'[]'::jsonb,$2,$3)
+         ON CONFLICT(page_id) DO UPDATE SET yjs_state=EXCLUDED.yjs_state,
+           updated_at=EXCLUDED.updated_at`,
+        [pageId, Buffer.from(state), now()],
+      );
+    },
+    log: (msg, err) => app.log.warn({ err }, msg),
+  });
+  const wss = new WebSocketServer({ noServer: true });
+  app.server.on("upgrade", (request, socket, head) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    if (url.pathname === "/collab") {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        // Hocuspocus 4.11 handleConnection 收 WebSocketLike + Web Request
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(request.headers)) {
+          if (typeof v === "string") headers.set(k, v);
+        }
+        const webRequest = new Request(
+          `http://${request.headers.host ?? "localhost"}${request.url}`,
+          { headers },
+        );
+        // Hocuspocus 4.11 handleConnection 不自挂监听，集成方转发帧
+        const clientConnection = collab.handleConnection(ws as never, webRequest);
+        ws.on("message", (data: Buffer) =>
+          clientConnection.handleMessage(new Uint8Array(data)),
+        );
+        ws.on("close", (code: number, reason: Buffer) =>
+          clientConnection.handleClose({ code, reason: reason.toString() }),
+        );
+        ws.on("pong", () => clientConnection.touch());
+      });
+      return;
+    }
+    if (url.pathname === "/events") {
+      void (async () => {
+        const token = url.searchParams.get("token") ?? "";
+        const workspaceId = url.searchParams.get("workspaceId") ?? "";
+        const clientId = url.searchParams.get("clientId") ?? "";
+        const user = await verifyAccessToken(token);
+        const role =
+          user && workspaceId ? await roleOf(user.id, workspaceId) : null;
+        if (!user || !role) {
+          socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          events.add(
+            ws,
+            workspaceId,
+            { id: user.id, email: user.email, name: user.name },
+            clientId,
+          );
+        });
+      })();
+      return;
+    }
+    socket.destroy();
+  });
+  app.addHook("onClose", async () => {
+    for (const client of wss.clients) client.terminate();
+    wss.close();
   });
 
   /* ---------- Web 客户端静态托管 ---------- */

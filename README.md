@@ -52,18 +52,28 @@ node apps/client/scripts/verify-m0.mjs   # Playwright 验收（需先 build）
 Web 版用 IndexedDB 实现同一接口。依赖版本全部精确锁定，
 BlockNote 0.59.0（0.x，升级走回归；禁止引入 @blocknote/xl-* GPL 包）。
 
-## 服务端（M2a）
+## 服务端与实时同步（M2a/M2b）
 
 ```bash
 npm run build && npm run build:server
 npm run start:server   # http://127.0.0.1:3210，API + Web 客户端同进程
 node apps/server/scripts/verify-m2a.mjs        # API 集成测试
 node apps/client/scripts/verify-m2a-web.mjs    # 联机 Web 实测（需先 build 两端）
+node apps/client/scripts/verify-m2b.mjs        # 双端实时/离线合并/绑定解绑实测
 ```
 
 - 有 `DATABASE_URL` 走 PostgreSQL；没有则用 PGlite 嵌入式 Postgres
   （数据在 `./data/pglite`，`PGLITE_DATA_DIR` 可改），同一套 SQL 迁移。
 - `ALLOW_REGISTRATION=false` 关闭开放注册（首个用户始终可注册且为实例管理员）。
 - 自托管：改 `docker-compose.yml` 里三处密码后 `docker compose up -d --build`，
-  浏览器打开 3210 端口即 Web 客户端，侧栏「连接服务端」登录进联机模式。
-- 单机模式不依赖服务端；本地工作区绑定上行合并在 M2b。
+  浏览器打开 3210 端口即 Web 客户端，侧栏「连接 / 绑定服务端」登录。
+- 实时同步：Hocuspocus WebSocket（`/collab`，Yjs 13.6 CRDT，节流落盘
+  `page_docs.yjs_state`）+ 元数据事件广播（`/events`）。文档冲突 CRDT
+  合并；元数据 last-write-wins（服务端 `updated_at` 为准）。
+- 绑定：本地工作区登录后选「绑定本地」，全部页面/数据库/版本/模板
+  上行合并（同 id 同内容跳过、内容不同生成冲突副本并报告），本地成为
+  同步副本（IndexedDB 镜像，离线可编辑、重连合并）。解绑后本地完整
+  保留照常单机使用，服务端数据不删。单机模式始终不依赖服务端。
+- 附件：联机图片/封面走服务端附件接口（内容寻址 SHA-256，本地文件
+  系统 `ATTACHMENT_DIR`，签名 URL 下载；S3 兼容存储预留未启用），
+  单机模式保持本地存储。

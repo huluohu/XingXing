@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   SuggestionMenuController,
   createReactInlineContentSpec,
@@ -14,6 +14,13 @@ import {
 import { FileText } from "lucide-react";
 import { zh } from "@blocknote/core/locales";
 import type { PartialBlock } from "@blocknote/core";
+import { blocksToYXmlFragment, withCollaboration } from "@blocknote/core/yjs";
+import type { ServerSession } from "../storage/api";
+import {
+  openPageCollab,
+  type PageCollab,
+  type PresenceUser,
+} from "../sync/collab";
 import "@blocknote/mantine/style.css";
 
 export interface LinkablePage {
@@ -80,7 +87,7 @@ const pageLinkSpec = createReactInlineContentSpec(
   },
 );
 
-const schema = BlockNoteSchema.create({
+export const editorSchema = BlockNoteSchema.create({
   inlineContentSpecs: {
     ...defaultInlineContentSpecs,
     pageLink: pageLinkSpec,
@@ -99,6 +106,15 @@ interface Props {
   onChange: (content: unknown) => void;
   /** 供大纲面板读取标题块。 */
   onHeadings: (headings: { id: string; level: number; text: string }[]) => void;
+  /** 联机协作（M2b）：有值时文档走 Y.Doc + Hocuspocus，离线本地持久化。 */
+  collab?: {
+    session: ServerSession;
+    claimSeed: (pageId: string) => Promise<boolean>;
+    onPresence: (users: PresenceUser[]) => void;
+    onStatus: (status: "connected" | "disconnected" | "connecting") => void;
+  } | null;
+  /** 图片/文件上传（联机走服务端附件接口；单机不传，保持本地 data URL）。 */
+  uploadFile?: (file: File) => Promise<string>;
 }
 
 /* 斜杠菜单分组（Notion 式）：BlockNote zh 字典的「标题/副标题/基本块/基础/
@@ -148,15 +164,88 @@ export default function EditorPane({
   onChange,
   onHeadings,
   dark,
+  collab,
+  uploadFile,
 }: Props) {
-  const editor = useCreateBlockNote({
-    schema,
-    dictionary: zh,
-    initialContent:
-      Array.isArray(initialContent) && initialContent.length > 0
-        ? (initialContent as PartialBlock[])
-        : undefined,
-  });
+  /* 协作会话随页面创建/销毁（父组件 key=pageId 保证切页重建） */
+  const [session] = useState<PageCollab | null>(() =>
+    collab
+      ? openPageCollab(collab.session, pageId, {
+          onPresence: collab.onPresence,
+          onStatus: collab.onStatus,
+        })
+      : null,
+  );
+  useEffect(() => () => session?.destroy(), [session]);
+
+  const editor = useCreateBlockNote(
+    session
+      ? withCollaboration({
+          schema: editorSchema,
+          dictionary: zh,
+          uploadFile,
+          collaboration: {
+            fragment: session.doc.getXmlFragment("prosemirror"),
+            user: session.user,
+            provider: { awareness: session.provider.awareness ?? undefined },
+            showCursorLabels: "always",
+          },
+        })
+      : {
+          schema: editorSchema,
+          dictionary: zh,
+          uploadFile,
+          initialContent:
+            Array.isArray(initialContent) && initialContent.length > 0
+              ? (initialContent as PartialBlock[])
+              : undefined,
+        },
+  );
+
+  /* 存量文档种子化：Y 状态为空且快照有内容时，claim 成功者把快照灌进 Y.Doc */
+  useEffect(() => {
+    if (!session || !collab) return;
+    let cancelled = false;
+    void session.synced.then(async () => {
+      if (cancelled) return;
+      const fragment = session.doc.getXmlFragment("prosemirror");
+      const hasSnapshot =
+        Array.isArray(initialContent) && initialContent.length > 0;
+      if (fragment.length === 0 && hasSnapshot) {
+        if (await collab.claimSeed(pageId)) {
+          if (!cancelled && fragment.length === 0) {
+            blocksToYXmlFragment(
+              editor,
+              initialContent as never,
+              fragment,
+            );
+          }
+        }
+      }
+      emitHeadings();
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
+
+  /* 版本恢复（联机）：replaceBlocks 是 CRDT 操作，会同步到其他端 */
+  useEffect(() => {
+    const onRestore = (e: Event) => {
+      const detail = (e as CustomEvent).detail as {
+        pageId: string;
+        content: unknown;
+      };
+      if (detail.pageId !== pageId || !Array.isArray(detail.content)) return;
+      editor.replaceBlocks(
+        editor.document,
+        detail.content as PartialBlock[],
+      );
+    };
+    window.addEventListener("xx-restore-doc", onRestore);
+    return () => window.removeEventListener("xx-restore-doc", onRestore);
+  }, [editor, pageId]);
   const first = useRef(true);
   const wrapRef = useRef<HTMLDivElement>(null);
 
