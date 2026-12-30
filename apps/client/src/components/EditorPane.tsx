@@ -1,6 +1,11 @@
 import { useEffect, useRef } from "react";
-import { useCreateBlockNote } from "@blocknote/react";
+import {
+  SuggestionMenuController,
+  getDefaultReactSlashMenuItems,
+  useCreateBlockNote,
+} from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
+import { filterSuggestionItems } from "@blocknote/core";
 import { zh } from "@blocknote/core/locales";
 import type { PartialBlock } from "@blocknote/core";
 import "@blocknote/mantine/style.css";
@@ -13,6 +18,41 @@ interface Props {
   /** 供大纲面板读取标题块。 */
   onHeadings: (headings: { id: string; level: number; text: string }[]) => void;
 }
+
+/* 斜杠菜单分组（Notion 式）：BlockNote zh 字典的「标题/副标题/基本块/基础/
+   基础区块/高级功能/其他」语义重叠，按块的用途重新归类并定序。 */
+const SLASH_GROUPS: { group: string; titles: string[] }[] = [
+  {
+    group: "基本块",
+    titles: [
+      "段落",
+      "一级标题",
+      "二级标题",
+      "三级标题",
+      "无序列表",
+      "有序列表",
+      "检查清单",
+      "可折叠列表",
+      "引用",
+      "分隔线",
+      "四级标题",
+      "五级标题",
+      "六级标题",
+      "可折叠一级标题",
+      "可折叠二级标题",
+      "可折叠三级标题",
+    ],
+  },
+  { group: "媒体", titles: ["图片", "视频", "音频", "文件"] },
+  { group: "数据库", titles: ["表格"] },
+  { group: "高级块", titles: ["代码块", "分页符", "表情符号"] },
+];
+const SLASH_GROUP_OF = new Map<string, { group: string; order: number }>();
+SLASH_GROUPS.forEach(({ group, titles }, gi) =>
+  titles.forEach((title, ti) =>
+    SLASH_GROUP_OF.set(title, { group, order: gi * 100 + ti }),
+  ),
+);
 
 /**
  * BlockNote 编辑器。key=pageId 由父组件保证切页重建实例，
@@ -27,11 +67,64 @@ export default function EditorPane({ initialContent, onChange, onHeadings }: Pro
         : undefined,
   });
   const first = useRef(true);
+  const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     // 挂载后先报一次大纲（不触发保存）
     emitHeadings();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* 斜杠菜单高亮统一：BlockNote 默认只有键盘选中态，鼠标 hover 只是 CSS
+     底色，会出现双高亮/双快捷键胶囊。hover 时把键盘选中同步到该行，
+     全菜单永远只有一个高亮源。 */
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    let syncing = false;
+    const onMouseOver = (e: MouseEvent) => {
+      if (syncing) return;
+      const item = (e.target as HTMLElement).closest?.(
+        ".bn-suggestion-menu-item",
+      ) as HTMLElement | null;
+      if (!item || !wrap.contains(item)) return;
+      const menu = item.closest(".bn-suggestion-menu");
+      if (!menu) return;
+      const items = [...menu.querySelectorAll(".bn-suggestion-menu-item")];
+      const hovered = items.indexOf(item);
+      const selected = items.findIndex(
+        (el) => el.getAttribute("aria-selected") === "true",
+      );
+      if (hovered < 0 || selected < 0 || hovered === selected) return;
+      const editable = wrap.querySelector<HTMLElement>(
+        "[contenteditable='true']",
+      );
+      if (!editable) return;
+      syncing = true;
+      /* 逐格移动并复查：连发方向键会被 React 批处理吞掉一部分 */
+      let tries = 0;
+      const step = () => {
+        const now = [...menu.querySelectorAll(".bn-suggestion-menu-item")];
+        const cur = now.findIndex(
+          (el) => el.getAttribute("aria-selected") === "true",
+        );
+        if (cur === hovered || cur < 0 || ++tries > 24) {
+          syncing = false;
+          return;
+        }
+        editable.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: hovered > cur ? "ArrowDown" : "ArrowUp",
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        window.setTimeout(step, 30);
+      };
+      step();
+    };
+    wrap.addEventListener("mouseover", onMouseOver);
+    return () => wrap.removeEventListener("mouseover", onMouseOver);
   }, []);
 
   const emitHeadings = () => {
@@ -58,10 +151,11 @@ export default function EditorPane({ initialContent, onChange, onHeadings }: Pro
   };
 
   return (
-    <div data-testid="editor">
+    <div data-testid="editor" ref={wrapRef}>
       <BlockNoteView
         editor={editor}
         theme="light"
+        slashMenu={false}
         onChange={() => {
           if (first.current) {
             first.current = false;
@@ -69,7 +163,26 @@ export default function EditorPane({ initialContent, onChange, onHeadings }: Pro
           onChange(editor.document);
           emitHeadings();
         }}
-      />
+      >
+        <SuggestionMenuController
+          triggerCharacter="/"
+          getItems={async (query) =>
+            filterSuggestionItems(
+              getDefaultReactSlashMenuItems(editor)
+                .map((item) => {
+                  const mapped = SLASH_GROUP_OF.get(item.title);
+                  return mapped ? { ...item, group: mapped.group } : item;
+                })
+                .sort(
+                  (a, b) =>
+                    (SLASH_GROUP_OF.get(a.title)?.order ?? 999) -
+                    (SLASH_GROUP_OF.get(b.title)?.order ?? 999),
+                ),
+              query,
+            )
+          }
+        />
+      </BlockNoteView>
     </div>
   );
 }

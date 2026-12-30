@@ -93,17 +93,43 @@ try {
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(shots, "03-editor-desktop-1440.png") });
 
+  // 10 大纲面板打开态（轨激活指示 + 真实标题列表）
+  await page.click(".rail button[aria-label='大纲']");
+  await page.waitForSelector(".side-panel .outline-item");
+  await page.mouse.move(900, 24);
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: path.join(shots, "10-outline-panel-1440.png") });
+  await page.click(".rail button[aria-label='大纲']");
+  await page.waitForTimeout(350);
+
   // 07 侧栏 hover 特写
   await page.hover(".tree-row:has-text('读书笔记')");
   await page.waitForTimeout(450);
   await page.screenshot({ path: path.join(shots, "07-sidebar-hover-1440.png"), clip: { x: 0, y: 0, width: 520, height: 560 } });
 
   // 08 斜杠菜单特写：到文末新块输入 /
-  await page.mouse.click(700, 640);
+  const lastPara = page.locator("text=这一段用来演示选中后的浮动工具栏").first();
+  await lastPara.scrollIntoViewIfNeeded();
+  await lastPara.click();
   await page.keyboard.press("Control+End");
   await enter();
   await type("/");
   await page.waitForTimeout(1000);
+  // hover 到无序列表：键盘选中应同步过来，全菜单只有一个高亮/胶囊
+  await page.hover(".bn-suggestion-menu-item:has-text('无序列表')");
+  await page.waitForTimeout(500);
+  const menuState = await page.evaluate(() => {
+    const items = [...document.querySelectorAll(".bn-suggestion-menu-item")];
+    const badges = items.filter((el) => {
+      const b = el.querySelector(".mantine-Badge-root");
+      return b && getComputedStyle(b).opacity !== "0";
+    }).length;
+    const selected = items
+      .filter((el) => el.getAttribute("aria-selected") === "true")
+      .map((el) => el.textContent?.slice(0, 8));
+    return { badges, selected, labels: [...document.querySelectorAll(".bn-suggestion-menu-label")].map((e) => e.textContent) };
+  });
+  console.log("slash menu state:", JSON.stringify(menuState));
   await page.screenshot({ path: path.join(shots, "08-slash-menu-closeup-1440.png"), clip: { x: 380, y: 60, width: 760, height: 780 } });
   await page.keyboard.press("Escape");
   await page.keyboard.press("Backspace");

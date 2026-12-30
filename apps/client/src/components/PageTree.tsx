@@ -72,6 +72,10 @@ export default function PageTree(props: Props) {
           }
           style={{ paddingLeft: 4 + depth * 16 }}
           data-page-id={page.id}
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && renamingId !== page.id) props.onSelect(page.id);
+          }}
           draggable={renamingId !== page.id}
           onDragStart={(e) => {
             dragId.current = page.id;
@@ -110,22 +114,26 @@ export default function PageTree(props: Props) {
             setMenu({ page, x: e.clientX, y: e.clientY });
           }}
         >
-          <span className="tree-icon-slot">
-            <span className="tree-page-icon">
-              {page.icon ?? <FileText size={16} strokeWidth={1.8} />}
-            </span>
+          {/* 展开箭头独立槽位常驻占位，父/子行页面图标对齐一致 */}
+          <span className="tree-chevron-slot">
             {children.length > 0 && (
               <button
                 className={"tree-chevron" + (isOpen ? " open" : "")}
                 aria-label={isOpen ? "折叠" : "展开"}
+                tabIndex={-1}
                 onClick={(e) => {
                   e.stopPropagation();
                   toggle(page.id);
                 }}
               >
-                <ChevronRight size={15} />
+                <ChevronRight size={14} />
               </button>
             )}
+          </span>
+          <span className="tree-icon-slot">
+            <span className="tree-page-icon">
+              {page.icon ?? <FileText size={16} strokeWidth={1.8} />}
+            </span>
           </span>
           {renamingId === page.id ? (
             <RenameInput

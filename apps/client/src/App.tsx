@@ -318,7 +318,8 @@ export default function App() {
 
   const appClass =
     "app" +
-    (railPanel ? " rail-open" : "") +
+    (selected && railPanel ? " rail-open" : "") +
+    (selected ? "" : " no-rail") +
     (sidebarCollapsed ? " sidebar-collapsed" : "") +
     (drawerOpen ? " drawer-open" : "");
 
@@ -560,8 +561,8 @@ export default function App() {
         )}
       </main>
 
-      {/* 右侧面板 */}
-      {railPanel && (
+      {/* 右侧面板：无页面（空状态）时整轨隐藏，不留半成品边 */}
+      {selected && railPanel && (
         <aside className="side-panel">
           <div className="panel-head">
             <h3>{railPanel === "outline" ? "大纲" : "反向链接"}</h3>
@@ -611,6 +612,7 @@ export default function App() {
           )}
         </aside>
       )}
+      {selected && (
       <nav className="rail" aria-label="上下文面板">
         <button
           className={railPanel === "outline" ? "active" : ""}
@@ -629,6 +631,7 @@ export default function App() {
           <Link2 size={18} strokeWidth={1.8} />
         </button>
       </nav>
+      )}
 
       {/* 图标选择 */}
       {iconPicker && selected && (

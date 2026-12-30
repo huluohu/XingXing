@@ -10,16 +10,16 @@
 
   /* 表面层次：编辑区近白 → 侧栏暖灰一档 → 浮起面纯暖白 */
   --xx-bg-editor: #fdfbf7;
-  --xx-bg-sidebar: #f7f5f2;
-  --xx-bg-rail: #faf8f4;
+  --xx-bg-sidebar: #f5f2ec;
+  --xx-bg-rail: #fdfbf7;
   --xx-bg-raised: #fffefa;
   --xx-bg-input: rgba(255, 255, 255, 0.62);
 
-  /* 文字 */
+  /* 文字（次要档对比度提一档） */
   --xx-ink: #38312b;
-  --xx-ink-soft: #6f6357;
-  --xx-ink-faint: #a2937f;
-  --xx-ink-ghost: #c3b6a4;
+  --xx-ink-soft: #65584b;
+  --xx-ink-faint: #8a7a66;
+  --xx-ink-ghost: #ab9c86;
 
   /* 线与状态底 */
   --xx-border: rgba(92, 64, 51, 0.1);
@@ -28,6 +28,10 @@
   --xx-hover-strong: rgba(92, 64, 51, 0.09);
   --xx-selected: #ece7de;
   --xx-selected-hover: #e4ddd1;
+  /* 侧栏行状态三档：hover 最浅 → 选中深一档 → 聚焦朱砂描边 */
+  --xx-row-hover: #efece6;
+  --xx-row-selected: #e6e0d4;
+  --xx-row-selected-hover: #ded5c4;
 
   /* 阴影：多层柔和，暖色调 */
   --xx-shadow-menu:
@@ -57,7 +61,7 @@
 
   --xx-bg-editor: #201914;
   --xx-bg-sidebar: #1a130e;
-  --xx-bg-rail: #1d1611;
+  --xx-bg-rail: #201914;
   --xx-bg-raised: #2b211a;
   --xx-bg-input: rgba(255, 246, 235, 0.06);
 
@@ -72,6 +76,9 @@
   --xx-hover-strong: rgba(240, 230, 216, 0.1);
   --xx-selected: rgba(240, 230, 216, 0.13);
   --xx-selected-hover: rgba(240, 230, 216, 0.18);
+  --xx-row-hover: rgba(240, 230, 216, 0.07);
+  --xx-row-selected: rgba(240, 230, 216, 0.16);
+  --xx-row-selected-hover: rgba(240, 230, 216, 0.21);
 
   --xx-shadow-menu:
     0 0 0 1px rgba(0, 0, 0, 0.35), 0 3px 6px rgba(0, 0, 0, 0.25),
@@ -187,6 +194,13 @@ input {
 .app.sidebar-collapsed.rail-open {
   grid-template-columns: 0 minmax(0, 1fr) 260px var(--xx-rail-w);
 }
+/* 空状态无页面：图标轨整轨隐藏 */
+.app.no-rail {
+  grid-template-columns: var(--xx-sidebar-w) minmax(0, 1fr);
+}
+.app.no-rail.sidebar-collapsed {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
 .app.sidebar-collapsed .sidebar {
   opacity: 0;
   pointer-events: none;
@@ -216,7 +230,7 @@ input {
   text-align: left;
 }
 .workspace-head:hover {
-  background: var(--xx-hover);
+  background: var(--xx-row-hover);
 }
 .workspace-head img {
   width: 24px;
@@ -329,7 +343,7 @@ input {
 .tree-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   height: 30px;
   padding-right: 4px;
   border-radius: var(--xx-radius-sm);
@@ -338,23 +352,30 @@ input {
   position: relative;
   white-space: nowrap;
   color: var(--xx-ink-soft);
+  outline: none;
   transition:
     background-color 120ms ease,
-    color 120ms ease;
+    color 120ms ease,
+    box-shadow 120ms ease;
 }
+/* 状态三档：hover 最浅、选中深一档+文字加深加粗、键盘聚焦朱砂细描边 */
 .tree-row:hover {
-  background: var(--xx-hover);
-  color: var(--xx-ink);
+  background: var(--xx-row-hover);
+  color: var(--xx-ink-soft);
 }
 .tree-row.selected {
-  background: var(--xx-selected);
+  background: var(--xx-row-selected);
   color: var(--xx-ink);
 }
 .tree-row.selected:hover {
-  background: var(--xx-selected-hover);
+  background: var(--xx-row-selected-hover);
 }
 .tree-row.selected .tree-title {
-  font-weight: 550;
+  font-weight: 600;
+}
+.tree-row:focus-visible {
+  box-shadow: inset 0 0 0 1.5px
+    color-mix(in srgb, var(--xx-cinnabar) 70%, transparent);
 }
 .tree-row.drop-inside {
   box-shadow: inset 0 0 0 1.5px var(--xx-cinnabar);
@@ -376,7 +397,15 @@ input {
 .tree-row.drop-after::after {
   bottom: -1px;
 }
-/* 图标位：默认文档图标，悬停时展开箭头覆盖（学 Notion） */
+/* 展开箭头独立槽位常驻占位 + 页面图标常显：父/子行图标对齐一致 */
+.tree-chevron-slot {
+  width: 16px;
+  height: 20px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 .tree-icon-slot {
   position: relative;
   width: 20px;
@@ -395,37 +424,35 @@ input {
   height: 20px;
   font-size: 16px;
   line-height: 1;
-  transition: opacity 120ms ease;
 }
 .tree-row.selected .tree-page-icon {
   color: var(--xx-ink-soft);
 }
 .tree-chevron {
-  position: absolute;
-  inset: 0;
+  width: 16px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--xx-ink-soft);
+  color: var(--xx-ink-faint);
   border-radius: 5px;
   opacity: 0;
   transition:
     opacity 120ms ease,
     transform 160ms var(--xx-ease),
-    background-color 120ms ease;
+    background-color 120ms ease,
+    color 120ms ease;
 }
 .tree-chevron:hover {
   background: var(--xx-hover-strong);
+  color: var(--xx-ink);
 }
 .tree-chevron.open {
   transform: rotate(90deg);
 }
 .tree-row:hover .tree-chevron,
-.tree-chevron:focus-visible {
+.tree-row:focus-visible .tree-chevron {
   opacity: 1;
-}
-.tree-row.has-children:hover .tree-page-icon {
-  opacity: 0;
 }
 .tree-title {
   flex: 1;
@@ -492,7 +519,7 @@ input {
   text-align: left;
 }
 .foot-row:hover {
-  background: var(--xx-hover);
+  background: var(--xx-row-hover);
   color: var(--xx-ink);
 }
 .foot-row .count {
@@ -636,14 +663,14 @@ button.crumb:hover {
 .editor-wrap {
   max-width: var(--xx-read-w);
   margin: 0 auto;
-  padding: 56px 44px 32vh;
+  padding: 20px 44px 32vh;
 }
 /* 标题上方悬停控件行 */
 .title-controls {
   display: flex;
   gap: 2px;
   height: 26px;
-  margin: 0 0 4px -8px;
+  margin: 0 0 6px -8px;
   opacity: 0;
   transition: opacity 160ms ease;
 }
@@ -735,7 +762,7 @@ button.crumb:hover {
   --bn-suggestion-menu-icon-radius: 7px;
   --bn-suggestion-menu-label-color: var(--xx-ink-faint);
   --bn-suggestion-menu-title-color: var(--xx-ink);
-  --bn-suggestion-menu-subtitle-color: var(--xx-ink-faint);
+  --bn-suggestion-menu-subtitle-color: #7d6f5e;
 
   /* 选中浮动工具栏：深色底白字（学 Notion） */
   --bn-toolbar-background: #2e2a26;
@@ -817,8 +844,8 @@ button.crumb:hover {
 }
 .editor-wrap .bn-suggestion-menu {
   padding: 6px;
-  /* 高度对齐整行：内边距12 + 标签28×3 + 整行52×7 = 460，不切半行 */
-  max-height: min(460px, calc(100dvh - 24px));
+  /* 高度对齐整行：内边距12 + 分组标签28 + 整行52×7 = 404，不切半行 */
+  max-height: min(404px, calc(100dvh - 24px));
   scrollbar-width: thin;
   scrollbar-color: rgba(92, 64, 51, 0.22) transparent;
   animation: xx-pop 160ms var(--xx-ease);
@@ -861,8 +888,8 @@ button.crumb:hover {
 .editor-wrap
   .bn-suggestion-menu-item[aria-selected="true"]
   .bn-mt-suggestion-menu-item-section[data-position="left"] {
-  background: rgba(214, 58, 42, 0.08);
-  color: var(--xx-cinnabar);
+  background: #ece7de;
+  color: var(--xx-ink);
 }
 .editor-wrap .bn-suggestion-menu .mantine-Badge-root {
   font-size: 10px;
@@ -877,11 +904,29 @@ button.crumb:hover {
   opacity: 0;
   transition: opacity 120ms ease;
 }
-.editor-wrap .bn-suggestion-menu-item:hover .mantine-Badge-root,
 .editor-wrap
   .bn-suggestion-menu-item[aria-selected="true"]
   .mantine-Badge-root {
   opacity: 0.85;
+}
+/* 鼠标在菜单内但未落到键盘选中行时，选中行退场，全菜单只有一个高亮 */
+.editor-wrap
+  .bn-suggestion-menu:hover
+  .bn-suggestion-menu-item[aria-selected="true"]:not(:hover) {
+  background: transparent;
+}
+.editor-wrap
+  .bn-suggestion-menu:hover
+  .bn-suggestion-menu-item[aria-selected="true"]:not(:hover)
+  .mantine-Badge-root {
+  opacity: 0;
+}
+.editor-wrap
+  .bn-suggestion-menu:hover
+  .bn-suggestion-menu-item[aria-selected="true"]:not(:hover)
+  .bn-mt-suggestion-menu-item-section[data-position="left"] {
+  background: #f4f1ec;
+  color: var(--xx-ink-soft);
 }
 .editor-wrap .bn-formatting-toolbar {
   animation: xx-pop 140ms var(--xx-ease);
@@ -926,15 +971,25 @@ button.crumb:hover {
 }
 
 /* ---------- 右侧图标轨与面板 ---------- */
+/* 面板关闭时轨退到背景：底色与编辑区一致、只留极浅分割、图标降存在感 */
 .rail {
   width: var(--xx-rail-w);
-  border-left: 1px solid var(--xx-border);
+  border-left: 1px solid color-mix(in srgb, var(--xx-border) 55%, transparent);
   background: var(--xx-bg-rail);
   display: flex;
   flex-direction: column;
   align-items: center;
   padding: 10px 0;
   gap: 6px;
+  transition: background-color 180ms ease;
+}
+/* 面板打开时轨与面板同底，拼成一面 */
+.app.rail-open .rail {
+  background: #fbf9f5;
+  border-left-color: var(--xx-border);
+}
+[data-theme="dark"] .app.rail-open .rail {
+  background: #241b14;
 }
 .rail button {
   position: relative;
@@ -944,14 +999,14 @@ button.crumb:hover {
   align-items: center;
   justify-content: center;
   border-radius: 7px;
-  color: var(--xx-ink-faint);
+  color: var(--xx-ink-ghost);
 }
 .rail button svg {
   display: block;
 }
 .rail button:hover {
-  background: var(--xx-hover-strong);
-  color: var(--xx-ink);
+  background: var(--xx-hover);
+  color: var(--xx-ink-soft);
 }
 .rail button.active {
   background: var(--xx-selected);
@@ -1357,7 +1412,11 @@ button.crumb:hover {
   }
   .app.drawer-open .sidebar {
     transform: translateX(0);
-    box-shadow: 16px 0 48px rgba(0, 0, 0, 0.24);
+    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.18);
+  }
+  /* 移动端无物理键盘，搜索框去掉 ⌘K 徽标 */
+  .search-box .kbd {
+    display: none;
   }
   .app.drawer-open .topbar {
     visibility: hidden;
@@ -1411,14 +1470,33 @@ button.crumb:hover {
     height: 30px;
     color: var(--xx-ink-faint);
   }
+  /* 触控无 hover：展开箭头常显，页面图标同样常显 */
   .tree-row .tree-chevron {
     opacity: 1;
-  }
-  .tree-row.has-children .tree-page-icon {
-    opacity: 0;
+    color: var(--xx-ink-faint);
   }
   .empty-state img {
     width: 148px;
+  }
+}
+
+/* 中间带（481–720）：内容限宽居中，不再拉伸手机版 */
+@media (min-width: 481px) and (max-width: 720px) {
+  .editor-wrap {
+    max-width: 560px;
+    margin: 0 auto;
+    padding: 30px 28px 40vh;
+  }
+  .page-title {
+    font-size: 34px;
+  }
+  .crumb {
+    max-width: 220px;
+  }
+  .topbar .save-state,
+  .topbar .text-btn {
+    display: inline-flex;
+    align-items: center;
   }
 }
 
