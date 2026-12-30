@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/workspace/verify-lab/anchor.js");
 const { chromium } = require("playwright");
-const WebSocket = require("/home/hatch/workspace/xingxing/node_modules/ws");
+const WebSocket = require("ws");
 globalThis.WebSocket = WebSocket;
 const Y = await import("yjs");
 const { HocuspocusProvider } = await import("@hocuspocus/provider");

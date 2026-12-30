@@ -28,19 +28,35 @@ jobs:
         run: |
           npm install --no-save playwright@1.57.0
           npx playwright install --with-deps chromium
+          sudo apt-get install -y fonts-noto-cjk
           touch anchor.js
         env:
           PLAYWRIGHT_ANCHOR: ${{ github.workspace }}/anchor.js
-      - name: 客户端验收（单机全线）
-        env:
-          PLAYWRIGHT_ANCHOR: ${{ github.workspace }}/anchor.js
-        run: |
-          node apps/client/scripts/verify-m0.mjs
-          node apps/client/scripts/verify-m1a.mjs
-          node apps/client/scripts/verify-m1b.mjs
-          node apps/client/scripts/verify-m1c.mjs
-          node apps/client/scripts/verify-m3a.mjs
-          node apps/client/scripts/search-test.mjs
+      - name: 客户端验收 verify-m0
+        env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
+        run: node apps/client/scripts/verify-m0.mjs
+      - name: 客户端验收 verify-m1a
+        env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
+        run: node apps/client/scripts/verify-m1a.mjs
+      - name: 客户端验收 verify-m1b
+        env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
+        run: node apps/client/scripts/verify-m1b.mjs
+      - name: 客户端验收 verify-m1c
+        env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
+        run: node apps/client/scripts/verify-m1c.mjs
+      - name: 客户端验收 verify-m3a
+        env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
+        run: node apps/client/scripts/verify-m3a.mjs
+      - name: 客户端验收 search-test
+        env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
+        run: node apps/client/scripts/search-test.mjs
+      - name: 失败时上传截图
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-screenshots
+          path: docs/m0-screenshots/
+          retention-days: 7
       - name: 服务端 API 测试（PGlite 嵌入式）
         run: |
           node apps/server/scripts/verify-m2a.mjs
