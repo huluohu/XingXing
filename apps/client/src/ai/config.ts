@@ -18,6 +18,12 @@ export interface AiConfig {
   /** Ollama 地址，如 http://localhost:11434（走其 OpenAI 兼容端点 /v1）。 */
   ollamaUrl: string;
   ollamaModel: string;
+  /** 知识库问答嵌入模型（OpenAI 兼容 /embeddings）；留空则问答走关键词检索降级。 */
+  embeddingModel: string;
+  /** Ollama 嵌入模型（走 /v1/embeddings）；留空同上。 */
+  ollamaEmbeddingModel: string;
+  /** 外部 MCP 工具调用确认模式：ask=每次询问（默认），always=总是允许。 */
+  toolConfirm: "ask" | "always";
   /** 首次使用隐私说明是否已确认。 */
   privacyAcked: boolean;
 }
@@ -33,6 +39,9 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   model: "",
   ollamaUrl: "http://localhost:11434",
   ollamaModel: "",
+  embeddingModel: "",
+  ollamaEmbeddingModel: "",
+  toolConfirm: "ask",
   privacyAcked: false,
 };
 
@@ -46,6 +55,13 @@ export function loadAiConfig(): AiConfig {
       ...parsed,
       provider: parsed.provider === "ollama" ? "ollama" : "openai",
       enabled: parsed.enabled !== false,
+      embeddingModel:
+        typeof parsed.embeddingModel === "string" ? parsed.embeddingModel : "",
+      ollamaEmbeddingModel:
+        typeof parsed.ollamaEmbeddingModel === "string"
+          ? parsed.ollamaEmbeddingModel
+          : "",
+      toolConfirm: parsed.toolConfirm === "always" ? "always" : "ask",
       privacyAcked: parsed.privacyAcked === true,
     };
   } catch {
@@ -138,6 +154,47 @@ export function resolveAiEndpoint(cfg: AiConfig): AiEndpoint {
     url,
     apiKey: cfg.apiKey.trim(),
     model: cfg.model.trim(),
+    host: hostOf(base),
+  };
+}
+
+/** 是否已配置嵌入模型（问答向量模式的前提；未配置走关键词降级）。 */
+export function isEmbeddingConfigured(cfg: AiConfig): boolean {
+  if (!isAiConfigured(cfg)) return false;
+  return cfg.provider === "ollama"
+    ? cfg.ollamaEmbeddingModel.trim() !== ""
+    : cfg.embeddingModel.trim() !== "";
+}
+
+/**
+ * 解析嵌入端点（与对话同一供应商/地址/Key，只换模型与路径）：
+ * OpenAI 兼容 /embeddings，Ollama 走其 /v1/embeddings。
+ * 未配置嵌入模型返回 null（调用方走关键词降级，不报错）。
+ */
+export function resolveEmbeddingEndpoint(cfg: AiConfig): AiEndpoint | null {
+  if (!isEmbeddingConfigured(cfg)) return null;
+  if (cfg.provider === "ollama") {
+    const base = stripTrailingSlash(cfg.ollamaUrl) || "http://localhost:11434";
+    const root = base
+      .replace(/\/chat\/completions$/, "")
+      .replace(/\/embeddings$/, "");
+    const url = root.endsWith("/v1")
+      ? `${root}/embeddings`
+      : `${root}/v1/embeddings`;
+    return {
+      url,
+      apiKey: "ollama",
+      model: cfg.ollamaEmbeddingModel.trim(),
+      host: hostOf(base),
+    };
+  }
+  const base = stripTrailingSlash(cfg.baseUrl)
+    .replace(/\/chat\/completions$/, "")
+    .replace(/\/embeddings$/, "");
+  return {
+    url: `${base}/embeddings`,
+    apiKey: cfg.apiKey.trim(),
+    model: cfg.embeddingModel.trim(),
     host: hostOf(base),
   };
 }

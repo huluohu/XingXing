@@ -5,6 +5,7 @@
 
 mod markdown;
 mod mcp;
+mod mcp_client;
 mod storage;
 mod store_core;
 
@@ -57,6 +58,7 @@ pub fn run() {
             storage::reply_comment,
             storage::resolve_thread,
             storage::delete_comment,
+            mcp_client::mcp_stdio,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

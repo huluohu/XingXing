@@ -1,9 +1,11 @@
 // 设置面板（M2c API Key/管理员 + M3a 关于/安装 + AI 集成 B 集成/MCP）。
 import { useCallback, useEffect, useState } from "react";
-import { Bookmark, Copy, Download, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
+import { Bookmark, Copy, Download, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X, Zap } from "lucide-react";
 import { useRef } from "react";
 import { bookmarkletCode, clipSnapshotDefault } from "./Clipper";
 import AiSettingsPane from "./AiSettingsPane";
+import McpSettings from "./McpSettings";
+import AutomationPane from "./AutomationPane";
 import type { ApiStorage } from "../storage/api";
 import { APP_NAME, APP_VERSION } from "../version";
 import {
@@ -23,7 +25,7 @@ interface AdminUser {
   disabled: boolean; createdAt: number; workspaces: number;
 }
 
-export type SettingsTab = "about" | "ai" | "clip" | "mcp" | "keys" | "admin";
+export type SettingsTab = "about" | "ai" | "clip" | "mcp" | "automation" | "keys" | "admin";
 
 export default function SettingsPanel(props: {
   /** 单机模式为 null：显示「关于」与「AI」页签（AI 纯客户端，单机可用）。 */
@@ -143,6 +145,9 @@ export default function SettingsPanel(props: {
           </button>
           <button className={tab === "mcp" ? "active" : ""} data-testid="settings-tab-mcp" onClick={() => setTab("mcp")}>
             <Plug size={14} /> 集成/MCP
+          </button>
+          <button className={tab === "automation" ? "active" : ""} data-testid="settings-tab-automation" onClick={() => setTab("automation")}>
+            <Zap size={14} /> 自动化
           </button>
           {api && (
             <button className={tab === "keys" ? "active" : ""} onClick={() => setTab("keys")}>
@@ -346,7 +351,16 @@ export default function SettingsPanel(props: {
               官方 Skill 包（教 Agent 搜索礼仪与写入规范）在仓库 skills/xingxing/，
               装到支持 Agent Skills 的客户端即可。
             </p>
+            <McpSettings toast={props.toast} />
           </div>
+        )}
+
+        {tab === "automation" && (
+          <AutomationPane
+            api={api}
+            workspaceId={props.workspaceId}
+            toast={props.toast}
+          />
         )}
 
         {tab === "keys" && (

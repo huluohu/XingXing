@@ -6,11 +6,86 @@
 // - model = "mock-slow"                  -> 慢速流式（测中断）
 // - stream=true                          -> SSE 逐块输出，按指令关键词回不同标记文本
 // - stream=false                         -> JSON pong（测连接测试）
+// P2c 扩展（verify-p2c.mjs 用）：
+// - POST */embeddings                    -> 确定性词袋向量（CJK bigram 哈希，128 维）
+// - GET /__counts / POST /__reset        -> 请求计数（增量重嵌断言）
+// - 带「引用片段」的问答                  -> 只依据引用抽句回答，无依据回「知识库里没有相关内容」
+// - 带 tools 的请求                       -> 先回 tool_calls（优先 search_pages），
+//                                            收到 role=tool 后回含工具结果/拒绝说明的终答
 import http from "node:http";
 
 const PORT = Number(process.env.MOCK_PORT || 8791);
 
+const counts = { chatRequests: 0, embeddingRequests: 0, embeddingInputs: 0 };
+
+/** 确定性词袋嵌入：CJK bigram + 拉丁词哈希到 128 维，L2 归一化。 */
+function embedText(text) {
+  const dim = 128;
+  const vec = new Array(dim).fill(0);
+  const tokens = [];
+  const han = text.match(/[\u3400-\u9fff]+/g) ?? [];
+  for (const seg of han) {
+    const chars = [...seg];
+    for (let i = 0; i + 1 < chars.length; i++) tokens.push(chars[i] + chars[i + 1]);
+    if (chars.length === 1) tokens.push(chars[0]);
+  }
+  for (const w of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) tokens.push(w);
+  for (const tok of tokens) {
+    let h = 2166136261;
+    for (const ch of tok) {
+      h ^= ch.codePointAt(0);
+      h = Math.imul(h, 16777619);
+    }
+    vec[Math.abs(h) % dim] += 1;
+  }
+  const norm = Math.sqrt(vec.reduce((sum, n) => sum + n * n, 0)) || 1;
+  return vec.map((n) => n / norm);
+}
+
+function bigrams(text) {
+  const out = new Set();
+  for (const seg of text.match(/[\u3400-\u9fff]+/g) ?? []) {
+    const chars = [...seg];
+    for (let i = 0; i + 1 < chars.length; i++) out.add(chars[i] + chars[i + 1]);
+  }
+  return out;
+}
+
+/** 带引用问答：从引用片段里抽与问题 bigram 重叠最高的句子作答，无依据明说。 */
+function groundedReply(messages) {
+  const user = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  const ctxMatch = user.match(/引用片段：\n([\s\S]*?)\n\n问题：([\s\S]*)$/);
+  if (!ctxMatch) return null;
+  const [, context, question] = ctxMatch;
+  if (context.includes("（无引用片段）")) {
+    return "知识库里没有相关内容，无法根据现有页面回答这个问题。";
+  }
+  const qGrams = bigrams(question);
+  const sentences = context
+    .replace(/^\[\d+\] 《[^》]*》$/gm, "")
+    .split(/[。\n]/)
+    .map((x) => x.trim())
+    .filter((x) => x.length >= 4);
+  let best = "";
+  let bestScore = 0;
+  for (const sentence of sentences) {
+    const sGrams = bigrams(sentence);
+    let score = 0;
+    for (const g of qGrams) if (sGrams.has(g)) score++;
+    if (score > bestScore) {
+      bestScore = score;
+      best = sentence;
+    }
+  }
+  if (bestScore < 2 || !best) {
+    return "知识库里没有相关内容，无法根据现有页面回答这个问题。";
+  }
+  return `根据引用：${best}。[1]`;
+}
+
 function replyFor(messages) {
+  const grounded = groundedReply(messages);
+  if (grounded) return grounded;
   const user = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
   if (user.includes("润色")) return "【润色结果】这段文字经过润色，表达通顺自然，不再啰嗦。";
   if (user.includes("扩写")) return "【扩写结果】这段文字补充了背景与细节，展开之后信息更完整，读起来也更有层次。";
@@ -33,6 +108,55 @@ const server = http.createServer((req, res) => {
   if (req.url === "/health") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  if (req.url === "/__counts") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(counts));
+    return;
+  }
+  if (req.url === "/__reset" && req.method === "POST") {
+    counts.chatRequests = 0;
+    counts.embeddingRequests = 0;
+    counts.embeddingInputs = 0;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  if (req.method === "POST" && req.url.endsWith("/embeddings")) {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      let json;
+      try {
+        json = JSON.parse(body);
+      } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "bad json" } }));
+        return;
+      }
+      if ((req.headers.authorization ?? "") === "Bearer bad-key") {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "Invalid API key provided" } }));
+        return;
+      }
+      const inputs = Array.isArray(json.input) ? json.input : [json.input ?? ""];
+      counts.embeddingRequests += 1;
+      counts.embeddingInputs += inputs.length;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          object: "list",
+          model: json.model,
+          data: inputs.map((text, index) => ({
+            object: "embedding",
+            index,
+            embedding: embedText(String(text)),
+          })),
+          usage: { prompt_tokens: 0, total_tokens: 0 },
+        }),
+      );
+    });
     return;
   }
   if (req.method !== "POST" || !req.url.endsWith("/chat/completions")) {
@@ -64,7 +188,66 @@ const server = http.createServer((req, res) => {
       return;
     }
 
+    counts.chatRequests += 1;
     const messages = json.messages ?? [];
+
+    /* 带工具：先发 tool_calls，收到工具结果后给终答 */
+    if (Array.isArray(json.tools) && json.tools.length > 0) {
+      const toolMsg = [...messages].reverse().find((m) => m.role === "tool");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (toolMsg) {
+        const toolText = String(toolMsg.content ?? "");
+        const content = toolText.includes("用户拒绝")
+          ? `你拒绝了外部工具调用，我先根据已有引用回答。${groundedReply(messages) ?? ""}`
+          : `外部工具返回：${toolText.slice(0, 300)}`;
+        res.end(
+          JSON.stringify({
+            id: "chatcmpl-mock",
+            model: json.model,
+            choices: [
+              { message: { role: "assistant", content }, finish_reason: "stop" },
+            ],
+          }),
+        );
+        return;
+      }
+      const tool =
+        json.tools.find((t) => (t.function?.name ?? "").includes("search_pages")) ??
+        json.tools[0];
+      const userText =
+        [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+      const question = userText.match(/问题：([\s\S]*)$/)?.[1]?.trim() ?? userText;
+      const args = (tool.function?.name ?? "").includes("search_pages")
+        ? { query: question }
+        : {};
+      res.end(
+        JSON.stringify({
+          id: "chatcmpl-mock",
+          model: json.model,
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call_mock_1",
+                    type: "function",
+                    function: {
+                      name: tool.function.name,
+                      arguments: JSON.stringify(args),
+                    },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        }),
+      );
+      return;
+    }
+
     if (!json.stream) {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(

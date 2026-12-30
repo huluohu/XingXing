@@ -36,10 +36,19 @@ import {
 import {
   buildActionMessages,
   buildInstructionMessages,
+  chatWithTools,
   streamChat,
   type AiActionId,
   type AiMessage,
+  type ToolEvent,
 } from "../ai/client";
+import {
+  collectMcpTools,
+  toToolDefs,
+  useMcpServers,
+  type McpTool,
+} from "../ai/mcpClient";
+import { ToolConfirmCard, useToolExecutor } from "./ToolConfirm";
 
 export interface AiAnchor {
   left: number;
@@ -209,6 +218,10 @@ export function AiAssistPanel(props: {
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
+  const servers = useMcpServers();
+  const toolMapRef = useRef<Map<string, McpTool>>(new Map());
+  const { execute, pending, decide } = useToolExecutor(cfg, servers, toolMapRef);
+  const [toolEvents, setToolEvents] = useState<ToolEvent[]>([]);
   const startedRef = useRef(false);
   const resultRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -229,8 +242,30 @@ export function AiAssistPanel(props: {
     abortRef.current = ctrl;
     setResult("");
     setError("");
+    setToolEvents([]);
     setPhase("streaming");
-    void streamChat(cfg, messagesFor(), (_delta, full) => setResult(full), ctrl.signal)
+    const generate = async (): Promise<string> => {
+      /* 斜杠指令生成可带外部 MCP 工具（已启用 Server 时）；选中类动作保持纯文本流式 */
+      if (session.kind === "slash" && servers.some((s) => s.enabled)) {
+        const { tools } = await collectMcpTools(servers);
+        if (tools.length > 0) {
+          const { defs, byFunctionName } = toToolDefs(tools);
+          toolMapRef.current = byFunctionName;
+          return chatWithTools(cfg, messagesFor(), defs, execute, {
+            signal: ctrl.signal,
+            onToolEvent: (ev) =>
+              setToolEvents((prev) => [...prev, ev]),
+          });
+        }
+      }
+      return streamChat(
+        cfg,
+        messagesFor(),
+        (_delta, full) => setResult(full),
+        ctrl.signal,
+      );
+    };
+    void generate()
       .then((full) => {
         if (ctrl.signal.aborted) return;
         setResult(full);
@@ -241,7 +276,7 @@ export function AiAssistPanel(props: {
         setError(e.message || "生成失败，请稍后再试。");
         setPhase("error");
       });
-  }, [cfg, messagesFor]);
+  }, [cfg, messagesFor, session.kind, servers, execute]);
 
   /* 选中类动作挂载即生成（同意隐私后由 consent 分支触发） */
   useEffect(() => {
@@ -288,6 +323,7 @@ export function AiAssistPanel(props: {
   };
 
   const stop = () => {
+    decide(false);
     abortRef.current?.abort();
     /* 已生成的部分保留预览，可用可弃 */
     setPhase(result.trim() ? "done" : "error");
@@ -456,6 +492,23 @@ export function AiAssistPanel(props: {
               <span className="ai-original-text">{session.text}</span>
             </div>
           )}
+          {toolEvents.filter((ev) => ev.status !== "calling").length > 0 && (
+            <div className="rag-tool-events">
+              {toolEvents
+                .filter((ev) => ev.status !== "calling")
+                .map((ev, j) => (
+                  <span key={j} className={`rag-tool-event ${ev.status}`}>
+                    {ev.status === "done" &&
+                      `已调用外部工具 ${ev.name.replace(/^mcp\d+_/, "")}`}
+                    {ev.status === "denied" &&
+                      `已拒绝调用 ${ev.name.replace(/^mcp\d+_/, "")}`}
+                    {ev.status === "error" &&
+                      `调用 ${ev.name.replace(/^mcp\d+_/, "")} 失败`}
+                  </span>
+                ))}
+            </div>
+          )}
+          {pending && <ToolConfirmCard pending={pending} onDecide={decide} />}
           <div
             className="ai-result"
             data-testid="ai-result"

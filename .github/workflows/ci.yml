@@ -76,6 +76,7 @@ jobs:
           node apps/client/scripts/verify-m2b.mjs
           node apps/client/scripts/verify-p2b-comments.mjs
           node apps/client/scripts/verify-p2b.mjs
+          node apps/client/scripts/verify-p2c.mjs
 
   desktop-check:
     name: 桌面 cargo check (${{ matrix.os }})

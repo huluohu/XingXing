@@ -79,7 +79,7 @@ export default function AiSettingsPane(props: {
         <span className="ai-enable-text">
           <span className="share-label">启用 AI 写作辅助</span>
           <span className="ai-field-hint">
-            关闭后，编辑器里的 AI 入口全部隐藏，写作功能不受影响。
+            关闭后，编辑器 AI 入口与侧栏「AI 问答」全部隐藏，写作功能不受影响。
           </span>
         </span>
         <button
@@ -180,6 +180,21 @@ export default function AiSettingsPane(props: {
                 onChange={(e) => update({ model: e.target.value })}
               />
             </label>
+            <label className="ai-field">
+              <span className="ai-field-label">嵌入模型（知识库问答，可空）</span>
+              <input
+                data-testid="ai-embedding-model"
+                placeholder="如 text-embedding-3-small / text-embedding-v3"
+                value={cfg.embeddingModel}
+                spellCheck={false}
+                onChange={(e) => update({ embeddingModel: e.target.value })}
+              />
+              <span className="ai-field-hint">
+                填了开启语义向量检索：建索引时页面文本发往同一接口的
+                /embeddings；联机时向量与块文本存你的服务端，单机只存本机。
+                留空则问答用关键词检索降级，不生成向量。
+              </span>
+            </label>
           </div>
         ) : (
           <div className="ai-fields">
@@ -208,6 +223,23 @@ export default function AiSettingsPane(props: {
               />
               <span className="ai-field-hint">
                 先在本机 ollama pull 拉好模型，再填这里。
+              </span>
+            </label>
+            <label className="ai-field">
+              <span className="ai-field-label">嵌入模型（知识库问答，可空）</span>
+              <input
+                data-testid="ai-ollama-embedding-model"
+                placeholder="如 nomic-embed-text / bge-m3"
+                value={cfg.ollamaEmbeddingModel}
+                spellCheck={false}
+                onChange={(e) =>
+                  update({ ollamaEmbeddingModel: e.target.value })
+                }
+              />
+              <span className="ai-field-hint">
+                先 ollama pull 拉好嵌入模型。建索引时页面文本只发往上面的
+                Ollama 地址（/v1/embeddings）；联机时向量与块文本存你的服务端。
+                留空则问答用关键词检索降级。
               </span>
             </label>
           </div>
@@ -263,7 +295,9 @@ export default function AiSettingsPane(props: {
             {cfg.provider === "ollama"
               ? "本地模型模式下，内容只发往你填写的本机/局域网地址。"
               : "供应商如何处理数据，以其隐私政策为准。"}
-            改动即保存到本机。
+            知识库问答同理：问题与引用片段发往同一接口；配置嵌入模型后，
+            建索引时页面文本发往你配置的嵌入接口，联机时向量与块文本存你的
+            服务端，单机只存本机。改动即保存到本机。
           </span>
         </div>
       </div>

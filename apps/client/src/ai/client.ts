@@ -15,6 +15,27 @@ export interface AiMessage {
   content: string;
 }
 
+/** 带工具对话的消息（OpenAI function calling 形态）。 */
+export interface ChatMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+}
+
+export interface ToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+/** 给模型的工具定义（parameters 为 JSON Schema）。 */
+export interface ToolDef {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
 const SYSTEM_PROMPT =
   "你是写作助手。只输出处理后的文本本身，不要解释、不要前言后语、" +
   "不要用引号或 Markdown 代码块包裹，不要复述指令。保持原文的语言与语气，除非指令要求改变。";
@@ -108,9 +129,10 @@ function networkErrorMessage(host: string): string {
 
 async function postChat(
   cfg: AiConfig,
-  messages: AiMessage[],
+  messages: AiMessage[] | ChatMessage[],
   stream: boolean,
   signal?: AbortSignal,
+  extra?: Record<string, unknown>,
 ): Promise<Response> {
   const ep = resolveAiEndpoint(cfg);
   let resp: Response;
@@ -121,7 +143,7 @@ async function postChat(
         "Content-Type": "application/json",
         Authorization: `Bearer ${ep.apiKey}`,
       },
-      body: JSON.stringify({ model: ep.model, messages, stream }),
+      body: JSON.stringify({ model: ep.model, messages, stream, ...extra }),
       signal,
     });
   } catch (e) {
@@ -143,7 +165,7 @@ async function postChat(
  */
 export async function streamChat(
   cfg: AiConfig,
-  messages: AiMessage[],
+  messages: AiMessage[] | ChatMessage[],
   onToken: (delta: string, full: string) => void,
   signal?: AbortSignal,
 ): Promise<string> {
@@ -252,4 +274,122 @@ export async function testAiConnection(cfg: AiConfig): Promise<string> {
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+/** 工具调用事件（UI 展示「正在调用 X / 已拒绝」等状态）。 */
+export interface ToolEvent {
+  name: string;
+  args: Record<string, unknown>;
+  status: "calling" | "done" | "denied" | "error";
+  detail?: string;
+}
+
+/**
+ * 带外部工具的对话（非流式 function calling）：
+ * 模型返回 tool_calls → execute 执行（确认逻辑在 execute 内，拒绝时返回
+ * 说明文本回填模型）→ role=tool 回填 → 继续，直到模型给出文本或达上限。
+ * 工具参数会发往外部 MCP Server，确认模式由调用方按配置处理。
+ */
+export async function chatWithTools(
+  cfg: AiConfig,
+  messages: ChatMessage[],
+  tools: ToolDef[],
+  execute: (
+    name: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ text: string; denied?: boolean }>,
+  opts?: {
+    signal?: AbortSignal;
+    maxRounds?: number;
+    onToolEvent?: (ev: ToolEvent) => void;
+  },
+): Promise<string> {
+  const maxRounds = opts?.maxRounds ?? 5;
+  const history: ChatMessage[] = [...messages];
+  const toolPayload = tools.map((t) => ({
+    type: "function",
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    },
+  }));
+
+  for (let round = 0; round <= maxRounds; round++) {
+    const resp = await postChat(cfg, history, false, opts?.signal, {
+      tools: toolPayload,
+      tool_choice: "auto",
+    });
+    const json = (await resp.json().catch(() => null)) as {
+      choices?: {
+        message?: {
+          content?: string | null;
+          tool_calls?: ToolCall[];
+        };
+      }[];
+      error?: { message?: string } | string;
+    } | null;
+    if (json?.error) {
+      const msg =
+        typeof json.error === "string"
+          ? json.error
+          : (json.error.message ?? "未知错误");
+      throw new AiRequestError(`生成中断：${msg}`);
+    }
+    const message = json?.choices?.[0]?.message;
+    const calls = message?.tool_calls ?? [];
+    if (!calls.length) {
+      const text = message?.content ?? "";
+      if (!text.trim()) {
+        throw new AiRequestError("接口返回了空内容，请换个模型或稍后再试。");
+      }
+      return text;
+    }
+    if (round === maxRounds) {
+      throw new AiRequestError(
+        `工具调用已达上限（${maxRounds} 轮），已停止。可以换个问法再试。`,
+      );
+    }
+    history.push({
+      role: "assistant",
+      content: message?.content ?? null,
+      tool_calls: calls,
+    });
+    for (const call of calls) {
+      const name = call.function?.name ?? "";
+      let args: Record<string, unknown> = {};
+      try {
+        args = JSON.parse(call.function?.arguments || "{}") as Record<
+          string,
+          unknown
+        >;
+      } catch {
+        args = {};
+      }
+      opts?.onToolEvent?.({ name, args, status: "calling" });
+      let result: { text: string; denied?: boolean };
+      try {
+        result = await execute(name, args);
+      } catch (e) {
+        result = { text: `工具调用失败：${(e as Error).message}` };
+        opts?.onToolEvent?.({
+          name,
+          args,
+          status: "error",
+          detail: (e as Error).message,
+        });
+      }
+      if (result.denied) {
+        opts?.onToolEvent?.({ name, args, status: "denied" });
+      } else if (!result.text.startsWith("工具调用失败")) {
+        opts?.onToolEvent?.({ name, args, status: "done" });
+      }
+      history.push({
+        role: "tool",
+        tool_call_id: call.id,
+        content: result.text.slice(0, 12000),
+      });
+    }
+  }
+  throw new AiRequestError("工具调用轮次异常，已停止。");
 }

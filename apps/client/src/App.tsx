@@ -28,6 +28,7 @@ import {
   ListTree,
   Menu,
   MessageSquare,
+  MessagesSquare,
   MoreHorizontal,
   Palette,
   Cloud,
@@ -68,6 +69,13 @@ import CommentsPanel, {
   type PendingBlockComment,
 } from "./components/CommentsPanel";
 import SettingsPanel, { type SettingsTab } from "./components/SettingsPanel";
+import RagPanel from "./components/RagPanel";
+import { useAiConfig } from "./ai/config";
+import {
+  chunkPageText,
+  cosineTopK,
+  schedulePageReindex,
+} from "./ai/rag";
 import InviteAccept from "./components/InviteAccept";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
@@ -99,6 +107,11 @@ const storage: Storage =
   linkedStorage ?? (isTauri() ? new TauriStorage() : new IdbStorage());
 // 测试/诊断钩子：脚本量测搜索性能与索引状态用
 (window as unknown as { __xxStorage?: Storage }).__xxStorage = storage;
+// 测试/诊断钩子：验收脚本量测向量余弦查询耗时用
+(window as unknown as { __xxRag?: unknown }).__xxRag = {
+  cosineTopK,
+  chunkPageText,
+};
 
 type RailPanel = "outline" | "backlinks" | "history" | "comments" | null;
 
@@ -367,6 +380,12 @@ function MainApp() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [ragOpen, setRagOpen] = useState(false);
+  const aiCfg = useAiConfig();
+  const pagesRef = useRef<PageMeta[]>([]);
+  useEffect(() => {
+    pagesRef.current = pages;
+  }, [pages]);
   const [settingsInitialTab, setSettingsInitialTab] =
     useState<SettingsTab | undefined>(undefined);
   const openSettings = (tab?: SettingsTab) => {
@@ -803,6 +822,15 @@ function MainApp() {
           yjsState: null,
           updatedAt: Date.now(),
         });
+        /* P2c 问答索引：保存成功后防抖增量重嵌该页
+           （未配置嵌入/AI 关时 rag 内部跳过，失败静默不打扰编辑） */
+        const meta = pagesRef.current.find((p) => p.id === pending.pageId);
+        if (meta) {
+          schedulePageReindex(meta, pending.content, {
+            api: linkedStorage?.api ?? null,
+            workspaceId: meta.workspaceId,
+          });
+        }
       } catch (e) {
         // viewer 只读页的同步回声不该报错；其余保存失败如实提示
         if ((e as { status?: number }).status !== 403) {
@@ -1451,6 +1479,21 @@ function MainApp() {
               <span className="nav-count">{inboxEntries.length}</span>
             )}
           </button>
+          {aiCfg.enabled && (
+            <button
+              className={"nav-row" + (ragOpen ? " active" : "")}
+              aria-label="AI 问答"
+              title="向知识库提问，回答带引用"
+              data-testid="nav-rag"
+              onClick={() => {
+                setRagOpen(true);
+                setDrawerOpen(false);
+              }}
+            >
+              <MessagesSquare size={17} strokeWidth={1.8} />
+              <span className="nav-label">AI 问答</span>
+            </button>
+          )}
         </div>
         {favPages.length > 0 && (
           <div className="fav-section">
@@ -2750,6 +2793,26 @@ function MainApp() {
             toast={showToast}
           />
         </>
+      )}
+
+      {ragOpen && workspace && aiCfg.enabled && (
+        <RagPanel
+          storage={storage}
+          api={linkedStorage?.api ?? null}
+          workspaceId={workspace.id}
+          pages={pages}
+          onOpenPage={(pageId) => {
+            setSelectedId(pageId);
+            setRagOpen(false);
+            setDrawerOpen(false);
+          }}
+          onClose={() => setRagOpen(false)}
+          onOpenSettings={(tab) => {
+            setRagOpen(false);
+            openSettings(tab);
+          }}
+          toast={showToast}
+        />
       )}
 
       {settingsOpen && workspace && (
