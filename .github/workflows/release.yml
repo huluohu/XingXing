@@ -85,11 +85,18 @@ jobs:
             \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*setup.exe" -o -name "*.msi" \) \
             -exec cp {} dist-desktop/ \;
           ls -la dist-desktop
+      - name: 删除同名旧资产（重跑覆盖）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for f in dist-desktop/*; do
+            gh release delete-asset "${TAG}" "$(basename "$f")" --repo "${{ github.repository }}" --yes || true
+          done
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           draft: true
-          overwrite_files: true
           files: dist-desktop/*
 
   android:
@@ -133,11 +140,18 @@ jobs:
           find apps/client/src-tauri/gen/android -name "*.apk" -path "*outputs*" \
             -exec cp {} dist-apk/ \;
           ls -la dist-apk
+      - name: 删除同名旧资产（重跑覆盖）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for f in dist-apk/*.apk; do
+            gh release delete-asset "${TAG}" "$(basename "$f")" --repo "${{ github.repository }}" --yes || true
+          done
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           draft: true
-          overwrite_files: true
           files: dist-apk/*.apk
 
   web:
@@ -161,11 +175,18 @@ jobs:
           cp -r apps/server/migrations pkg/xingxing-web/migrations
           cp docker-compose.yml Dockerfile README.md pkg/xingxing-web/
           tar -czf "xingxing-web-${TAG}.tar.gz" -C pkg xingxing-web
+      - name: 删除同名旧资产（重跑覆盖）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for f in xingxing-web-*.tar.gz; do
+            gh release delete-asset "${TAG}" "$(basename "$f")" --repo "${{ github.repository }}" --yes || true
+          done
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           draft: true
-          overwrite_files: true
           files: xingxing-web-*.tar.gz
 
   docker:
