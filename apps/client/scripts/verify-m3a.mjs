@@ -54,7 +54,7 @@ try {
   check(
     "底部导航五槽对称",
     JSON.stringify(navItems) ===
-      JSON.stringify(["主页", "搜索", "新建页面", "收藏", "我的"]),
+      JSON.stringify(["主页", "搜索", "新建页面（长按速记）", "收藏", "我的"]),
     navItems.join("/"),
   );
   const createCx = await page.$eval(".mobile-nav-create", (e) => {
