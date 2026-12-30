@@ -15,6 +15,7 @@ import {
   Smile,
   Star,
   Trash2,
+  X,
 } from "lucide-react";
 import type { PageMeta, Storage, Workspace } from "@xingxing/core";
 import { IdbStorage } from "./storage/idb";
@@ -437,7 +438,7 @@ export default function App() {
             })}
           </nav>
           {selected && (
-            <>
+            <div className="topbar-actions">
               <span className="save-state">{saveState === "saving" ? "保存中…" : "已保存"}</span>
               <button
                 className="text-btn"
@@ -468,7 +469,7 @@ export default function App() {
               >
                 <MoreHorizontal size={18} />
               </button>
-            </>
+            </div>
           )}
         </div>
 
@@ -483,7 +484,7 @@ export default function App() {
                     setIconPicker({ x: rect.left, y: rect.bottom + 6 });
                   }}
                 >
-                  <Smile size={15} /> 添加图标
+                  <Smile size={15} /> {selected.icon ? "更换图标" : "添加图标"}
                 </button>
                 <button disabled title="封面图在 M1 落地">
                   <ImageIcon size={15} /> 添加封面
@@ -549,6 +550,7 @@ export default function App() {
             <h2>记往事，通往来</h2>
             <p>
               这是你的本地知识库：不注册、不联网，装上就能写。
+              <br />
               之后绑定服务端即可多端同步，同一个工作区不用迁移。
             </p>
             <button className="primary-btn" onClick={() => void createPage(null)}>
@@ -561,11 +563,26 @@ export default function App() {
       {/* 右侧面板 */}
       {railPanel && (
         <aside className="side-panel">
+          <div className="panel-head">
+            <h3>{railPanel === "outline" ? "大纲" : "反向链接"}</h3>
+            <button
+              className="panel-close"
+              aria-label="关闭面板"
+              onClick={() => setRailPanel(null)}
+            >
+              <X size={15} strokeWidth={1.8} />
+            </button>
+          </div>
           {railPanel === "outline" ? (
             <>
-              <h3>大纲</h3>
               {headings.length === 0 ? (
-                <p className="placeholder">本页还没有标题块。用 / 插入标题后，这里会生成大纲。</p>
+                <div className="panel-empty">
+                  <div className="tile">
+                    <ListTree size={20} strokeWidth={1.7} />
+                  </div>
+                  <p>本页还没有标题块，写下第一个标题后这里会生成大纲。</p>
+                  <span className="hint">输入 / 插入标题</span>
+                </div>
               ) : (
                 headings.map((h) => (
                   <button
@@ -584,12 +601,13 @@ export default function App() {
               )}
             </>
           ) : (
-            <>
-              <h3>反向链接</h3>
-              <p className="placeholder">
-                双链与反链在 M1 落地：正文里用 [[ 引用其他页面后，这里会列出引用了本页的页面。
-              </p>
-            </>
+            <div className="panel-empty">
+              <div className="tile">
+                <Link2 size={20} strokeWidth={1.7} />
+              </div>
+              <p>还没有页面引用本页。双链与反链在 M1 落地，届时这里会列出来源页面。</p>
+              <span className="hint">正文里用 [[ 引用页面</span>
+            </div>
           )}
         </aside>
       )}
@@ -597,18 +615,18 @@ export default function App() {
         <button
           className={railPanel === "outline" ? "active" : ""}
           aria-label="大纲"
-          title="大纲"
+          data-tooltip="大纲"
           onClick={() => setRailPanel(railPanel === "outline" ? null : "outline")}
         >
-          <ListTree size={18} />
+          <ListTree size={18} strokeWidth={1.8} />
         </button>
         <button
           className={railPanel === "backlinks" ? "active" : ""}
           aria-label="反向链接"
-          title="反向链接"
+          data-tooltip="反向链接"
           onClick={() => setRailPanel(railPanel === "backlinks" ? null : "backlinks")}
         >
-          <Link2 size={18} />
+          <Link2 size={18} strokeWidth={1.8} />
         </button>
       </nav>
 

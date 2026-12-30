@@ -89,7 +89,7 @@ try {
   }
 
   // 03 编辑器全图（鼠标移开，控件行隐藏）
-  await page.mouse.move(1408, 24);
+  await page.mouse.move(900, 24);
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(shots, "03-editor-desktop-1440.png") });
 
