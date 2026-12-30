@@ -242,6 +242,11 @@ export class ApiStorage implements Storage {
     return this.refreshing;
   }
 
+  /** 通用已鉴权调用（分享/权限/邀请/API Key/管理员面板用）。 */
+  async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return this.request<T>(method, path, body);
+  }
+
   async init(): Promise<void> {}
 
   async getWorkspace(): Promise<Workspace | null> {

@@ -54,6 +54,8 @@ interface AuthUser {
   name: string;
   isAdmin: boolean;
   sessionId: string;
+  /** 经 API Key 鉴权时存在（M2c 开放接口）。 */
+  apiKey?: { id: string; scope: "read" | "write"; workspaceId: string | null };
 }
 
 declare module "fastify" {
@@ -138,6 +140,9 @@ function mapPage(r: Row): PageMeta {
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
     deletedAt: r.deleted_at === null ? null : Number(r.deleted_at),
+    visibility: (r.visibility as PageMeta["visibility"]) ?? "workspace",
+    createdBy: (r.created_by as string | null) ?? null,
+    ...(r.access ? { access: r.access as "view" | "edit" } : {}),
   };
 }
 
@@ -228,14 +233,14 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   async function verifyAccessToken(token: string): Promise<AuthUser | null> {
     if (!token) return null;
     const rows = await db.query<Row>(
-      `SELECT u.id, u.email, u.name, u.is_admin, s.id AS session_id,
+      `SELECT u.id, u.email, u.name, u.is_admin, u.disabled_at, s.id AS session_id,
               s.access_expires_at
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.access_token_hash = $1`,
       [hashToken(token)],
     );
     const r = rows[0];
-    if (!r || Number(r.access_expires_at) < now()) return null;
+    if (!r || r.disabled_at || Number(r.access_expires_at) < now()) return null;
     return {
       id: r.id as string,
       email: r.email as string,
@@ -244,16 +249,47 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       sessionId: r.session_id as string,
     };
   }
+  /** API Key（xxk_ 前缀）→ 用户 + scope；吊销/禁用即失效，更新最后使用时间。 */
+  async function verifyApiKey(token: string): Promise<AuthUser | null> {
+    const rows = await db.query<Row>(
+      `SELECT k.id AS key_id, k.scope, k.workspace_id, u.id, u.email, u.name,
+              u.is_admin, u.disabled_at
+       FROM api_keys k JOIN users u ON u.id = k.user_id
+       WHERE k.key_hash=$1 AND k.revoked_at IS NULL`,
+      [hashToken(token)],
+    );
+    const r = rows[0];
+    if (!r || r.disabled_at) return null;
+    void db.query("UPDATE api_keys SET last_used_at=$1 WHERE id=$2", [now(), r.key_id]).catch(() => {});
+    return {
+      id: r.id as string, email: r.email as string, name: r.name as string,
+      isAdmin: Boolean(r.is_admin), sessionId: "",
+      apiKey: {
+        id: r.key_id as string,
+        scope: r.scope as "read" | "write",
+        workspaceId: (r.workspace_id as string | null) ?? null,
+      },
+    };
+  }
   app.addHook("preHandler", async (req) => {
     const url = req.url.split("?")[0];
     if (!url.startsWith("/api/") || publicPaths.has(url)) return;
+    if (url.startsWith("/api/public/")) return;
+    if (req.method === "GET" && /^\/api\/invites\/[^/]+$/.test(url)) return;
     // 附件下载可用签名 URL（<img> 无法带 Bearer），路由内自验签名
     if (req.method === "GET" && /^\/api\/attachments\/[^/]+$/.test(url)) return;
     const auth = req.headers.authorization ?? "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
     if (!token) throw new ApiError(401, "unauthorized", "请先登录");
-    const user = await verifyAccessToken(token);
+    const user = token.startsWith("xxk_")
+      ? await verifyApiKey(token)
+      : await verifyAccessToken(token);
     if (!user) throw new ApiError(401, "unauthorized", "登录已过期");
+    if (user.apiKey) {
+      if (user.apiKey.scope === "read" && req.method !== "GET") throw forbidden();
+      if (/^\/api\/(auth|admin|api-keys)(\/|$)/.test(url)) throw forbidden();
+      if (req.method === "POST" && url === "/api/workspaces") throw forbidden();
+    }
     req.user = user;
   });
 
@@ -261,11 +297,15 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   const events = new EventsHub();
   /** REST 变更后广播元数据事件；origin 为发起端 clientId，客户端忽略回声。 */
   const emit = (req: FastifyRequest, workspaceId: string, kind: string, id?: string) => {
-    events.broadcast(workspaceId, {
-      kind,
-      id,
-      origin: (req.headers["x-xx-client"] as string) || undefined,
-    });
+    const filter =
+      id && (kind === "page" || kind === "database")
+        ? async (userId: string) => (await pageAccessById(userId, id)) !== null
+        : undefined;
+    events.broadcast(
+      workspaceId,
+      { kind, id, origin: (req.headers["x-xx-client"] as string) || undefined },
+      filter,
+    );
   };
 
   const attachmentDir = process.env.ATTACHMENT_DIR ?? "./data/attachments";
@@ -418,9 +458,76 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     workspaceId: string,
     min: Role,
   ): Promise<Role> {
+    const keyWs = me(req).apiKey?.workspaceId;
+    if (keyWs && keyWs !== workspaceId) throw forbidden();
     const role = await roleOf(me(req).id, workspaceId);
     if (!role || ROLE_RANK[role] < ROLE_RANK[min]) throw forbidden();
     return role;
+  }
+
+  /* ---------- M2c 页面级权限 ----------
+   * 语义：visibility=workspace 按工作区角色（viewer 看、member+ 改）；
+   * restricted 仅创建者与显式授权；private 仅创建者。
+   * 有效权限 = 祖先链（parent_id，行页走 database_id）更严者：
+   * 子页收紧生效，放宽不越父级。owner/admin 不绕过 private/restricted。 */
+  type Access = "view" | "edit" | null;
+  const ACCESS_RANK = { view: 1, edit: 2 } as const;
+  async function accessMap(
+    userId: string,
+    workspaceId: string,
+  ): Promise<Map<string, Access>> {
+    const role = await roleOf(userId, workspaceId);
+    const pages = await db.query<Row>(
+      `SELECT id, parent_id, database_id, visibility, created_by
+       FROM pages WHERE workspace_id=$1`,
+      [workspaceId],
+    );
+    const grants = await db.query<Row>(
+      `SELECT pp.page_id, pp.level FROM page_permissions pp
+       JOIN pages p ON p.id = pp.page_id
+       WHERE pp.user_id=$1 AND p.workspace_id=$2`,
+      [userId, workspaceId],
+    );
+    const grantOf = new Map(grants.map((g) => [g.page_id as string, g.level as string]));
+    const byId = new Map(pages.map((p) => [p.id as string, p]));
+    const memo = new Map<string, Access>();
+    const own = (p: Row): Access => {
+      const vis = (p.visibility as string) ?? "workspace";
+      if (vis === "private") return p.created_by === userId ? "edit" : null;
+      if (vis === "restricted") {
+        if (p.created_by === userId) return "edit";
+        const g = grantOf.get(p.id as string);
+        return g === "edit" ? "edit" : g === "view" ? "view" : null;
+      }
+      if (!role) return null;
+      return role === "viewer" ? "view" : "edit";
+    };
+    const resolve = (id: string, seen: Set<string>): Access => {
+      if (memo.has(id)) return memo.get(id)!;
+      const p = byId.get(id);
+      if (!p || seen.has(id)) return null;
+      seen.add(id);
+      let acc = own(p);
+      const parentId = (p.parent_id as string | null) ?? (p.database_id as string | null);
+      if (acc && parentId && byId.has(parentId)) {
+        const parentAcc = resolve(parentId, seen);
+        if (!parentAcc) acc = null;
+        else if (ACCESS_RANK[parentAcc] < ACCESS_RANK[acc]) acc = parentAcc;
+      }
+      memo.set(id, acc);
+      return acc;
+    };
+    for (const p of pages) resolve(p.id as string, new Set());
+    return memo;
+  }
+  async function pageAccessById(userId: string, pageId: string): Promise<Access> {
+    const rows = await db.query<Row>(
+      "SELECT workspace_id FROM pages WHERE id=$1",
+      [pageId],
+    );
+    if (!rows[0]) return null;
+    const map = await accessMap(userId, rows[0].workspace_id as string);
+    return map.get(pageId) ?? null;
   }
   async function getPageRow(pageId: string): Promise<Row> {
     const rows = await db.query<Row>("SELECT * FROM pages WHERE id=$1", [pageId]);
@@ -433,7 +540,11 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     min: Role,
   ): Promise<Row> {
     const page = await getPageRow(pageId);
-    await requireRole(req, page.workspace_id as string, min);
+    const keyWs = me(req).apiKey?.workspaceId;
+    if (keyWs && keyWs !== page.workspace_id) throw forbidden();
+    const need = min === "viewer" ? 1 : 2;
+    const acc = await pageAccessById(me(req).id, pageId);
+    if (!acc || ACCESS_RANK[acc] < need) throw forbidden();
     return page;
   }
 
@@ -544,14 +655,24 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   app.get("/api/health", async () => ({ ok: true, db: db.kind, version: "0.0.1" }));
 
   const authLimit = { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } };
+  async function registrationOpen(): Promise<boolean> {
+    const rows = await db.query<Row>(
+      "SELECT value FROM kv WHERE key='registration_open'",
+    );
+    if (rows[0]) return rows[0].value === "true";
+    return process.env.ALLOW_REGISTRATION !== "false";
+  }
   app.post("/api/auth/register", authLimit, async (req, reply) => {
-    if (process.env.ALLOW_REGISTRATION === "false") {
+    const b = body(req);
+    const inviteToken = optStr(b, "inviteToken", 500) ?? null;
+    const invite = inviteToken ? await validInvite(inviteToken) : null;
+    if (inviteToken && !invite) throw bad("邀请链接无效或已过期");
+    if (!(await registrationOpen()) && !invite) {
       const cnt = await db.query<Row>("SELECT COUNT(*)::int AS n FROM users");
       if (Number(cnt[0].n) > 0) {
         throw new ApiError(403, "registration_closed", "本站已关闭开放注册");
       }
     }
-    const b = body(req);
     const email = reqStr(b, "email", 254).trim().toLowerCase();
     const password = reqStr(b, "password", 200);
     const name = (optStr(b, "name", 100) ?? "").trim();
@@ -581,6 +702,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       );
       return { id, email, name, isAdmin, workspaceId: wsId };
     });
+    if (invite) {
+      await acceptInviteRow(invite, user.id, user.email).catch(() => {});
+    }
     const tokens = await issueTokens(user.id);
     return reply.code(201).send({ user, tokens });
   });
@@ -594,6 +718,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const r = rows[0];
     const ok = await bcrypt.compare(password, (r?.password_hash as string) ?? DUMMY_HASH);
     if (!r || !ok) throw new ApiError(401, "bad_credentials", "邮箱或密码不正确");
+    if (r.disabled_at) throw new ApiError(403, "account_disabled", "账号已被管理员禁用");
     const tokens = await issueTokens(r.id as string);
     return {
       user: {
@@ -609,11 +734,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   app.post("/api/auth/refresh", authLimit, async (req) => {
     const refreshToken = reqStr(body(req), "refreshToken", 500);
     const rows = await db.query<Row>(
-      "SELECT * FROM sessions WHERE refresh_token_hash=$1",
+      `SELECT s.*, u.disabled_at FROM sessions s JOIN users u ON u.id=s.user_id
+       WHERE s.refresh_token_hash=$1`,
       [hashToken(refreshToken)],
     );
     const s = rows[0];
-    if (!s || Number(s.refresh_expires_at) < now()) {
+    if (!s || s.disabled_at || Number(s.refresh_expires_at) < now()) {
       throw new ApiError(401, "unauthorized", "登录已过期，请重新登录");
     }
     // 轮换：旧 refresh 立即失效
@@ -651,7 +777,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
        WHERE m.user_id = $1 ORDER BY w.created_at`,
       [me(req).id],
     );
-    return { workspaces: rows.map(mapWorkspace) };
+    const keyWs = me(req).apiKey?.workspaceId;
+    return {
+      workspaces: rows.filter((r) => !keyWs || r.id === keyWs).map(mapWorkspace),
+    };
   });
   app.post("/api/workspaces", async (req, reply) => {
     const name = reqStr(body(req), "name", 200).trim() || "我的知识库";
@@ -776,7 +905,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       "SELECT * FROM pages WHERE workspace_id=$1 ORDER BY sort_order, created_at",
       [id],
     );
-    return { pages: rows.map(mapPage) };
+    const acc = await accessMap(me(req).id, id);
+    return {
+      pages: rows
+        .filter((r) => acc.get(r.id as string))
+        .map((r) => mapPage({ ...r, access: acc.get(r.id as string) })),
+    };
   });
 
   async function createPageRow(
@@ -788,6 +922,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       kind: PageMeta["kind"];
       databaseId: string | null;
       id?: string;
+      createdBy?: string;
     },
   ): Promise<PageMeta> {
     const t = now();
@@ -810,8 +945,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     }
     const rows = await tx.query<Row>(
       `INSERT INTO pages(id,workspace_id,parent_id,kind,database_id,title,tags,
-         sort_order,created_at,updated_at)
-       VALUES($1,$2,$3,$4,$5,$6,'[]'::jsonb,$7,$8,$8) RETURNING *`,
+         sort_order,created_at,updated_at,created_by)
+       VALUES($1,$2,$3,$4,$5,$6,'[]'::jsonb,$7,$8,$8,$9) RETURNING *`,
       [
         id,
         input.workspaceId,
@@ -821,6 +956,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         input.title,
         sortOrder,
         t,
+        input.createdBy ?? null,
       ],
     );
     const page = rows[0];
@@ -852,6 +988,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (parentId) {
       const parent = await getPageRow(parentId);
       if (parent.workspace_id !== id) throw bad("父页面不在本工作区");
+      if ((await pageAccessById(me(req).id, parentId)) !== "edit") throw forbidden();
     }
     const clientId = optStr(b, "id", 100) ?? undefined;
     if (clientId) {
@@ -864,6 +1001,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const page = await db.tx((tx) =>
       createPageRow(tx, {
         workspaceId: id, parentId, title, kind, databaseId: null, id: clientId,
+        createdBy: me(req).id,
       }),
     );
     emit(req, id, "page", page.id);
@@ -903,6 +1041,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       if (parentId) {
         const parent = await getPageRow(parentId);
         if (parent.workspace_id !== page.workspace_id) throw bad("父页面不在本工作区");
+        if ((await pageAccessById(me(req).id, parentId)) !== "edit") throw forbidden();
       }
       push("parent_id", parentId);
     }
@@ -1002,9 +1141,11 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
        ORDER BY p.updated_at DESC`,
       [id, target.workspace_id],
     );
+    const acc = await accessMap(me(req).id, target.workspace_id as string);
     const seen = new Set<string>();
     const backlinks: Backlink[] = [];
     for (const r of rows) {
+      if (!acc.get(r.id as string)) continue;
       if (seen.has(r.id as string)) continue;
       seen.add(r.id as string);
       backlinks.push({
@@ -1068,8 +1209,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         [id, [...candidateIds]],
       );
     }
+    const acc = await accessMap(me(req).id, id);
     const hits: SearchHit[] = [];
     for (const r of records) {
+      if (!acc.get(r.page_id as string)) continue;
       const rec: SearchRecord = {
         pageId: r.page_id as string,
         title: r.title as string,
@@ -1109,9 +1252,13 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
        ORDER BY rv.sort_order, p.created_at`,
       [id],
     );
+    const acc = await accessMap(
+      me(req).id,
+      (await getPageRow(id)).workspace_id as string,
+    );
     const database: DatabaseData = {
       def: asJson<DatabaseDef>(defs[0].def, defaultDatabaseDef(id)),
-      rows: rows.map((r) => ({
+      rows: rows.filter((r) => acc.get(r.id as string)).map((r) => ({
         page: mapPage(r),
         values: asJson<Record<string, CellValue>>(r.row_values, {}),
         sortOrder: Number(r.row_sort),
@@ -1151,6 +1298,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         kind: "row",
         databaseId: id,
         id: clientId,
+        createdBy: me(req).id,
       }),
     );
     emit(req, dbPage.workspace_id as string, "database", id);
@@ -1456,8 +1604,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
             (await tx.query<Row>("SELECT id FROM pages WHERE id=$1 AND workspace_id=$2", [databaseId, wsId]))[0];
           const pageRows = await tx.query<Row>(
             `INSERT INTO pages(id,workspace_id,parent_id,kind,database_id,title,
-               icon,cover,tags,sort_order,created_at,updated_at,deleted_at)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13) RETURNING *`,
+               icon,cover,tags,sort_order,created_at,updated_at,deleted_at,created_by)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14) RETURNING *`,
             [
               targetId,
               wsId,
@@ -1472,6 +1620,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
               Number(meta.createdAt ?? t),
               Number(meta.updatedAt ?? t),
               meta.deletedAt ? Number(meta.deletedAt) : null,
+              me(req).id,
             ],
           );
           const yjsState =
@@ -1567,8 +1716,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       );
       if (!rows[0]) return null;
       const workspaceId = rows[0].workspace_id as string;
-      const role = await roleOf(userId, workspaceId);
-      return role ? { role, workspaceId } : null;
+      const acc = await pageAccessById(userId, pageId);
+      if (!acc) return null;
+      return { role: acc === "edit" ? "member" : "viewer", workspaceId };
     },
     fetchState: async (pageId) => {
       const rows = await db.query<Row>(
@@ -1645,6 +1795,582 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   app.addHook("onClose", async () => {
     for (const client of wss.clients) client.terminate();
     wss.close();
+  });
+
+  /* ---------- M2c：页面权限 / 公开分享 / 邀请 / API Key / 管理员 ---------- */
+
+  async function validInvite(token: string): Promise<Row | null> {
+    const rows = await db.query<Row>(
+      "SELECT * FROM workspace_invites WHERE token_hash=$1",
+      [hashToken(token)],
+    );
+    const inv = rows[0];
+    if (!inv || inv.revoked_at) return null;
+    if (inv.expires_at && Number(inv.expires_at) < now()) return null;
+    if (inv.max_uses !== null && inv.max_uses !== undefined &&
+        Number(inv.uses) >= Number(inv.max_uses)) return null;
+    return inv;
+  }
+  async function acceptInviteRow(
+    inv: Row,
+    userId: string,
+    email: string,
+  ): Promise<string> {
+    if (inv.email && (inv.email as string).toLowerCase() !== email.toLowerCase()) {
+      throw new ApiError(403, "invite_email_mismatch", "该邀请指定了其他邮箱");
+    }
+    const wsId = inv.workspace_id as string;
+    const existing = await roleOf(userId, wsId);
+    if (!existing) {
+      await db.tx(async (tx) => {
+        await tx.query(
+          `INSERT INTO workspace_members(workspace_id,user_id,role,created_at)
+           VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+          [wsId, userId, inv.role, now()],
+        );
+        await tx.query(
+          "UPDATE workspace_invites SET uses=uses+1 WHERE id=$1",
+          [inv.id],
+        );
+      });
+    }
+    return wsId;
+  }
+  /** 邮件邀请：SMTP_HOST 配置且 nodemailer 可用时真发；否则返回链接手动发。 */
+  async function sendInviteMail(
+    to: string,
+    link: string,
+    workspaceName: string,
+  ): Promise<{ sent: boolean; reason?: string }> {
+    if (!process.env.SMTP_HOST) return { sent: false, reason: "未配置 SMTP" };
+    try {
+      // @ts-ignore 可选依赖：自托管按需安装 nodemailer 后自动启用
+      const nodemailer = await import("nodemailer").catch(() => null);
+      if (!nodemailer) return { sent: false, reason: "未安装 nodemailer" };
+      const transport = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT ?? 587),
+        secure: process.env.SMTP_SECURE === "true",
+        auth: process.env.SMTP_USER
+          ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS ?? "" }
+          : undefined,
+      });
+      await transport.sendMail({
+        from: process.env.SMTP_FROM ?? process.env.SMTP_USER ?? "xingxing@localhost",
+        to,
+        subject: `邀请你加入「${workspaceName}」· 狌狌 Xingxing`,
+        text: `点击链接接受邀请：\n${link}\n`,
+      });
+      return { sent: true };
+    } catch (e) {
+      return { sent: false, reason: `发送失败：${(e as Error).message}` };
+    }
+  }
+
+  /* 页面权限管理（仅创建者可改；created_by 为空时工作区 owner 可认领管理） */
+  async function requirePageManager(req: FastifyRequest, pageId: string): Promise<Row> {
+    const page = await getPageRow(pageId);
+    const uid = me(req).id;
+    if (page.created_by === uid) return page;
+    if (!page.created_by && (await roleOf(uid, page.workspace_id as string)) === "owner") {
+      return page;
+    }
+    throw forbidden();
+  }
+  app.get("/api/pages/:id/permissions", async (req) => {
+    const { id } = req.params as { id: string };
+    const page = await requirePageRole(req, id, "viewer");
+    const grants = await db.query<Row>(
+      `SELECT pp.user_id, pp.level, u.email, u.name FROM page_permissions pp
+       JOIN users u ON u.id=pp.user_id WHERE pp.page_id=$1`,
+      [id],
+    );
+    const members = await db.query<Row>(
+      `SELECT u.id, u.email, u.name, m.role FROM workspace_members m
+       JOIN users u ON u.id=m.user_id WHERE m.workspace_id=$1 ORDER BY m.created_at`,
+      [page.workspace_id],
+    );
+    return {
+      visibility: (page.visibility as string) ?? "workspace",
+      createdBy: (page.created_by as string | null) ?? null,
+      canManage:
+        page.created_by === me(req).id ||
+        (!page.created_by &&
+          (await roleOf(me(req).id, page.workspace_id as string)) === "owner"),
+      grants: grants.map((g) => ({
+        userId: g.user_id, level: g.level, email: g.email, name: g.name,
+      })),
+      members: members.map((m) => ({
+        userId: m.id, email: m.email, name: m.name, role: m.role,
+      })),
+    };
+  });
+  app.put("/api/pages/:id/permissions", async (req) => {
+    const { id } = req.params as { id: string };
+    const page = await requirePageManager(req, id);
+    const b = body(req);
+    const visibility = b.visibility;
+    if (visibility !== "workspace" && visibility !== "restricted" && visibility !== "private") {
+      throw bad("visibility 不合法");
+    }
+    const grantsIn = Array.isArray(b.grants) ? (b.grants as Row[]) : [];
+    await db.tx(async (tx) => {
+      await tx.query(
+        "UPDATE pages SET visibility=$1, created_by=COALESCE(created_by,$2), updated_at=$3 WHERE id=$4",
+        [visibility, me(req).id, now(), id],
+      );
+      await tx.query("DELETE FROM page_permissions WHERE page_id=$1", [id]);
+      for (const g of grantsIn) {
+        const userId = g.userId as string;
+        const level = g.level === "edit" ? "edit" : "view";
+        if (!userId || userId === page.created_by) continue;
+        const member = await tx.query<Row>(
+          "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
+          [page.workspace_id, userId],
+        );
+        if (!member[0]) continue;
+        await tx.query(
+          `INSERT INTO page_permissions(page_id,user_id,level,created_at)
+           VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+          [id, userId, level, now()],
+        );
+      }
+    });
+    emit(req, page.workspace_id as string, "page", id);
+    return { ok: true, visibility };
+  });
+
+  /* 公开分享链接（只读；token 只存哈希，链接仅生成时返回一次） */
+  app.get("/api/pages/:id/share", async (req) => {
+    const { id } = req.params as { id: string };
+    await requirePageRole(req, id, "viewer");
+    const rows = await db.query<Row>("SELECT * FROM page_shares WHERE page_id=$1", [id]);
+    const sh = rows[0];
+    return {
+      share: sh
+        ? {
+            enabled: Boolean(sh.enabled),
+            hasPassword: Boolean(sh.password_hash),
+            expiresAt: sh.expires_at ? Number(sh.expires_at) : null,
+          }
+        : null,
+    };
+  });
+  app.put("/api/pages/:id/share", async (req) => {
+    const { id } = req.params as { id: string };
+    const page = await requirePageRole(req, id, "member");
+    const b = body(req);
+    const enabled = b.enabled !== false;
+    const existing = (
+      await db.query<Row>("SELECT * FROM page_shares WHERE page_id=$1", [id])
+    )[0];
+    let token: string | null = null;
+    let tokenHash = existing?.token_hash as string | undefined;
+    if (enabled && (!existing || b.regenerate === true)) {
+      token = newToken();
+      tokenHash = hashToken(token);
+    }
+    if (!tokenHash) {
+      token = newToken();
+      tokenHash = hashToken(token);
+    }
+    let passwordHash: string | null =
+      (existing?.password_hash as string | null) ?? null;
+    if (typeof b.password === "string" && b.password) {
+      passwordHash = await bcrypt.hash(b.password, 10);
+    } else if (b.password === null) {
+      passwordHash = null;
+    }
+    const expiresAt =
+      b.expiresAt === undefined
+        ? existing?.expires_at
+          ? Number(existing.expires_at)
+          : null
+        : b.expiresAt === null
+          ? null
+          : Number(b.expiresAt);
+    if (expiresAt !== null && !Number.isFinite(expiresAt)) throw bad("expiresAt 不合法");
+    await db.query(
+      `INSERT INTO page_shares(page_id,token_hash,enabled,password_hash,expires_at,
+         created_by,created_at,updated_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$7)
+       ON CONFLICT(page_id) DO UPDATE SET token_hash=EXCLUDED.token_hash,
+         enabled=EXCLUDED.enabled, password_hash=EXCLUDED.password_hash,
+         expires_at=EXCLUDED.expires_at, updated_at=EXCLUDED.updated_at`,
+      [id, tokenHash, enabled, passwordHash, expiresAt, me(req).id, now()],
+    );
+    void page;
+    return {
+      share: { enabled, hasPassword: Boolean(passwordHash), expiresAt },
+      ...(token ? { token, path: `/s/${token}` } : {}),
+    };
+  });
+  app.delete("/api/pages/:id/share", async (req) => {
+    const { id } = req.params as { id: string };
+    await requirePageRole(req, id, "member");
+    await db.query(
+      "UPDATE page_shares SET enabled=FALSE, updated_at=$1 WHERE page_id=$2",
+      [now(), id],
+    );
+    return { ok: true };
+  });
+
+  /* 公开页服务端渲染（未登录只读 + SEO meta + 密码门） */
+  const esc = (v: unknown) =>
+    String(v ?? "")
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  function renderInline(content: unknown): string {
+    if (!Array.isArray(content)) return "";
+    return content
+      .map((item) => {
+        const it = item as Row;
+        if (it.type === "pageLink") return `<span class="plink">📄 页面链接</span>`;
+        if (it.type === "link") {
+          return `<a href="${esc(it.href)}" rel="noopener noreferrer">${renderInline(it.content)}</a>`;
+        }
+        let text = esc(it.text ?? "");
+        const styles = (it.styles ?? {}) as Row;
+        if (styles.code) text = `<code>${text}</code>`;
+        if (styles.bold) text = `<strong>${text}</strong>`;
+        if (styles.italic) text = `<em>${text}</em>`;
+        if (styles.strike) text = `<s>${text}</s>`;
+        if (styles.underline) text = `<u>${text}</u>`;
+        return text;
+      })
+      .join("");
+  }
+  function renderBlocks(blocks: unknown): string {
+    if (!Array.isArray(blocks)) return "";
+    return blocks
+      .map((raw) => {
+        const b = raw as Row;
+        const props = (b.props ?? {}) as Row;
+        const inner = renderInline(b.content);
+        const children = b.children ? renderBlocks(b.children) : "";
+        switch (b.type) {
+          case "heading": {
+            const level = Math.min(3, Math.max(1, Number(props.level ?? 1)));
+            return `<h${level}>${inner}</h${level}>${children}`;
+          }
+          case "bulletListItem":
+            return `<ul><li>${inner}${children}</li></ul>`;
+          case "numberedListItem":
+            return `<ol><li>${inner}${children}</li></ol>`;
+          case "checkListItem":
+            return `<p class="todo"><input type="checkbox" disabled${props.checked ? " checked" : ""}> ${inner}</p>${children}`;
+          case "quote":
+            return `<blockquote>${inner}</blockquote>${children}`;
+          case "codeBlock":
+            return `<pre><code>${esc(Array.isArray(b.content) ? (b.content as Row[]).map((c) => c.text ?? "").join("") : "")}</code></pre>`;
+          case "divider":
+            return "<hr>";
+          case "image":
+            return props.url ? `<img src="${esc(props.url)}" alt="${esc(props.caption ?? "")}">` : "";
+          case "table": {
+            const content = b.content as Row | undefined;
+            const rows = Array.isArray(content?.rows) ? (content.rows as Row[]) : [];
+            const trs = rows
+              .map((r) => {
+                const cells = Array.isArray(r.cells) ? (r.cells as unknown[]) : [];
+                return `<tr>${cells
+                  .map((c) => {
+                    const cell = c as Row;
+                    return `<td>${renderInline(Array.isArray(c) ? c : cell.content)}</td>`;
+                  })
+                  .join("")}</tr>`;
+              })
+              .join("");
+            return `<table>${trs}</table>`;
+          }
+          default:
+            return inner ? `<p>${inner}</p>${children}` : children;
+        }
+      })
+      .join("\n");
+  }
+  function publicHtml(title: string, bodyHtml: string, desc: string): string {
+    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title || "无标题")} · 狌狌 Xingxing</title>
+<meta name="description" content="${esc(desc.slice(0, 160))}">
+<meta property="og:title" content="${esc(title || "无标题")}">
+<meta property="og:description" content="${esc(desc.slice(0, 160))}">
+<meta property="og:type" content="article">
+<style>
+body{margin:0;background:#fff;color:#37352f;font:16px/1.72 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:760px;margin:0 auto;padding:48px 24px 96px}
+h1.page-title{font-size:40px;line-height:1.2;margin:0 0 24px}
+h1{font-size:30px}h2{font-size:24px}h3{font-size:20px}
+blockquote{border-left:3px solid rgba(55,53,47,.25);margin:12px 0;padding:2px 16px;color:rgba(55,53,47,.75)}
+pre{background:#f7f7f5;border-radius:8px;padding:16px;overflow:auto}
+code{background:rgba(55,53,47,.07);border-radius:4px;padding:1px 5px}pre code{background:none;padding:0}
+table{border-collapse:collapse;width:100%}td{border:1px solid rgba(55,53,47,.12);padding:6px 10px}
+img{max-width:100%;border-radius:8px}hr{border:none;border-top:1px solid rgba(55,53,47,.12)}
+.plink{background:rgba(55,53,47,.06);border-radius:4px;padding:1px 6px}
+footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
+.gate{max-width:360px;margin:18vh auto;text-align:center}
+.gate input{width:100%;padding:10px 12px;border:1px solid rgba(55,53,47,.2);border-radius:8px;font-size:15px;box-sizing:border-box}
+.gate button{margin-top:12px;width:100%;padding:10px;border:none;border-radius:8px;background:#d63a2a;color:#fff;font-size:15px;cursor:pointer}
+.err{color:#d63a2a;font-size:14px}
+</style></head><body>${bodyHtml}</body></html>`;
+  }
+  async function shareByToken(token: string): Promise<Row | null> {
+    const rows = await db.query<Row>(
+      `SELECT sh.*, p.title, p.icon, p.deleted_at FROM page_shares sh
+       JOIN pages p ON p.id = sh.page_id WHERE sh.token_hash=$1`,
+      [hashToken(token)],
+    );
+    const sh = rows[0];
+    if (!sh || !sh.enabled || sh.deleted_at) return null;
+    if (sh.expires_at && Number(sh.expires_at) < now()) return null;
+    return sh;
+  }
+  const shareCookie = (sh: Row) =>
+    createHmac("sha256", sh.token_hash as string).update("share-ok").digest("base64url");
+  function shareUnlocked(req: FastifyRequest, sh: Row): boolean {
+    if (!sh.password_hash) return true;
+    const cookie = req.headers.cookie ?? "";
+    const m = cookie.match(/xx_share=([^;]+)/);
+    return Boolean(m && m[1] === shareCookie(sh));
+  }
+  app.addContentTypeParser(
+    "application/x-www-form-urlencoded",
+    { parseAs: "string" },
+    (_req, payload, done) => {
+      const out: Record<string, string> = {};
+      for (const [k, v] of new URLSearchParams(payload as unknown as string)) out[k] = v;
+      done(null, out);
+    },
+  );
+  app.get("/s/:token", async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const sh = await shareByToken(token);
+    if (!sh) {
+      return reply.code(404).type("text/html").send(
+        publicHtml("链接不存在", `<main class="gate"><h1>链接不存在或已失效</h1><p>分享可能已被关闭或过期。</p></main>`, ""),
+      );
+    }
+    if (!shareUnlocked(req, sh)) {
+      return reply.type("text/html").send(
+        publicHtml("需要密码", `<main class="gate"><h1>🔒 需要密码</h1>
+<form method="post" action="/s/${esc(token)}">
+<input type="password" name="password" placeholder="输入分享密码" autofocus>
+<button type="submit">查看</button></form></main>`, ""),
+      );
+    }
+    const content = await docContent(db, sh.page_id as string);
+    const title = (sh.title as string) || "无标题";
+    const descRows = await db.query<Row>(
+      "SELECT body_text FROM search_pages WHERE page_id=$1",
+      [sh.page_id],
+    );
+    const desc = (descRows[0]?.body_text as string) ?? "";
+    return reply.type("text/html").send(
+      publicHtml(
+        title,
+        `<main>${sh.icon ? `<div style="font-size:56px">${esc(sh.icon)}</div>` : ""}
+<h1 class="page-title">${esc(title)}</h1>${renderBlocks(content)}
+<footer>由 狌狌 Xingxing 分享 · 只读</footer></main>`,
+        desc,
+      ),
+    );
+  });
+  app.post("/s/:token", async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const sh = await shareByToken(token);
+    if (!sh) return reply.code(404).type("text/html").send(publicHtml("链接不存在", `<main class="gate"><h1>链接不存在或已失效</h1></main>`, ""));
+    const password = ((req.body as Row)?.password as string) ?? "";
+    const ok = sh.password_hash
+      ? await bcrypt.compare(password, sh.password_hash as string)
+      : true;
+    if (!ok) {
+      return reply.code(401).type("text/html").send(
+        publicHtml("需要密码", `<main class="gate"><h1>🔒 需要密码</h1>
+<p class="err">密码不正确</p>
+<form method="post" action="/s/${esc(token)}">
+<input type="password" name="password" placeholder="输入分享密码" autofocus>
+<button type="submit">查看</button></form></main>`, ""),
+      );
+    }
+    return reply
+      .header("set-cookie", `xx_share=${shareCookie(sh)}; Path=/s/; HttpOnly; SameSite=Lax; Max-Age=86400`)
+      .redirect(`/s/${token}`);
+  });
+
+  /* 工作区邀请 */
+  app.get("/api/workspaces/:id/invites", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "admin");
+    const rows = await db.query<Row>(
+      `SELECT id, email, role, expires_at, max_uses, uses, revoked_at, created_at
+       FROM workspace_invites WHERE workspace_id=$1 ORDER BY created_at DESC`,
+      [id],
+    );
+    return {
+      invites: rows.map((r) => ({
+        id: r.id, email: r.email, role: r.role,
+        expiresAt: r.expires_at ? Number(r.expires_at) : null,
+        maxUses: r.max_uses, uses: Number(r.uses),
+        revoked: Boolean(r.revoked_at), createdAt: Number(r.created_at),
+      })),
+    };
+  });
+  app.post("/api/workspaces/:id/invites", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    await requireRole(req, id, "admin");
+    const b = body(req);
+    const role = parseRole(b.role ?? "member");
+    if (role === "owner") throw bad("邀请角色不能是所有者");
+    const email = (optStr(b, "email", 254) ?? null)?.trim().toLowerCase() || null;
+    const expiresAt = b.expiresAt === undefined || b.expiresAt === null
+      ? null : Number(b.expiresAt);
+    const maxUses = b.maxUses === undefined || b.maxUses === null
+      ? null : Math.max(1, Math.floor(Number(b.maxUses)));
+    const token = newToken();
+    const inviteId = randomUUID();
+    await db.query(
+      `INSERT INTO workspace_invites(id,workspace_id,token_hash,email,role,
+         expires_at,max_uses,created_by,created_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [inviteId, id, hashToken(token), email, role, expiresAt, maxUses, me(req).id, now()],
+    );
+    const origin =
+      (req.headers.origin as string) ||
+      `${req.protocol}://${req.headers.host ?? "localhost"}`;
+    const link = `${origin}/invite/${token}`;
+    let mail: { sent: boolean; reason?: string } | null = null;
+    if (email) {
+      const ws = await db.query<Row>("SELECT name FROM workspaces WHERE id=$1", [id]);
+      mail = await sendInviteMail(email, link, (ws[0]?.name as string) ?? "工作区");
+    }
+    return reply.code(201).send({ invite: { id: inviteId, role, email, expiresAt, maxUses }, token, link, mail });
+  });
+  app.delete("/api/workspaces/:id/invites/:inviteId", async (req) => {
+    const { id, inviteId } = req.params as { id: string; inviteId: string };
+    await requireRole(req, id, "admin");
+    await db.query(
+      "UPDATE workspace_invites SET revoked_at=$1 WHERE id=$2 AND workspace_id=$3",
+      [now(), inviteId, id],
+    );
+    return { ok: true };
+  });
+  app.get("/api/invites/:token", async (req) => {
+    const { token } = req.params as { token: string };
+    const inv = await validInvite(token);
+    if (!inv) throw notFound("邀请");
+    const ws = await db.query<Row>("SELECT name FROM workspaces WHERE id=$1", [inv.workspace_id]);
+    return {
+      invite: {
+        workspaceId: inv.workspace_id,
+        workspaceName: ws[0]?.name ?? "",
+        role: inv.role,
+        email: inv.email,
+        expiresAt: inv.expires_at ? Number(inv.expires_at) : null,
+      },
+    };
+  });
+  app.post("/api/invites/:token/accept", async (req) => {
+    const { token } = req.params as { token: string };
+    const inv = await validInvite(token);
+    if (!inv) throw notFound("邀请");
+    const workspaceId = await acceptInviteRow(inv, me(req).id, me(req).email);
+    return { ok: true, workspaceId, role: inv.role };
+  });
+
+  /* API Key（开放接口鉴权；明文只在生成时返回一次） */
+  app.get("/api/api-keys", async (req) => {
+    const rows = await db.query<Row>(
+      `SELECT id, name, prefix, scope, workspace_id, last_used_at, revoked_at, created_at
+       FROM api_keys WHERE user_id=$1 ORDER BY created_at DESC`,
+      [me(req).id],
+    );
+    return {
+      keys: rows.map((r) => ({
+        id: r.id, name: r.name, prefix: r.prefix, scope: r.scope,
+        workspaceId: r.workspace_id,
+        lastUsedAt: r.last_used_at ? Number(r.last_used_at) : null,
+        revoked: Boolean(r.revoked_at), createdAt: Number(r.created_at),
+      })),
+    };
+  });
+  app.post("/api/api-keys", async (req, reply) => {
+    const b = body(req);
+    const scope = b.scope === "write" ? "write" : "read";
+    const workspaceId = optStr(b, "workspaceId", 100) ?? null;
+    if (workspaceId) await requireRole(req, workspaceId, "viewer");
+    const secret = `xxk_${randomBytes(24).toString("base64url")}`;
+    const id = randomUUID();
+    await db.query(
+      `INSERT INTO api_keys(id,user_id,name,key_hash,prefix,scope,workspace_id,created_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [id, me(req).id, (optStr(b, "name", 100) ?? "") as string,
+       hashToken(secret), secret.slice(0, 12), scope, workspaceId, now()],
+    );
+    return reply.code(201).send({
+      key: { id, name: b.name ?? "", prefix: secret.slice(0, 12), scope, workspaceId },
+      secret,
+    });
+  });
+  app.delete("/api/api-keys/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    await db.query(
+      "UPDATE api_keys SET revoked_at=$1 WHERE id=$2 AND user_id=$3",
+      [now(), id, me(req).id],
+    );
+    return { ok: true };
+  });
+  app.get("/api/open/me", async (req) => ({
+    user: { id: me(req).id, email: me(req).email, name: me(req).name },
+    scope: me(req).apiKey?.scope ?? "session",
+    workspaceId: me(req).apiKey?.workspaceId ?? null,
+  }));
+
+  /* 实例管理员后台 */
+  function requireInstanceAdmin(req: FastifyRequest) {
+    if (!me(req).isAdmin) throw forbidden();
+  }
+  app.get("/api/admin/users", async (req) => {
+    requireInstanceAdmin(req);
+    const rows = await db.query<Row>(
+      `SELECT u.id, u.email, u.name, u.is_admin, u.disabled_at, u.created_at,
+         (SELECT COUNT(*)::int FROM workspace_members m WHERE m.user_id=u.id) AS workspaces
+       FROM users u ORDER BY u.created_at`,
+    );
+    return {
+      users: rows.map((r) => ({
+        id: r.id, email: r.email, name: r.name, isAdmin: Boolean(r.is_admin),
+        disabled: Boolean(r.disabled_at), createdAt: Number(r.created_at),
+        workspaces: Number(r.workspaces),
+      })),
+    };
+  });
+  app.patch("/api/admin/users/:id", async (req) => {
+    requireInstanceAdmin(req);
+    const { id } = req.params as { id: string };
+    if (id === me(req).id) throw bad("不能禁用自己");
+    const disabled = body(req).disabled === true;
+    const rows = await db.query<Row>(
+      "UPDATE users SET disabled_at=$1, updated_at=$2 WHERE id=$3 RETURNING id",
+      [disabled ? now() : null, now(), id],
+    );
+    if (!rows[0]) throw notFound("用户");
+    if (disabled) await db.query("DELETE FROM sessions WHERE user_id=$1", [id]);
+    return { ok: true, disabled };
+  });
+  app.get("/api/admin/settings", async (req) => {
+    requireInstanceAdmin(req);
+    return { registrationOpen: await registrationOpen() };
+  });
+  app.put("/api/admin/settings", async (req) => {
+    requireInstanceAdmin(req);
+    const open = body(req).registrationOpen === true;
+    await db.query(
+      `INSERT INTO kv(key,value) VALUES('registration_open',$1)
+       ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,
+      [String(open)],
+    );
+    return { ok: true, registrationOpen: open };
   });
 
   /* ---------- Web 客户端静态托管 ---------- */

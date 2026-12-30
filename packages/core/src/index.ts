@@ -43,6 +43,12 @@ export interface PageMeta {
   updatedAt: number;
   /** 软删除时间戳；null 表示未删除（回收站）。 */
   deletedAt: number | null;
+  /** 页面可见范围（M2c 服务端权限；单机恒 workspace）。 */
+  visibility?: "workspace" | "restricted" | "private";
+  /** 创建者 userId（服务端）；单机为 null/缺省。 */
+  createdBy?: string | null;
+  /** 当前用户对本页的有效权限（服务端下发）；单机恒 edit。 */
+  access?: "view" | "edit";
 }
 
 /**

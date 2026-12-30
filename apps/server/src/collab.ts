@@ -132,10 +132,24 @@ export class EventsHub {
     }
   }
 
-  broadcast(workspaceId: string, event: Omit<MetaEvent, "type" | "at">) {
+  broadcast(
+    workspaceId: string,
+    event: Omit<MetaEvent, "type" | "at">,
+    /** 页面级权限过滤（M2c）：无权页面事件不下发给该用户。 */
+    canSee?: (userId: string) => Promise<boolean>,
+  ) {
     const payload: MetaEvent = { type: "meta", at: Date.now(), ...event };
     for (const c of this.clients) {
-      if (c.workspaceId === workspaceId) this.send(c.ws, payload);
+      if (c.workspaceId !== workspaceId) continue;
+      if (!canSee) {
+        this.send(c.ws, payload);
+      } else {
+        void canSee(c.user.id)
+          .then((ok) => {
+            if (ok) this.send(c.ws, payload);
+          })
+          .catch(() => {});
+      }
     }
   }
 

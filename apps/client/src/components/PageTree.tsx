@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, Database, FileText, MoreHorizontal, PenLine, Plus, Trash2 } from "lucide-react";
+import { ChevronRight, Database, FileText, Lock, MoreHorizontal, PenLine, Plus, Trash2 } from "lucide-react";
 import type { PageMeta } from "@xingxing/core";
 
 export interface TreeNode {
@@ -144,9 +144,14 @@ export default function PageTree(props: Props) {
               }}
             />
           ) : (
-            <span className={"tree-title" + (page.title ? "" : " untitled")}>
-              {page.title || "无标题"}
-            </span>
+            <>
+              <span className={"tree-title" + (page.title ? "" : " untitled")}>
+                {page.title || "无标题"}
+              </span>
+              {page.visibility && page.visibility !== "workspace" && (
+                <Lock size={12} className="tree-lock" />
+              )}
+            </>
           )}
           <span className="tree-actions">
             <button

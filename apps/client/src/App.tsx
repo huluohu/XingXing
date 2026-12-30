@@ -27,6 +27,8 @@ import {
   MoreHorizontal,
   Palette,
   Cloud,
+  Settings,
+  Lock,
   PanelLeft,
   PanelLeftClose,
   Plus,
@@ -54,6 +56,9 @@ import {
   type PresenceUser,
 } from "./sync/collab";
 import ServerConnect from "./components/ServerConnect";
+import SharePanel from "./components/SharePanel";
+import SettingsPanel from "./components/SettingsPanel";
+import InviteAccept from "./components/InviteAccept";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
 import EditorPane from "./components/EditorPane";
@@ -213,6 +218,12 @@ function formatTime(ts: number): string {
 }
 
 export default function App() {
+  const inviteMatch = window.location.pathname.match(/^\/invite\/([^/]+)$/);
+  if (inviteMatch) return <InviteAccept token={inviteMatch[1]} />;
+  return <MainApp />;
+}
+
+function MainApp() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [pages, setPages] = useState<PageMeta[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -316,6 +327,8 @@ export default function App() {
   const [versionPreview, setVersionPreview] = useState<PageVersion | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   /* M2b 同步状态：事件连接/文档连接/离线队列/在线成员 */
   const [eventsOnline, setEventsOnline] = useState(false);
   const [collabOnline, setCollabOnline] = useState(false);
@@ -1005,6 +1018,9 @@ export default function App() {
                 <span className={"tree-title" + (p.title ? "" : " untitled")}>
                   {p.title || "无标题"}
                 </span>
+                {p.visibility && p.visibility !== "workspace" && (
+                  <Lock size={12} className="tree-lock" />
+                )}
               </div>
             ))}
           </div>
@@ -1067,6 +1083,11 @@ export default function App() {
               {THEME_OPTIONS.find((t) => t.id === themeChoice)?.name}
             </span>
           </button>
+          {serverSession && (
+            <button className="foot-row" onClick={() => setSettingsOpen(true)}>
+              <Settings size={16} strokeWidth={1.8} /> 设置
+            </button>
+          )}
           <button className="foot-row" onClick={() => setConnectOpen(true)}>
             <Cloud size={16} strokeWidth={1.8} />{" "}
             {serverSession
@@ -1194,7 +1215,11 @@ export default function App() {
               <span className="save-state">{saveState === "saving" ? "保存中…" : "已保存"}</span>
               <button
                 className="text-btn"
-                onClick={() => showToast("绑定服务端后可生成分享链接（M2）")}
+                onClick={() =>
+                  serverSession && linkedStorage
+                    ? setShareOpen((v) => !v)
+                    : showToast("连接服务端后可分享（单机页先绑定同步）")
+                }
               >
                 分享
               </button>
@@ -1911,6 +1936,30 @@ export default function App() {
 
       {connectOpen && (
         <ServerConnect session={serverSession} onClose={() => setConnectOpen(false)} />
+      )}
+
+      {shareOpen && selected && serverSession && linkedStorage && workspace && (
+        <>
+          <div className="pop-backdrop" onClick={() => setShareOpen(false)} />
+          <SharePanel
+            api={linkedStorage.api}
+            page={selected}
+            workspaceId={workspace.id}
+            baseUrl={serverSession.baseUrl}
+            onClose={() => setShareOpen(false)}
+            onChanged={() => void reloadPages()}
+            toast={showToast}
+          />
+        </>
+      )}
+
+      {settingsOpen && serverSession && linkedStorage && workspace && (
+        <SettingsPanel
+          api={linkedStorage.api}
+          workspaceId={workspace.id}
+          onClose={() => setSettingsOpen(false)}
+          toast={showToast}
+        />
       )}
 
       {/* 导入：MD 文件 / 文件夹 / Notion 导出包 */}

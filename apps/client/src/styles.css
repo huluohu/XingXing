@@ -3639,3 +3639,123 @@ td.db-cell .db-checkbox {
   display: inline-flex; align-items: center; gap: 5px;
 }
 .danger-btn { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---------- M2c 分享 / 设置 / 邀请 ---------- */
+.pop-backdrop { position: fixed; inset: 0; z-index: 55; }
+.share-pop {
+  position: fixed; top: 52px; right: 16px; z-index: 56;
+  width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 72px);
+  overflow-y: auto; background: var(--xx-bg-raised);
+  border: 1px solid var(--xx-border); border-radius: 14px;
+  box-shadow: var(--xx-shadow-modal); padding: 16px 18px;
+  animation: xx-pop 160ms var(--xx-ease);
+}
+.share-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 15px; font-weight: 650; margin-bottom: 6px;
+}
+.share-section { padding: 12px 0; border-top: 1px solid var(--xx-border); }
+.share-section:first-of-type { border-top: none; }
+.share-label {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 600; color: var(--xx-ink-soft); margin-bottom: 10px;
+}
+.share-label-row {
+  display: flex; align-items: center; justify-content: space-between;
+}
+.share-label-row .share-label { margin-bottom: 0; }
+.share-hint { font-size: 13px; color: var(--xx-ink-faint); margin: 8px 0; line-height: 1.6; }
+.vis-options { display: flex; gap: 6px; }
+.vis-option {
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px;
+  height: 34px; border-radius: 8px; font-size: 13px;
+  border: 1px solid var(--xx-border-strong); color: var(--xx-ink-soft);
+  transition: background 130ms, color 130ms, border-color 130ms;
+}
+.vis-option:hover:not(:disabled) { background: var(--xx-hover); color: var(--xx-ink); }
+.vis-option.active {
+  background: var(--xx-selected); color: var(--xx-ink);
+  border-color: var(--xx-ink-faint); font-weight: 600;
+}
+.vis-option:disabled { opacity: .55; cursor: not-allowed; }
+.member-list { display: flex; flex-direction: column; margin-top: 6px; }
+.member-row {
+  display: flex; align-items: center; gap: 10px; padding: 7px 6px;
+  border-radius: 8px;
+}
+.member-row:hover { background: var(--xx-hover); }
+.member-avatar {
+  width: 28px; height: 28px; border-radius: 50%; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--xx-selected); color: var(--xx-ink-soft);
+  font-size: 13px; font-weight: 600;
+}
+.member-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.member-name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.member-email { font-size: 12px; color: var(--xx-ink-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.member-row select, .invite-row select {
+  height: 30px; border-radius: 7px; font-size: 13px;
+  border: 1px solid var(--xx-border-strong); background: var(--xx-bg-raised);
+  color: var(--xx-ink); padding: 0 6px;
+}
+.switch {
+  width: 38px; height: 22px; border-radius: 999px; flex: none;
+  background: var(--xx-border-strong); position: relative;
+  transition: background 150ms;
+}
+.switch span {
+  position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(15,15,15,.25);
+  transition: left 150ms var(--xx-ease);
+}
+.switch.on { background: var(--xx-cinnabar); }
+.switch.on span { left: 19px; }
+.link-row { display: flex; gap: 6px; margin-top: 10px; }
+.link-row input, .invite-row input, .invite-form input {
+  flex: 1; min-width: 0; height: 34px; padding: 0 10px;
+  border: 1px solid var(--xx-border-strong); border-radius: 8px;
+  background: var(--xx-bg); color: var(--xx-ink); font-size: 13px;
+}
+.ghost-btn.small, .primary-btn.small { height: 34px; padding: 0 12px; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; }
+.primary-btn {
+  background: var(--xx-cinnabar); color: #fff; border: none;
+  height: 36px; padding: 0 16px; border-radius: var(--xx-radius);
+  font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;
+}
+.primary-btn:hover:not(:disabled) { filter: brightness(1.06); }
+.primary-btn:disabled { opacity: .55; cursor: not-allowed; }
+.share-fields { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; flex-wrap: wrap; }
+.share-fields label {
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 12px; color: var(--xx-ink-faint); flex: 1; min-width: 130px;
+}
+.share-fields input {
+  height: 34px; padding: 0 10px; border: 1px solid var(--xx-border-strong);
+  border-radius: 8px; background: var(--xx-bg); color: var(--xx-ink); font-size: 13px;
+}
+.invite-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.tree-lock { color: var(--xx-ink-faint); flex: none; margin-left: 2px; }
+.settings-modal { max-width: 560px; }
+.settings-tabs { display: flex; gap: 6px; margin: 10px 0 14px; }
+.settings-tabs button {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 14px; border-radius: 8px; font-size: 14px;
+  color: var(--xx-ink-soft); border: 1px solid transparent;
+}
+.settings-tabs button:hover { background: var(--xx-hover); }
+.settings-tabs button.active {
+  background: var(--xx-selected); color: var(--xx-ink); font-weight: 600;
+}
+.check-label { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--xx-ink-soft); }
+.secret-row input { font-family: ui-monospace, monospace; }
+.invite-page {
+  min-height: 100dvh; display: flex; align-items: center; justify-content: center;
+  background: var(--xx-bg); padding: 20px;
+}
+.invite-card { max-width: 400px; text-align: center; }
+.invite-logo { width: 56px; height: 56px; border-radius: 14px; margin-bottom: 12px; }
+.invite-card .settings-tabs { justify-content: center; }
+.invite-form { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+.invite-form input { height: 40px; font-size: 15px; }
+.invite-form .primary-btn { justify-content: center; height: 42px; }
+.err-text { color: var(--xx-cinnabar); font-size: 14px; margin: 0; }
