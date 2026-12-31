@@ -49,8 +49,8 @@ function asBlocks(content: unknown): Block[] {
 
 /* ---------- 内联 ---------- */
 
-function inlineMd(content: unknown, opts: ExportOptions): string {
-  if (!Array.isArray(content)) return "";
+function inlineMd(content: unknown, opts: ExportOptions, depth = 0): string {
+  if (!Array.isArray(content) || depth > 64) return "";
   let out = "";
   for (const item of content) {
     if (!item || typeof item !== "object") continue;
@@ -63,7 +63,7 @@ function inlineMd(content: unknown, opts: ExportOptions): string {
       const tex = (o.props as Record<string, unknown> | undefined)?.tex;
       out += `$${String(tex ?? "")}$`;
     } else if (o.type === "link") {
-      const text = inlineMd(o.content, opts);
+      const text = inlineMd(o.content, opts, depth + 1);
       const href = safeHref(o.href);
       out += href ? `[${text}](${href})` : text;
     } else if (typeof o.text === "string") {
@@ -78,7 +78,7 @@ function inlineMd(content: unknown, opts: ExportOptions): string {
       }
       out += text;
     } else if (Array.isArray(o.content)) {
-      out += inlineMd(o.content, opts);
+      out += inlineMd(o.content, opts, depth + 1);
     }
   }
   return out;
@@ -92,8 +92,8 @@ function escHtml(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function inlineHtml(content: unknown, opts: ExportOptions): string {
-  if (!Array.isArray(content)) return "";
+function inlineHtml(content: unknown, opts: ExportOptions, depth = 0): string {
+  if (!Array.isArray(content) || depth > 64) return "";
   let out = "";
   for (const item of content) {
     if (!item || typeof item !== "object") continue;
@@ -110,8 +110,8 @@ function inlineHtml(content: unknown, opts: ExportOptions): string {
     } else if (o.type === "link") {
       const href = safeHref(o.href);
       out += href
-        ? `<a href="${escHtml(href)}">${inlineHtml(o.content, opts)}</a>`
-        : inlineHtml(o.content, opts);
+        ? `<a href="${escHtml(href)}">${inlineHtml(o.content, opts, depth + 1)}</a>`
+        : inlineHtml(o.content, opts, depth + 1);
     } else if (typeof o.text === "string") {
       let text = escHtml(o.text);
       const styles = (o.styles ?? {}) as Record<string, unknown>;
@@ -124,7 +124,7 @@ function inlineHtml(content: unknown, opts: ExportOptions): string {
       }
       out += text;
     } else if (Array.isArray(o.content)) {
-      out += inlineHtml(o.content, opts);
+      out += inlineHtml(o.content, opts, depth + 1);
     }
   }
   return out;
@@ -156,7 +156,13 @@ const LIST_TYPES = new Set([
   "toggleListItem",
 ]);
 
-function blocksMd(blocks: Block[], opts: ExportOptions, depth: number): string[] {
+function blocksMd(
+  blocks: Block[],
+  opts: ExportOptions,
+  depth: number,
+  nest = 0,
+): string[] {
+  if (nest > 64) return [];
   const lines: string[] = [];
   let numbered = 0;
   for (const block of blocks) {
@@ -237,7 +243,7 @@ function blocksMd(blocks: Block[], opts: ExportOptions, depth: number): string[]
     }
     if (block.children?.length) {
       const childDepth = LIST_TYPES.has(block.type) ? depth + 1 : depth;
-      lines.push(...blocksMd(block.children, opts, childDepth));
+      lines.push(...blocksMd(block.children, opts, childDepth, nest + 1));
       if (LIST_TYPES.has(block.type)) lines.push("");
     }
   }
@@ -259,7 +265,8 @@ export function pageToMarkdown(
 
 /* ---------- 块 → HTML（独立文件，内联样式） ---------- */
 
-function blocksHtml(blocks: Block[], opts: ExportOptions): string {
+function blocksHtml(blocks: Block[], opts: ExportOptions, nest = 0): string {
+  if (nest > 64) return "";
   let out = "";
   let listTag: "ul" | "ol" | null = null;
   const closeList = () => {
@@ -296,10 +303,10 @@ function blocksHtml(blocks: Block[], opts: ExportOptions): string {
       case "bulletListItem":
       case "toggleListItem":
       case "numberedListItem":
-        out += `<li>${text}${block.children?.length ? blocksHtml(block.children, opts) : ""}</li>\n`;
+        out += `<li>${text}${block.children?.length ? blocksHtml(block.children, opts, nest + 1) : ""}</li>\n`;
         break;
       case "checkListItem":
-        out += `<li class="check"><input type="checkbox" disabled${props.checked ? " checked" : ""}> ${text}${block.children?.length ? blocksHtml(block.children, opts) : ""}</li>\n`;
+        out += `<li class="check"><input type="checkbox" disabled${props.checked ? " checked" : ""}> ${text}${block.children?.length ? blocksHtml(block.children, opts, nest + 1) : ""}</li>\n`;
         break;
       case "quote":
         out += `<blockquote>${text}</blockquote>\n`;
@@ -347,7 +354,7 @@ function blocksHtml(blocks: Block[], opts: ExportOptions): string {
         if (text.trim()) out += `<p>${text}</p>\n`;
     }
     if (block.children?.length && !LIST_TYPES.has(block.type)) {
-      out += blocksHtml(block.children, opts);
+      out += blocksHtml(block.children, opts, nest + 1);
     }
   }
   closeList();
@@ -655,8 +662,12 @@ export function parseMarkdown(
 /* ---------- CSV ---------- */
 
 export function toCsv(rows: string[][]): string {
-  const esc = (v: string) =>
-    /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+  const esc = (v: string) => {
+    // 公式注入中和：以 = + - @（或前导空白/tab 后接它们）开头的单元格
+    // 加前导单引号，Excel/Sheets 按文本显示不执行公式
+    const safe = /^\s*[=+\-@]/.test(v) || /^[\t\r]/.test(v) ? `'${v}` : v;
+    return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
   return rows.map((r) => r.map(esc).join(",")).join("\r\n") + "\r\n";
 }
 

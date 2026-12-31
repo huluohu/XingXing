@@ -6659,3 +6659,24 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
 .about-facts > div + div { border-top: 1px solid var(--xx-border); }
 .about-facts dt { color: var(--xx-ink-faint); flex: none; }
 .about-facts dd { margin: 0; color: var(--xx-ink); text-align: right; }
+
+/* 原文快照查看器：沙箱 iframe（sandbox="" 不透明源，脚本不执行） */
+.snapshot-modal {
+  max-width: min(920px, 94vw);
+  width: 100%;
+}
+.snapshot-modal .share-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15.5px;
+  font-weight: 650;
+  margin-bottom: 10px;
+}
+.snapshot-frame {
+  width: 100%;
+  height: min(72vh, 760px);
+  border: 1px solid var(--xx-border-strong);
+  border-radius: var(--xx-radius);
+  background: #fff;
+}

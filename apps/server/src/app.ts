@@ -148,23 +148,59 @@ const INLINE_MIMES = new Set([
   "application/pdf",
 ]);
 
-/** 请求是否经 HTTPS 到达（直连或反代 x-forwarded-proto）。 */
+/**
+ * TRUST_PROXY opt-in（安全加固批，行为变化）：默认不信任任何
+ * X-Forwarded-* 头（直连暴露时伪造头可污染分享/邀请链接、绕限速 IP、
+ * 误判 HTTPS）。部署在可信反向代理之后时显式开：
+ * TRUST_PROXY=1/true（信任全部）、数字（信任跳数）、逗号分隔 IP/CIDR
+ * 列表（只信任这些代理）——原样传给 Fastify trustProxy，同时决定
+ * 本文件手读 x-forwarded-proto/host 是否生效。README/compose 同步。
+ */
+export function trustProxySetting(): boolean | number | string[] {
+  const raw = (process.env.TRUST_PROXY ?? "").trim();
+  if (!raw || raw === "0" || raw.toLowerCase() === "false") return false;
+  if (raw === "1" || raw.toLowerCase() === "true") return true;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  return raw.split(",").map((v) => v.trim()).filter(Boolean);
+}
+const trustForwarded = () => trustProxySetting() !== false;
+function forwarded(req: FastifyRequest, name: string): string | undefined {
+  if (!trustForwarded()) return undefined;
+  return (req.headers[name] as string | undefined)?.split(",")[0]?.trim() || undefined;
+}
+/** 请求是否经 HTTPS 到达（PUBLIC_URL https，或可信反代的 x-forwarded-proto）。 */
 function isHttps(req: FastifyRequest): boolean {
   if ((process.env.PUBLIC_URL ?? "").trim().toLowerCase().startsWith("https://")) return true;
-  const proto = (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim();
-  return proto === "https" || req.protocol === "https";
+  return forwarded(req, "x-forwarded-proto") === "https" || req.protocol === "https";
 }
-/** 对外基址：PUBLIC_URL 配置优先（分享/邀请链接用），否则按请求头推。 */
+/**
+ * 对外基址：PUBLIC_URL 配置优先（分享/邀请链接用），否则只按 Host 推。
+ * 不信任 Origin（任意站点可伪造，污染邀请/分享链接域名）；x-forwarded-*
+ * 仅 TRUST_PROXY 开启时采信。Host 做字符白名单，防注入路径/空白。
+ */
 function publicBase(req: FastifyRequest): string {
   const configured = (process.env.PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
   if (configured) return configured;
-  const origin = req.headers.origin as string | undefined;
-  if (origin) return origin.replace(/\/+$/, "");
-  const proto =
-    (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim() || req.protocol;
-  const host =
-    (req.headers["x-forwarded-host"] as string | undefined)?.split(",")[0]?.trim() || req.headers.host;
-  return host ? `${proto}://${host}` : "";
+  const proto = forwarded(req, "x-forwarded-proto") || req.protocol;
+  const host = forwarded(req, "x-forwarded-host") || req.headers.host || "";
+  if (!/^[A-Za-z0-9.\-\[\]:]+$/.test(host)) return "";
+  return `${proto === "https" ? "https" : "http"}://${host}`;
+}
+/** sourceUrl 协议校验：只收 http/https（防 javascript: 等进属性行链接）。 */
+export function validSourceUrl(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+/** bcrypt 只取前 72 字节：超限密码明确拒绝并提示，避免「改了尾巴也登得进」。 */
+function assertPasswordBytes(password: string): void {
+  if (Buffer.byteLength(password, "utf8") > 72) {
+    throw bad("密码太长：bcrypt 只认前 72 字节，请缩短（中文每字约 3 字节）");
+  }
 }
 
 function body(req: FastifyRequest): Record<string, unknown> {
@@ -284,6 +320,7 @@ function defaultDatabaseDef(pageId: string): DatabaseDef {
 
 export async function buildApp(db: Db): Promise<FastifyInstance> {
   const app = Fastify({
+    trustProxy: trustProxySetting() as boolean, // 运行时可为跳数/IP 列表，断言防泛型误推
     logger:
       process.env.LOG_LEVEL === "silent"
         ? false
@@ -298,6 +335,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
               req(req: any) {
                 const url = req.url
                   .replace(/^\/(s|invite)\/[^/?]+/, "/$1/[redacted]")
+                  .replace(/^\/api\/invites\/[^/?]+/, "/api/invites/[redacted]")
                   .replace(/([?&](?:t|token|access_token|apiKey|password)=)[^&]*/gi, "$1[redacted]");
                 return { method: req.method, url, host: req.headers.host };
               },
@@ -395,6 +433,30 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     "frame-ancestors 'self'",
   ].join("; ");
   app.addHook("onSend", async (req, reply, payload) => {
+    // 通用安全头（附件/快照路由自带更严 CSP 时不覆盖 CSP，其余头照补）
+    if (!reply.getHeader("x-content-type-options")) {
+      reply.header("x-content-type-options", "nosniff");
+    }
+    if (!reply.getHeader("referrer-policy")) {
+      // 分享/邀请 token 在 URL 里：不向外链图片/站点泄露 Referer
+      reply.header("referrer-policy", "no-referrer");
+    }
+    if (!reply.getHeader("x-frame-options")) {
+      reply.header("x-frame-options", "SAMEORIGIN");
+    }
+    if (!reply.getHeader("permissions-policy")) {
+      reply.header(
+        "permissions-policy",
+        "camera=(), microphone=(), geolocation=(), payment=(), usb=(), " +
+          "clipboard-write=(self), fullscreen=(self)",
+      );
+    }
+    if (isHttps(req) && !reply.getHeader("strict-transport-security")) {
+      reply.header(
+        "strict-transport-security",
+        "max-age=31536000; includeSubDomains",
+      );
+    }
     if (!reply.getHeader("content-security-policy")) {
       const urlPath = req.url.split("?")[0];
       reply.header(
@@ -597,7 +659,19 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           });
           statusCode = res.status;
           ok = res.status >= 200 && res.status < 300;
-          await res.text().catch(() => {});
+          // 响应体限读弃：只消费前 64KB 就取消，防对端回超大体耗内存
+          try {
+            const reader = res.body?.getReader();
+            if (reader) {
+              let seen = 0;
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                seen += value.length;
+                if (seen > 64 * 1024) { await reader.cancel().catch(() => {}); break; }
+              }
+            }
+          } catch { /* 读弃失败不影响投递判定 */ }
           if (!ok) {
             error =
               res.status >= 300 && res.status < 400
@@ -944,7 +1018,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     workspaceId: string,
     userId: string,
     value: unknown,
+    depth = 0,
   ): Promise<unknown> {
+    // 深层嵌套上限：超深子树原样保留不递归（防栈溢出打崩进程）
+    if (depth > 64) return value;
     if (typeof value === "string") {
       const m = value.match(/^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/);
       if (m && value.length > 4096) {
@@ -958,13 +1035,13 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     }
     if (Array.isArray(value)) {
       const out: unknown[] = [];
-      for (const v of value) out.push(await extractDataUrls(workspaceId, userId, v));
+      for (const v of value) out.push(await extractDataUrls(workspaceId, userId, v, depth + 1));
       return out;
     }
     if (value && typeof value === "object") {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        out[k] = await extractDataUrls(workspaceId, userId, v);
+        out[k] = await extractDataUrls(workspaceId, userId, v, depth + 1);
       }
       return out;
     }
@@ -991,8 +1068,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const t = now();
     await db.query(
       `INSERT INTO sessions(id,user_id,access_token_hash,refresh_token_hash,
-         access_expires_at,refresh_expires_at,created_at,last_used_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$7)`,
+         access_expires_at,refresh_expires_at,created_at,last_used_at,family_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8)`,
       [
         randomUUID(),
         userId,
@@ -1001,6 +1078,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         t + ACCESS_TTL,
         t + REFRESH_TTL,
         t,
+        randomUUID(), // 会话族：refresh 重用检测时整族吊销（迁移 011）
       ],
     );
     return { accessToken, refreshToken, accessExpiresAt: t + ACCESS_TTL };
@@ -1591,15 +1669,15 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    *    后续用户走邀请链接或管理员在后台打开。
    * 首用户引导不受关闭影响（见 register 路由：0 用户时始终放行）。
    */
-  async function registrationOpen(): Promise<boolean> {
-    const rows = await db.query<Row>(
+  async function registrationOpen(dbLike: Db = db): Promise<boolean> {
+    const rows = await dbLike.query<Row>(
       "SELECT value FROM kv WHERE key='registration_open'",
     );
     if (rows[0]) return rows[0].value === "true";
     const env = (process.env.ALLOW_REGISTRATION ?? "").trim().toLowerCase();
     if (env === "1" || env === "true") return true;
     if (env === "0" || env === "false") return false;
-    const cnt = await db.query<Row>("SELECT COUNT(*)::int AS n FROM users");
+    const cnt = await dbLike.query<Row>("SELECT COUNT(*)::int AS n FROM users");
     return Number(cnt[0].n) === 0;
   }
 
@@ -1657,10 +1735,19 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const name = (optStr(b, "name", 100) ?? "").trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad("邮箱格式不正确");
     if (password.length < 8) throw bad("密码至少 8 位");
+    assertPasswordBytes(password);
     const existing = await db.query<Row>("SELECT id FROM users WHERE email=$1", [email]);
     if (existing[0]) throw new ApiError(409, "email_taken", "该邮箱已注册");
     const passwordHash = await bcrypt.hash(password, 12);
     const user = await db.tx(async (tx) => {
+      // 首用户竞态：advisory lock 串行化「数用户→定管理员」，
+      // 防并发双注册同成管理员；锁内复检注册开关（第二人不再放行）。
+      await tx.query("SELECT pg_advisory_xact_lock(727272001)");
+      if (!invite && !(await registrationOpen(tx))) {
+        throw new ApiError(403, "registration_closed", "本站已关闭开放注册");
+      }
+      // 邀请名额原子占用（与建号同事务，占用失败整单回滚不建号）
+      if (invite) await claimInviteUse(tx, invite.id as string);
       const cnt = await tx.query<Row>("SELECT COUNT(*)::int AS n FROM users");
       const isAdmin = Number(cnt[0].n) === 0; // 首个注册用户为实例管理员
       const id = randomUUID();
@@ -1679,11 +1766,21 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         "INSERT INTO workspace_members(workspace_id,user_id,role,created_at) VALUES($1,$2,'owner',$3)",
         [wsId, id, t],
       );
+      if (invite) {
+        if (
+          invite.email &&
+          (invite.email as string).toLowerCase() !== email.toLowerCase()
+        ) {
+          throw new ApiError(403, "invite_email_mismatch", "该邀请指定了其他邮箱");
+        }
+        await tx.query(
+          `INSERT INTO workspace_members(workspace_id,user_id,role,created_at)
+           VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+          [invite.workspace_id, id, invite.role, t],
+        );
+      }
       return { id, email, name, isAdmin, workspaceId: wsId };
     });
-    if (invite) {
-      await acceptInviteRow(invite, user.id, user.email).catch(() => {});
-    }
     const tokens = await issueTokens(user.id);
     return reply.code(201).send({ user, tokens });
   });
@@ -1712,34 +1809,102 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
 
   app.post("/api/auth/refresh", authLimit, async (req) => {
     const refreshToken = reqStr(body(req), "refreshToken", 500);
+    const presented = hashToken(refreshToken);
     const rows = await db.query<Row>(
       `SELECT s.*, u.disabled_at FROM sessions s JOIN users u ON u.id=s.user_id
        WHERE s.refresh_token_hash=$1`,
-      [hashToken(refreshToken)],
+      [presented],
     );
     const s = rows[0];
-    if (!s || s.disabled_at || Number(s.refresh_expires_at) < now()) {
+    if (!s) {
+      // 重用检测：出示已轮换掉的旧 refresh = 疑似窃取，整族吊销
+      // （含当前有效会话），逼所有设备重新登录。历史表见迁移 011。
+      const hist = await db.query<Row>(
+        "SELECT family_id FROM refresh_token_history WHERE token_hash=$1",
+        [presented],
+      );
+      if (hist[0]) {
+        await db.query("DELETE FROM sessions WHERE family_id=$1", [
+          hist[0].family_id,
+        ]);
+        throw new ApiError(
+          401,
+          "refresh_reuse",
+          "检测到旧登录凭证被重复使用，该登录链已全部吊销，请重新登录",
+        );
+      }
       throw new ApiError(401, "unauthorized", "登录已过期，请重新登录");
     }
-    // 轮换：旧 refresh 立即失效
+    if (s.disabled_at || Number(s.refresh_expires_at) < now()) {
+      throw new ApiError(401, "unauthorized", "登录已过期，请重新登录");
+    }
+    // 轮换：旧 refresh 立即失效并留档（重用检测），同事务完成
     const accessToken = newToken();
     const nextRefresh = newToken();
     const t = now();
-    await db.query(
-      `UPDATE sessions SET access_token_hash=$1, refresh_token_hash=$2,
-         access_expires_at=$3, refresh_expires_at=$4, last_used_at=$5 WHERE id=$6`,
-      [
-        hashToken(accessToken),
-        hashToken(nextRefresh),
-        t + ACCESS_TTL,
-        t + REFRESH_TTL,
-        t,
-        s.id,
-      ],
-    );
+    await db.tx(async (tx) => {
+      await tx.query(
+        `INSERT INTO refresh_token_history(token_hash,family_id,user_id,rotated_at)
+         VALUES($1,$2,$3,$4) ON CONFLICT(token_hash) DO NOTHING`,
+        [presented, (s.family_id as string) ?? s.id, s.user_id, t],
+      );
+      // 条件更新防并发双刷：旧哈希已被换掉则本次失败（另一请求已轮换）
+      const upd = await tx.query<Row>(
+        `UPDATE sessions SET access_token_hash=$1, refresh_token_hash=$2,
+           access_expires_at=$3, refresh_expires_at=$4, last_used_at=$5
+         WHERE id=$6 AND refresh_token_hash=$7 RETURNING id`,
+        [
+          hashToken(accessToken),
+          hashToken(nextRefresh),
+          t + ACCESS_TTL,
+          t + REFRESH_TTL,
+          t,
+          s.id,
+          presented,
+        ],
+      );
+      if (!upd[0]) {
+        throw new ApiError(401, "unauthorized", "登录已过期，请重新登录");
+      }
+    });
     return {
       tokens: { accessToken, refreshToken: nextRefresh, accessExpiresAt: t + ACCESS_TTL },
     };
+  });
+
+  /**
+   * 改密（安全加固批新增）：校验旧密码 → 更新哈希 → 吊销其他全部会话
+   * （含其 refresh 历史对应的族），当前会话保留。API Key 不受影响
+   * （Key 单独吊销）；行为变化见 docs/security-review.md。
+   */
+  app.post("/api/auth/change-password", authLimit, async (req) => {
+    const u = me(req);
+    const b = body(req);
+    const currentPassword = reqStr(b, "currentPassword", 200);
+    const newPassword = reqStr(b, "newPassword", 200);
+    if (newPassword.length < 8) throw bad("新密码至少 8 位");
+    assertPasswordBytes(newPassword);
+    const rows = await db.query<Row>(
+      "SELECT password_hash FROM users WHERE id=$1",
+      [u.id],
+    );
+    const ok = rows[0]
+      ? await bcrypt.compare(currentPassword, rows[0].password_hash as string)
+      : false;
+    if (!ok) throw new ApiError(401, "bad_credentials", "当前密码不正确");
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    const revoked = await db.tx(async (tx) => {
+      await tx.query(
+        "UPDATE users SET password_hash=$1, updated_at=$2 WHERE id=$3",
+        [passwordHash, now(), u.id],
+      );
+      const gone = await tx.query<Row>(
+        "DELETE FROM sessions WHERE user_id=$1 AND id<>$2 RETURNING id",
+        [u.id, u.sessionId],
+      );
+      return gone.length;
+    });
+    return { ok: true, revokedSessions: revoked };
   });
 
   app.post("/api/auth/logout", async (req) => {
@@ -2120,7 +2285,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       sets.push(`tags=$${params.length}::jsonb`);
     }
     const sourceUrl = optStr(b, "sourceUrl", 4000);
-    if (sourceUrl !== undefined) push("source_url", sourceUrl);
+    if (sourceUrl !== undefined) {
+      if (sourceUrl && !validSourceUrl(sourceUrl)) {
+        throw bad("来源链接只支持 http/https");
+      }
+      push("source_url", sourceUrl ? validSourceUrl(sourceUrl) : null);
+    }
     const snapshotAttachmentId = optStr(b, "snapshotAttachmentId", 100);
     if (snapshotAttachmentId !== undefined) {
       // 附件必须属本工作区，防把他工作区附件挂到自己页面上再经快照接口读出
@@ -2816,9 +2986,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       `INSERT INTO pdf_annotations(id,page_id,pdf_page,color,quote,note,rects,created_by,created_at,updated_at)
        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$9)
        ON CONFLICT(id) DO UPDATE SET color=EXCLUDED.color, note=EXCLUDED.note, updated_at=EXCLUDED.updated_at
+       WHERE pdf_annotations.page_id=EXCLUDED.page_id
        RETURNING *`,
       [annId, id, pdfPage, color, quote, note, JSON.stringify(rects), me(req).id, t],
     );
+    // id 已属其他页面（守卫拦截、无行返回）：不串页改他人批注
+    if (!rows[0]) throw new ApiError(409, "conflict", "批注 id 已被其他页面占用");
     emit(req, page.workspace_id as string, "page", id);
     return reply.code(201).send({ annotation: mapAnnotation(rows[0]) });
   });
@@ -2928,6 +3101,39 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     return { ok: true };
   });
 
+  /**
+   * 附件页面引用权限门（安全加固批）：附件被页面引用时（快照/PDF/封面/
+   * 正文内嵌 URL/白板元素），Bearer 直读与铸造签名 URL 都要求对至少
+   * 一个引用页有查看权——private/restricted 页的附件不再是「同工作区
+   * 成员凭 id 就能读」。未被引用的附件（刚上传未挂页）仅上传者与
+   * 工作区 admin/owner 可读。已铸造的签名 URL 仍是能力凭证（文档
+   * <img> 靠它加载、公开分享页图片亦然），泄露即能读，见残余风险。
+   */
+  async function canReadAttachment(userId: string, att: Row): Promise<boolean> {
+    const workspaceId = att.workspace_id as string;
+    const role = await roleOf(userId, workspaceId);
+    if (!role) return false;
+    const attId = att.id as string;
+    const like = `%${attId.replace(/[%_\\]/g, "\\$&")}%`;
+    const refs = await db.query<Row>(
+      `SELECT id FROM pages WHERE workspace_id=$1
+         AND (snapshot_attachment_id=$2 OR pdf_attachment_id=$2 OR cover=$3)
+       UNION
+       SELECT p.id FROM pages p JOIN page_docs d ON d.page_id=p.id
+        WHERE p.workspace_id=$1 AND d.content::text LIKE $4
+       UNION
+       SELECT b.page_id AS id FROM board_elements b
+         JOIN pages p ON p.id=b.page_id
+        WHERE p.workspace_id=$1 AND b.props::text LIKE $4`,
+      [workspaceId, attId, `attachment:${attId}`, like],
+    );
+    if (!refs.length) {
+      return att.created_by === userId || role === "admin" || role === "owner";
+    }
+    const acc = await accessMap(userId, workspaceId);
+    return refs.some((r) => acc.get(r.id as string));
+  }
+
   app.post("/api/workspaces/:id/attachments", async (req, reply) => {
     const { id } = req.params as { id: string };
     await requireRole(req, id, "member");
@@ -2939,12 +3145,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   });
   app.get("/api/attachments/:id/url", async (req) => {
     const { id } = req.params as { id: string };
-    const rows = await db.query<Row>(
-      "SELECT workspace_id FROM attachments WHERE id=$1",
-      [id],
-    );
+    const rows = await db.query<Row>("SELECT * FROM attachments WHERE id=$1", [id]);
     if (!rows[0]) throw notFound("附件");
     await requireRole(req, rows[0].workspace_id as string, "viewer");
+    if (!(await canReadAttachment(me(req).id, rows[0]))) throw forbidden();
     return { url: await signedAttachmentUrl(id) };
   });
   app.get("/api/attachments/:id", async (req, reply) => {
@@ -2961,8 +3165,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         auth.startsWith("Bearer ") ? auth.slice(7) : "",
       );
       if (!user) throw new ApiError(401, "unauthorized", "请先登录");
-      const role = await roleOf(user.id, att.workspace_id as string);
-      if (!role) throw forbidden();
+      if (!(await canReadAttachment(user.id, att))) throw forbidden();
     }
     let bytes: Buffer;
     try {
@@ -3149,11 +3352,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const { meta, blocks, imageUrls, snapshotHtml } = extracted;
 
     // 图片转附件（内容寻址去重）；并发 4、上限 30 张，失败保留原 URL
-    const proto =
-      (req.headers["x-forwarded-proto"] as string)?.split(",")[0] || req.protocol;
-    const host =
-      (req.headers["x-forwarded-host"] as string)?.split(",")[0] || req.headers.host;
-    const origin = host ? `${proto}://${host}` : "";
+    const origin = publicBase(req);
     const urlMap = new Map<string, string>();
     const queue = [...new Set(imageUrls)].slice(0, 30);
     let stored = 0;
@@ -3172,15 +3371,16 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         }
       }),
     );
-    const rewriteImages = (value: unknown): unknown => {
-      if (Array.isArray(value)) return value.map(rewriteImages);
+    const rewriteImages = (value: unknown, depth = 0): unknown => {
+      if (depth > 64) return value;
+      if (Array.isArray(value)) return value.map((v) => rewriteImages(v, depth + 1));
       if (value && typeof value === "object") {
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
           out[k] =
             k === "url" && typeof v === "string" && urlMap.has(v)
               ? urlMap.get(v)
-              : rewriteImages(v);
+              : rewriteImages(v, depth + 1);
         }
         return out;
       }
@@ -3287,6 +3487,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         templatesCreated: 0,
         templatesSkipped: 0,
         commentsCreated: 0,
+        commentsSkipped: 0,
       };
       const idMap = new Map<string, string>(); // 原 id → 落库 id（冲突副本重映射）
       const remap = (v: unknown): string | null =>
@@ -3458,9 +3659,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
               items.map((it) =>
                 it.meta.deletedAt ? Number(it.meta.deletedAt) : null,
               ),
-              items.map(
-                (it) => (it.meta.sourceUrl as string | null) ?? null,
-              ),
+              items.map((it) => validSourceUrl(it.meta.sourceUrl)),
               items.map((it) =>
                 typeof it.meta.snapshotAttachmentId === "string" &&
                 snapOkIds.has(it.meta.snapshotAttachmentId)
@@ -3721,9 +3920,14 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           if (identical) {
             idMap.set(srcId, srcId);
             report.skipped++;
-            report.commentsCreated += await importPageComments(
-              wsId, srcId, entry.comments, me(req).id,
-            );
+            // identical 页可能是他人的 private 页：无 edit 权限不往里塞评论
+            if ((await pageAccessById(me(req).id, srcId)) === "edit") {
+              report.commentsCreated += await importPageComments(
+                wsId, srcId, entry.comments, me(req).id,
+              );
+            } else if (Array.isArray(entry.comments)) {
+              report.commentsSkipped += entry.comments.length;
+            }
             continue;
           }
           targetId = randomUUID();
@@ -3807,7 +4011,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     },
     log: (msg, err) => app.log.warn({ err }, msg),
   });
-  const wss = new WebSocketServer({ noServer: true });
+  // maxPayload：单帧上限 8MB（Yjs 文档更新足够），防超大帧耗内存
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
   app.server.on("upgrade", (request, socket, head) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     if (url.pathname === "/collab") {
@@ -3878,6 +4083,23 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         Number(inv.uses) >= Number(inv.max_uses)) return null;
     return inv;
   }
+  /**
+   * 邀请名额原子占用：条件 UPDATE 一步完成校验+计数（未撤销/未过期/
+   * uses<max_uses），并发接受不会超发。占用失败抛错，调用方事务回滚。
+   */
+  async function claimInviteUse(tx: Db, inviteId: string): Promise<void> {
+    const rows = await tx.query<Row>(
+      `UPDATE workspace_invites SET uses=uses+1
+       WHERE id=$1 AND revoked_at IS NULL
+         AND (expires_at IS NULL OR expires_at >= $2)
+         AND (max_uses IS NULL OR uses < max_uses)
+       RETURNING id`,
+      [inviteId, now()],
+    );
+    if (!rows[0]) {
+      throw new ApiError(403, "invite_exhausted", "邀请链接已达使用上限或已失效");
+    }
+  }
   async function acceptInviteRow(
     inv: Row,
     userId: string,
@@ -3890,15 +4112,19 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const existing = await roleOf(userId, wsId);
     if (!existing) {
       await db.tx(async (tx) => {
-        await tx.query(
+        await claimInviteUse(tx, inv.id as string);
+        const ins = await tx.query<Row>(
           `INSERT INTO workspace_members(workspace_id,user_id,role,created_at)
-           VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+           VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING user_id`,
           [wsId, userId, inv.role, now()],
         );
-        await tx.query(
-          "UPDATE workspace_invites SET uses=uses+1 WHERE id=$1",
-          [inv.id],
-        );
+        // 并发下已被加为成员：退还刚占的名额
+        if (!ins[0]) {
+          await tx.query(
+            "UPDATE workspace_invites SET uses=GREATEST(uses-1,0) WHERE id=$1",
+            [inv.id],
+          );
+        }
         await bumpAccessVersion(tx, wsId);
       });
     }
@@ -4047,6 +4273,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     let passwordHash: string | null =
       (existing?.password_hash as string | null) ?? null;
     if (typeof b.password === "string" && b.password) {
+      if (b.password.length < 6) throw bad("分享密码至少 6 位");
+      assertPasswordBytes(b.password);
       passwordHash = await bcrypt.hash(b.password, 10);
     } else if (b.password === null) {
       passwordHash = null;
@@ -4098,8 +4326,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     String(v ?? "")
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
-  function renderInline(content: unknown): string {
-    if (!Array.isArray(content)) return "";
+  function renderInline(content: unknown, depth = 0): string {
+    if (!Array.isArray(content) || depth > 32) return "";
     return content
       .map((item) => {
         const it = item as Row;
@@ -4108,8 +4336,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           const href = safeHref(it.href);
           // javascript: 等危险协议只渲染文本，不出链接
           return href
-            ? `<a href="${esc(href)}" rel="noopener noreferrer">${renderInline(it.content)}</a>`
-            : renderInline(it.content);
+            ? `<a href="${esc(href)}" rel="noopener noreferrer">${renderInline(it.content, depth + 1)}</a>`
+            : renderInline(it.content, depth + 1);
         }
         let text = esc(it.text ?? "");
         const styles = (it.styles ?? {}) as Row;
@@ -4122,14 +4350,14 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       })
       .join("");
   }
-  function renderBlocks(blocks: unknown): string {
-    if (!Array.isArray(blocks)) return "";
+  function renderBlocks(blocks: unknown, depth = 0): string {
+    if (!Array.isArray(blocks) || depth > 64) return "";
     return blocks
       .map((raw) => {
         const b = raw as Row;
         const props = (b.props ?? {}) as Row;
         const inner = renderInline(b.content);
-        const children = b.children ? renderBlocks(b.children) : "";
+        const children = b.children ? renderBlocks(b.children, depth + 1) : "";
         switch (b.type) {
           case "heading": {
             const level = Math.min(3, Math.max(1, Number(props.level ?? 1)));
@@ -4160,7 +4388,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
                 return `<tr>${cells
                   .map((c) => {
                     const cell = c as Row;
-                    return `<td>${renderInline(Array.isArray(c) ? c : cell.content)}</td>`;
+                    return `<td>${renderInline(Array.isArray(c) ? c : cell.content, depth + 1)}</td>`;
                   })
                   .join("")}</tr>`;
               })
@@ -4403,7 +4631,11 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
     await tx.query("UPDATE comment_threads SET updated_at=$1 WHERE id=$2", [now(), input.threadId]);
     return mapComment(rows[0]);
   }
-  /** 绑定上行导入评论：同 id 跳过（幂等）；本地作者认领为导入者，提及过滤成员。 */
+  /**
+   * 绑定上行导入评论：同 id 跳过（幂等）；作者一律强制为导入者
+   * （id 与显示名都取导入者账号，不采信导入包里的 authorId/authorName，
+   * 防冒充他人发言）；提及过滤成员；线程 id 已属其他页面则整条跳过。
+   */
   async function importPageComments(
     workspaceId: string,
     pageId: string,
@@ -4411,11 +4643,24 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
     importerId: string,
   ): Promise<number> {
     if (!Array.isArray(raw)) return 0;
+    const importer = await db.query<Row>(
+      "SELECT name, email FROM users WHERE id=$1",
+      [importerId],
+    );
+    const importerName =
+      (importer[0]?.name as string) ||
+      ((importer[0]?.email as string) ?? "").split("@")[0] ||
+      "我";
     let created = 0;
     for (const entry of raw as Row[]) {
       const threadId = entry.id as string;
       if (!threadId) continue;
       const t = now();
+      const existingThread = await db.query<Row>(
+        "SELECT page_id FROM comment_threads WHERE id=$1",
+        [threadId],
+      );
+      if (existingThread[0] && existingThread[0].page_id !== pageId) continue;
       const ins = await db.query<Row>(
         `INSERT INTO comment_threads(id,page_id,block_id,block_quote,resolved,
            resolved_at,created_at,updated_at)
@@ -4432,10 +4677,6 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
       const comments = Array.isArray(entry.comments) ? (entry.comments as Row[]) : [];
       for (const c of comments) {
         if (!c.id || typeof c.body !== "string" || !c.body.trim()) continue;
-        const authorId =
-          typeof c.authorId === "string" && c.authorId
-            ? (await roleOf(c.authorId, workspaceId)) ? c.authorId : null
-            : importerId;
         const rows = await db.query<Row>(
           `INSERT INTO comments(id,thread_id,page_id,block_id,author_id,author_name,
              body,mentions,created_at,updated_at)
@@ -4444,8 +4685,8 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
           [
             c.id, threadId, pageId,
             (c.blockId as string | null) ?? (entry.blockId as string | null) ?? null,
-            authorId,
-            String(c.authorName ?? "我").slice(0, 80),
+            importerId,
+            importerName.slice(0, 80),
             String(c.body).slice(0, 2000),
             JSON.stringify(await validMentions(workspaceId, c.mentions)),
             Number(c.createdAt ?? t),
@@ -4784,6 +5025,8 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
   app.post("/api/invites/:token/accept", async (req) => {
     const { token } = req.params as { token: string };
     const inv = await validInvite(token);
+    // 耗尽/撤销/过期与不存在同回 404，不确认邀请曾经存在；
+    // 并发竞态下原子占用失败回 403 invite_exhausted（见 claimInviteUse）。
     if (!inv) throw notFound("邀请");
     const workspaceId = await acceptInviteRow(inv, me(req).id, me(req).email);
     return { ok: true, workspaceId, role: inv.role };

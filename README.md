@@ -72,6 +72,7 @@ services:
       # ALLOW_PRIVATE_WEBHOOKS: "1"   # 允许 Webhook 指向内网（如同局域网 n8n）；默认拒绝内网/元数据地址防 SSRF
       # TRASH_RETENTION_DAYS: "30"   # 回收站保留天数，超期自动清理；0=关闭（管理员后台也可调）
       # PUBLIC_URL: https://xingxing.example.com   # 公网访问时填你的域名，分享链接用
+      # TRUST_PROXY: "1"   # 套了可信反向代理才开（默认不信任 X-Forwarded-*；也可填跳数/代理 IP 列表）
     volumes:
       - ./data:/app/data
 ```
@@ -82,7 +83,7 @@ docker compose pull && docker compose up -d   # 升级，数据在 ./data 里不
 ```
 
 - **备份**：停服后拷走整个 `./data` 目录即可，恢复时放回原处再启动。
-- **公网访问**：请套 HTTPS 反向代理（Nginx/Caddy/Cloudflare Tunnel 均可），并把 `PUBLIC_URL` 填成你的域名。
+- **公网访问**：请套 HTTPS 反向代理（Nginx/Caddy/Cloudflare Tunnel 均可），把 `PUBLIC_URL` 填成你的域名，并设 `TRUST_PROXY=1`（默认不信任 `X-Forwarded-*` 头，直连暴露时伪造头可污染分享/邀请链接与限速判定；只在反代确实会覆写这些头时开启）。
 - 多实例/大并发才需要外部 PostgreSQL，属可选升级，见仓库 `docker-compose.yml` 的 scale profile 说明。
 
 部署好后，在客户端侧栏「连接 / 绑定服务端」登录，即可把本地工作区绑上去开启多端同步；也可以直接用浏览器打开服务端地址当 Web 版用。

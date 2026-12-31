@@ -78,8 +78,8 @@ export function pinyinFields(text: string): { full: string; initials: string } {
 
 export const LINK_PLACEHOLDER = "\u0001";
 
-function inlineText(content: unknown): string {
-  if (!Array.isArray(content)) return "";
+function inlineText(content: unknown, depth = 0): string {
+  if (!Array.isArray(content) || depth > 64) return "";
   let out = "";
   for (const item of content) {
     if (!item || typeof item !== "object") continue;
@@ -90,7 +90,7 @@ function inlineText(content: unknown): string {
       if (typeof tex === "string") out += tex;
     }
     else if (typeof o.text === "string") out += o.text;
-    else if (Array.isArray(o.content)) out += inlineText(o.content);
+    else if (Array.isArray(o.content)) out += inlineText(o.content, depth + 1);
   }
   return out;
 }
@@ -125,14 +125,14 @@ function blockText(block: Record<string, unknown>): string {
 /** BlockNote 文档 JSON → 纯文本（pageLink 以占位符呈现）。 */
 export function extractText(content: unknown): string {
   const lines: string[] = [];
-  const walk = (list: unknown): void => {
-    if (!Array.isArray(list)) return;
+  const walk = (list: unknown, depth = 0): void => {
+    if (!Array.isArray(list) || depth > 64) return;
     for (const b of list) {
       if (!b || typeof b !== "object") continue;
       const o = b as Record<string, unknown>;
       const text = blockText(o).trim();
       if (text) lines.push(text);
-      if (o.children) walk(o.children);
+      if (o.children) walk(o.children, depth + 1);
     }
   };
   walk(content);
@@ -148,8 +148,9 @@ function collectFromInline(
   content: unknown,
   context: string,
   out: ExtractedLink[],
+  depth = 0,
 ): void {
-  if (!Array.isArray(content)) return;
+  if (!Array.isArray(content) || depth > 64) return;
   for (const item of content) {
     if (!item || typeof item !== "object") continue;
     const o = item as Record<string, unknown>;
@@ -159,7 +160,7 @@ function collectFromInline(
         out.push({ targetId: pageId, context });
       }
     } else if (Array.isArray(o.content)) {
-      collectFromInline(o.content, context, out);
+      collectFromInline(o.content, context, out, depth + 1);
     }
   }
 }
@@ -167,8 +168,8 @@ function collectFromInline(
 export function extractLinks(content: unknown): ExtractedLink[] {
   const out: ExtractedLink[] = [];
   const seen = new Set<string>();
-  const walk = (list: unknown): void => {
-    if (!Array.isArray(list)) return;
+  const walk = (list: unknown, depth = 0): void => {
+    if (!Array.isArray(list) || depth > 64) return;
     for (const b of list) {
       if (!b || typeof b !== "object") continue;
       const o = b as Record<string, unknown>;
@@ -195,7 +196,7 @@ export function extractLinks(content: unknown): ExtractedLink[] {
         if (seen.has(key)) out.splice(i, 1);
         else seen.add(key);
       }
-      if (o.children) walk(o.children);
+      if (o.children) walk(o.children, depth + 1);
     }
   };
   walk(content);

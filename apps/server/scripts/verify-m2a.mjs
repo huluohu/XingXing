@@ -297,6 +297,9 @@ try {
     body: { refreshToken: reg1.data.tokens.refreshToken },
   });
   check("旧 refresh 失效 401", refreshOld.status === 401);
+  // 安全加固批：旧 refresh 重用 = 整族吊销，轮换出的新 access 也失效
+  const afterReuse = await api("GET", "/api/auth/me", { token: t1b });
+  check("refresh 重用后整族吊销", afterReuse.status === 401);
 
   // 登录 + 登出
   const login = await api("POST", "/api/auth/login", {
@@ -313,12 +316,16 @@ try {
   });
   check("登出后 token 失效", afterOut.status === 401);
 
-  // 软删除后搜索不到、回收站列表含
+  // 软删除后搜索不到、回收站列表含（原会话族已因重用吊销，重新登录）
+  const login2 = await api("POST", "/api/auth/login", {
+    body: { email: "owner@test.dev", password: "password-1" },
+  });
+  const t1c = login2.data.tokens.accessToken;
   await api("PATCH", `/api/pages/${page2}`, {
-    token: t1b,
+    token: t1c,
     body: { deletedAt: Date.now() },
   });
-  const s5 = await api("GET", `/api/workspaces/${wsId}/search?q=${encodeURIComponent("读书")}`, { token: t1b });
+  const s5 = await api("GET", `/api/workspaces/${wsId}/search?q=${encodeURIComponent("读书")}`, { token: t1c });
   check("软删除后搜索不到", !s5.data.hits.some((h) => h.pageId === page2));
 } catch (e) {
   check("测试流程异常", false, String(e?.message ?? e));

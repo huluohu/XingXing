@@ -543,7 +543,9 @@ try {
   await page.click(".connect-ws-row .ghost-btn");
   await page.waitForSelector(".empty-state img", { timeout: 15000 });
 
-  await page.getByRole("button", { name: "新建技能页" }).click();
+  // P2 起低频入口收进侧栏「更多」菜单
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await page.getByRole("menuitem", { name: "新建技能页" }).click();
   await page.waitForFunction(
     () => document.body.innerText.includes("触发场景"),
     { timeout: 15000 },

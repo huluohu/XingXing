@@ -27,7 +27,7 @@ interface AdminUser {
   disabled: boolean; createdAt: number; workspaces: number;
 }
 
-export type SettingsTab = "about" | "ai" | "clip" | "mcp" | "automation" | "keys" | "admin";
+export type SettingsTab = "about" | "ai" | "clip" | "mcp" | "automation" | "keys" | "account" | "admin";
 
 export default function SettingsPanel(props: {
   /** 单机模式为 null：显示「关于」与「AI」页签（AI 纯客户端，单机可用）。 */
@@ -55,6 +55,8 @@ export default function SettingsPanel(props: {
   const [keyScope, setKeyScope] = useState("read");
   const [keyWsOnly, setKeyWsOnly] = useState(true);
   const [newSecret, setNewSecret] = useState("");
+  const [curPassword, setCurPassword] = useState("");
+  const [nextPassword, setNextPassword] = useState("");
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [regOpen, setRegOpen] = useState<boolean | null>(null);
   const [trashDays, setTrashDays] = useState(() => getTrashRetentionDays());
@@ -146,6 +148,26 @@ export default function SettingsPanel(props: {
     } catch (e) { props.toast(humanizeError(e)); } finally { setBusy(false); }
   };
 
+  const changePassword = async () => {
+    if (!api) return;
+    if (nextPassword.length < 8) return props.toast("新密码至少 8 位");
+    setBusy(true);
+    try {
+      const r = await api.call<{ revokedSessions: number }>(
+        "POST",
+        "/api/auth/change-password",
+        { currentPassword: curPassword, newPassword: nextPassword },
+      );
+      setCurPassword("");
+      setNextPassword("");
+      props.toast(
+        r.revokedSessions > 0
+          ? `密码已修改，其他 ${r.revokedSessions} 个登录会话已吊销`
+          : "密码已修改",
+      );
+    } catch (e) { props.toast(humanizeError(e, "改密失败")); } finally { setBusy(false); }
+  };
+
   const remoteMcpUrl = api
     ? `${api.currentSession.baseUrl.replace(/\/+$/, "")}/mcp`
     : null;
@@ -198,6 +220,11 @@ export default function SettingsPanel(props: {
           {api && (
             <button className={tab === "keys" ? "active" : ""} onClick={() => setTab("keys")}>
               <KeyRound size={14} /> API Key
+            </button>
+          )}
+          {api && (
+            <button className={tab === "account" ? "active" : ""} data-testid="settings-tab-account" onClick={() => setTab("account")}>
+              <ShieldCheck size={14} /> 账号
             </button>
           )}
           {users && (
@@ -444,6 +471,42 @@ export default function SettingsPanel(props: {
             workspaceId={props.workspaceId}
             toast={props.toast}
           />
+        )}
+
+        {tab === "account" && api && (
+          <div data-testid="account-pane">
+            <p className="share-hint">
+              修改登录密码：需校验当前密码；改后其他设备的登录会话会被
+              吊销（需用新密码重新登录），当前会话与 API Key 不受影响。
+            </p>
+            <label className="settings-author">
+              当前密码
+              <input
+                aria-label="当前密码"
+                type="password"
+                autoComplete="current-password"
+                value={curPassword}
+                onChange={(e) => setCurPassword(e.target.value)}
+              />
+            </label>
+            <label className="settings-author">
+              新密码（至少 8 位）
+              <input
+                aria-label="新密码"
+                type="password"
+                autoComplete="new-password"
+                value={nextPassword}
+                onChange={(e) => setNextPassword(e.target.value)}
+              />
+            </label>
+            <button
+              className="primary-btn"
+              disabled={busy || !curPassword || nextPassword.length < 8}
+              onClick={() => void changePassword()}
+            >
+              修改密码
+            </button>
+          </div>
         )}
 
         {tab === "keys" && (

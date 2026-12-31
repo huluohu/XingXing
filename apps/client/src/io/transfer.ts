@@ -28,9 +28,18 @@ export function downloadBlob(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-function safeName(title: string): string {
-  const cleaned = title.replace(/[\\/:*?"<>|]/g, " ").trim();
-  return cleaned || "无标题";
+export function safeName(title: string): string {
+  // 去路径分隔/非法字符、控制字符；纯点段（. / ..）与尾随点空格会
+  // 变成目录穿越或 Windows 保留形态，一律中和；CON/PRN 等保留名加后缀
+  let cleaned = title
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[.\s]+/, "")
+    .replace(/[.\s]+$/, "");
+  if (!cleaned || /^\.+$/.test(cleaned)) cleaned = "无标题";
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleaned)) cleaned += "_";
+  return cleaned.slice(0, 120).replace(/[.\s]+$/, "") || "无标题";
 }
 
 const encoder = new TextEncoder();
@@ -133,7 +142,8 @@ export async function exportWorkspace(
     return target ? target.title || "无标题" : null;
   };
 
-  const writePage = async (page: PageMeta, dir: string): Promise<void> => {
+  const writePage = async (page: PageMeta, dir: string, depth = 0): Promise<void> => {
+    if (depth > 64) return; // 页面树异常深嵌套时截断，防栈溢出
     const name = safeName(page.title);
     const kids = childrenOf.get(page.id) ?? [];
     const isDb = page.kind === "database";
@@ -175,7 +185,7 @@ export async function exportWorkspace(
         }
       }
     }
-    for (const kid of kids) await writePage(kid, pageDir);
+    for (const kid of kids) await writePage(kid, pageDir, depth + 1);
   };
 
   for (const root of childrenOf.get("") ?? []) await writePage(root, "");

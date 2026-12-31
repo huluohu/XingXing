@@ -81,26 +81,72 @@ function isPrivateIpv4(ip: string): boolean {
   return false;
 }
 
+/** IPv6 文本 → 8 组 16 位整数；解析失败返回 null。 */
+function parseIpv6(ip: string): number[] | null {
+  let s = ip.toLowerCase().split("%")[0]; // 去 zone id
+  // 末尾内嵌 IPv4 点分 → 两组 hex
+  const v4 = s.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4) {
+    const p = v4[1].split(".").map(Number);
+    if (p.some((n) => n > 255)) return null;
+    s =
+      s.slice(0, s.length - v4[1].length) +
+      ((p[0] << 8) | p[1]).toString(16) +
+      ":" +
+      ((p[2] << 8) | p[3]).toString(16);
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const parsePart = (part: string): number[] | null => {
+    if (!part) return [];
+    const out: number[] = [];
+    for (const g of part.split(":")) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+      out.push(parseInt(g, 16));
+    }
+    return out;
+  };
+  const head = parsePart(halves[0]);
+  const tail = halves.length === 2 ? parsePart(halves[1]) : [];
+  if (!head || !tail) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const fill = 8 - head.length - tail.length;
+  if (fill < 1) return null;
+  return [...head, ...Array(fill).fill(0), ...tail];
+}
+
 export function isPrivateIp(ip: string): boolean {
   const kind = isIP(ip);
   if (kind === 4) return isPrivateIpv4(ip);
   if (kind !== 6) return true;
-  const lower = ip.toLowerCase();
-  if (lower === "::1" || lower === "::") return true; // 回环/未指定
-  // IPv4 映射/兼容地址按内嵌 IPv4 判
-  const mapped = lower.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return isPrivateIpv4(mapped[1]);
-  const mappedHex = lower.match(/::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (mappedHex) {
-    const hi = parseInt(mappedHex[1], 16);
-    const lo = parseInt(mappedHex[2], 16);
-    return isPrivateIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  const g = parseIpv6(ip);
+  if (!g) return true;
+  const embeddedV4 = (hi: number, lo: number) =>
+    isPrivateIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  const first = g[0];
+  if (g.every((n) => n === 0)) return true; // :: 未指定
+  if (g.slice(0, 7).every((n) => n === 0) && g[7] === 1) return true; // ::1 回环
+  // IPv4 映射 ::ffff:a.b.c.d 与 IPv4 兼容 ::a.b.c.d（已弃用但仍可达内嵌）
+  if (g.slice(0, 5).every((n) => n === 0) && (g[5] === 0xffff || g[5] === 0)) {
+    return embeddedV4(g[6], g[7]);
   }
-  const first = parseInt(lower.split(":")[0] || "0", 16);
+  // NAT64 64:ff9b::/96（及本地用 64:ff9b:1::/48）：内嵌 IPv4 在末 32 位
+  if (first === 0x0064 && g[1] === 0xff9b) return embeddedV4(g[6], g[7]);
+  // 6to4 2002::/16：内嵌 IPv4 在第 2-3 组
+  if (first === 0x2002) return embeddedV4(g[1], g[2]);
+  // Teredo 2001:0000::/32：服务器 IPv4 在第 3-4 组、客户端在末 32 位（取反）
+  if (first === 0x2001 && g[1] === 0x0000) {
+    return (
+      embeddedV4(g[2], g[3]) ||
+      embeddedV4(g[6] ^ 0xffff, g[7] ^ 0xffff)
+    );
+  }
   if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 链路本地
   if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 唯一本地
   if ((first & 0xff00) === 0xff00) return true; // 组播
-  if (lower.startsWith("2001:db8")) return true; // 文档段
+  if (first === 0x2001 && g[1] === 0x0db8) return true; // 文档段 2001:db8::/32
+  if (first === 0x0100 && (g[1] & 0xffc0) === 0) return true; // 100::/64 丢弃段
+  if (first === 0x2001 && (g[1] & 0xfff0) === 0x0010) return true; // ORCHID 2001:10::/28 等保留
   return false;
 }
 
@@ -397,7 +443,8 @@ function inlineOf(node: El, base: string, styles: Record<string, unknown> = {}):
       out.push(textInline(clean, st));
     }
   };
-  const walk = (n: El, st: Record<string, unknown>) => {
+  const walk = (n: El, st: Record<string, unknown>, depth = 0) => {
+    if (depth > 128) return;
     if (n.nodeType === 3) {
       pushText(n.nodeValue ?? "", st);
       return;
@@ -419,7 +466,7 @@ function inlineOf(node: El, base: string, styles: Record<string, unknown> = {}):
       const href = absolutize(n.getAttribute("href"), base);
       const inner: Inline[] = [];
       const saved = out.splice(0, out.length);
-      for (const c of Array.from(n.childNodes)) walk(c, next);
+      for (const c of Array.from(n.childNodes)) walk(c, next, depth + 1);
       inner.push(...out.splice(0, out.length));
       out.push(...saved);
       const label = inner
@@ -437,7 +484,7 @@ function inlineOf(node: El, base: string, styles: Record<string, unknown> = {}):
       }
       return;
     }
-    for (const c of Array.from(n.childNodes)) walk(c, next);
+    for (const c of Array.from(n.childNodes)) walk(c, next, depth + 1);
   };
   walk(node, styles);
   // 首尾空白修剪（保留内部空格）
@@ -449,16 +496,18 @@ function inlineOf(node: El, base: string, styles: Record<string, unknown> = {}):
   return out.filter((i) => i.type !== "text" || (i.text as string).length > 0);
 }
 
-const inlineText = (inline: Inline[]): string =>
-  (Array.isArray(inline) ? inline : [])
-    .map((i) =>
-      i.type === "text"
-        ? (i.text as string)
-        : Array.isArray(i.content)
-          ? inlineText(i.content as Inline[])
-          : "",
-    )
-    .join("");
+const inlineText = (inline: Inline[], depth = 0): string =>
+  depth > 64
+    ? ""
+    : (Array.isArray(inline) ? inline : [])
+        .map((i) =>
+          i.type === "text"
+            ? (i.text as string)
+            : Array.isArray(i.content)
+              ? inlineText(i.content as Inline[], depth + 1)
+              : "",
+        )
+        .join("");
 
 const SKIP_TAGS = new Set([
   "script", "style", "noscript", "iframe", "form", "button", "input",
@@ -480,11 +529,12 @@ function blocksOf(root: El, base: string, imageUrls: string[]): unknown[] {
     );
   };
 
-  const walkChildren = (node: El) => {
-    for (const child of Array.from(node.children)) walk(child);
+  const walkChildren = (node: El, depth = 0) => {
+    for (const child of Array.from(node.children)) walk(child, depth);
   };
 
-  const listItems = (list: El, type: string): unknown[] => {
+  const listItems = (list: El, type: string, depth = 0): unknown[] => {
+    if (depth > 64) return [];
     const items: unknown[] = [];
     for (const li of Array.from(list.children)) {
       if (li.tagName.toLowerCase() !== "li") continue;
@@ -494,7 +544,7 @@ function blocksOf(root: El, base: string, imageUrls: string[]): unknown[] {
       for (const c of Array.from(li.children)) {
         const t = c.tagName.toLowerCase();
         if (t === "ul" || t === "ol") {
-          nested.push(...listItems(c, t === "ul" ? "bulletListItem" : "numberedListItem"));
+          nested.push(...listItems(c, t === "ul" ? "bulletListItem" : "numberedListItem", depth + 1));
         } else {
           cloneTextNodes.push(c);
         }
@@ -529,8 +579,8 @@ function blocksOf(root: El, base: string, imageUrls: string[]): unknown[] {
     return items;
   };
 
-  const walk = (node: El) => {
-    if (out.length > 2000) return;
+  const walk = (node: El, depth = 0) => {
+    if (out.length > 2000 || depth > 128) return;
     const tag = node.tagName.toLowerCase();
     if (SKIP_TAGS.has(tag)) return;
     if (/^h[1-6]$/.test(tag)) {
@@ -560,7 +610,7 @@ function blocksOf(root: El, base: string, imageUrls: string[]): unknown[] {
       case "blockquote": {
         const inner: unknown[] = [];
         const savedLen = out.length;
-        walkChildren(node);
+        walkChildren(node, depth + 1);
         inner.push(...out.splice(savedLen));
         if (inner.length) {
           for (const b of inner) {
@@ -587,7 +637,7 @@ function blocksOf(root: El, base: string, imageUrls: string[]): unknown[] {
         const img = node.querySelector("img");
         const caption = node.querySelector("figcaption")?.textContent?.trim() ?? "";
         if (img) pushImage(img, caption);
-        else walkChildren(node);
+        else walkChildren(node, depth + 1);
         return;
       }
       case "img":
@@ -644,7 +694,7 @@ function blocksOf(root: El, base: string, imageUrls: string[]): unknown[] {
           ),
         );
         if (hasBlockChild) {
-          walkChildren(node);
+          walkChildren(node, depth + 1);
         } else {
           const imgs = Array.from(node.querySelectorAll("img"));
           const inline = inlineOf(node, base);
@@ -663,7 +713,18 @@ function blocksOf(root: El, base: string, imageUrls: string[]): unknown[] {
 
 /* ---------- 快照清洗 ---------- */
 
-function sanitizeSnapshot(html: string, finalUrl: string): string {
+/**
+ * 快照清洗（防御纵深：查看端另有沙箱 iframe 兜底）：
+ * - 剥脚本类元素与 meta refresh；
+ * - 属性名 on 开头事件属性与 srcdoc/formaction/ping 一律剥；
+ * - URL 类属性（href/src/xlink:href/action/background/poster/data/
+ *   data-src 等）先做控制字符归一化（去掉全部 C0/DEL/空白，防
+ *   "java\tscript:"、"&#x0A;javascript:" 解码后绕过）再按协议白名单
+ *   判定：href 类只收 http/https/mailto/tel 与相对引用，src 类只收
+ *   http/https、data:image|audio|video|font 与相对引用，其余剥属性；
+ * - data-src 提升为 src 前同样过白名单（此前无校验直接提升）。
+ */
+export function sanitizeSnapshot(html: string, finalUrl: string): string {
   const { document } = parseHTML(html);
   const doc = document as unknown as El & {
     documentElement: El & { outerHTML: string };
@@ -686,21 +747,50 @@ function sanitizeSnapshot(html: string, finalUrl: string): string {
     setAttribute(name: string, value: string): void;
     getAttribute(name: string): string | null;
   }[];
+  const HREF_ATTRS = new Set(["href", "xlink:href", "action", "cite", "longdesc", "usemap"]);
+  const SRC_ATTRS = new Set([
+    "src", "background", "poster", "data", "manifest", "dynsrc", "lowsrc",
+    "data-src", "data-original", "data-lazy-src",
+  ]);
+  // 控制字符归一化：浏览器解析 URL 时会剥 tab/换行等，判定前先同口径剥净
+  const normalizeUrl = (v: string) => v.replace(/[\u0000-\u0020\u007f]/g, "");
+  const urlAllowed = (raw: string, kind: "href" | "src"): boolean => {
+    const v = normalizeUrl(raw);
+    if (!v) return false;
+    if (v.startsWith("#")) return kind === "href";
+    if (v.startsWith("//")) return true; // 协议相对，继承 https/http
+    if (v.startsWith("/") || v.startsWith("./") || v.startsWith("../")) return true;
+    const m = v.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+    if (!m) return true; // 无协议相对引用
+    const scheme = m[1].toLowerCase();
+    if (scheme === "http" || scheme === "https") return true;
+    if (kind === "href") return scheme === "mailto" || scheme === "tel";
+    return /^data:(image|audio|video|font)\//i.test(v);
+  };
   for (const el of all) {
     for (const attr of [...(el.attributes ?? [])]) {
       const name = attr.name.toLowerCase();
-      if (name.startsWith("on") || name === "srcdoc" || name === "formaction") {
-        el.removeAttribute(attr.name);
-      } else if (
-        (name === "href" || name === "src" || name === "xlink:href") &&
-        /^\s*(javascript|data:text\/html|vbscript):/i.test(attr.value)
+      if (
+        name.startsWith("on") ||
+        name === "srcdoc" ||
+        name === "formaction" ||
+        name === "ping" ||
+        name === "xlink:href" && !urlAllowed(attr.value, "href")
       ) {
+        el.removeAttribute(attr.name);
+      } else if (HREF_ATTRS.has(name) && !urlAllowed(attr.value, "href")) {
+        el.removeAttribute(attr.name);
+      } else if (SRC_ATTRS.has(name) && !urlAllowed(attr.value, "src")) {
+        el.removeAttribute(attr.name);
+      } else if (name === "style" && /expression\s*\(|javascript:|vbscript:/i.test(normalizeUrl(attr.value))) {
         el.removeAttribute(attr.name);
       }
     }
-    // 懒加载图片在快照里也要能显示
+    // 懒加载图片在快照里也要能显示（data-src 已过协议白名单才提升）
     const dataSrc = el.getAttribute("data-src");
-    if (dataSrc && !el.getAttribute("src")) el.setAttribute("src", dataSrc);
+    if (dataSrc && !el.getAttribute("src") && urlAllowed(dataSrc, "src")) {
+      el.setAttribute("src", dataSrc);
+    }
   }
   // base 让相对资源（图片/CSS）在快照里可解析；脚本已清 + 伺服时 CSP sandbox
   const base = doc.createElement("base");

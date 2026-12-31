@@ -2,7 +2,8 @@
  * 剪藏 + 快速记录（P2b 二期）。
  * - ClipDialog：粘贴 URL 剪藏（服务端抓取提取；单机无服务端如实引导连接，
  *   浏览器直抓受 CORS 限制，不做假功能）。bookmarklet 以 ?clip=<url> 打开
- *   本应用，联机时自动开剪。
+ *   本应用只预填链接，须用户确认后亲手点「剪藏」（防任意站点拼链接
+ *   诱导已登录用户替其发起服务端抓取）。
  * - QuickNoteDialog：单输入框回车即存入「收件箱」，存完清空可连记。
  * - bookmarkletCode：设置页生成书签栏小书签代码（服务端地址可自填）。
  */
@@ -28,8 +29,6 @@ export function ClipDialog(props: {
   /** 是否已连接服务端（剪藏抓取在服务端做）。 */
   linked: boolean;
   initialUrl?: string;
-  /** bookmarklet 打开时自动开剪。 */
-  autoStart?: boolean;
   onClip: (url: string, snapshot: boolean) => Promise<void>;
   onConnect: () => void;
   onClose: () => void;
@@ -39,7 +38,6 @@ export function ClipDialog(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const startedRef = useRef(false);
 
   const submit = async (target?: string) => {
     const value = (target ?? url).trim();
@@ -62,11 +60,6 @@ export function ClipDialog(props: {
   useEffect(() => {
     inputRef.current?.focus();
     inputRef.current?.select();
-    if (props.autoStart && props.linked && props.initialUrl && !startedRef.current) {
-      startedRef.current = true;
-      void submit(props.initialUrl);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
@@ -90,6 +83,9 @@ export function ClipDialog(props: {
             <p className="share-hint">
               粘贴文章链接，正文、图片会提取成一页存进知识库；
               公众号文章链接也可以（微信里复制链接粘过来）。
+              {props.initialUrl
+                ? "下面链接已预填，确认无误后点「剪藏」才会抓取。"
+                : ""}
             </p>
             <input
               ref={inputRef}

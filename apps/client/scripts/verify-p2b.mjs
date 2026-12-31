@@ -312,7 +312,7 @@ try {
     (clipGuide ?? "").includes("连接") && (clipGuide ?? "").includes("CORS"),
     (clipGuide ?? "").slice(0, 80));
   await p0.keyboard.press("Escape");
-  await p0.click(".clip-modal .ghost-btn");
+  await p0.waitForSelector(".clip-modal", { state: "detached" });
 
   // 设置页 bookmarklet
   await p0.click("text=设置");
@@ -374,6 +374,31 @@ try {
     propsText.includes("来源") && propsText.includes("127.0.0.1") &&
     propsText.includes("查看原文快照"),
     propsText.replace(/\s+/g, " ").slice(0, 160));
+  // 快照沙箱 iframe 查看（安全加固批：不再 blob 同源新窗口）
+  await p.click("text=查看原文快照");
+  await p.waitForSelector(".snapshot-frame", { timeout: 15000 });
+  const sandboxAttr = await p.getAttribute(".snapshot-frame", "sandbox");
+  const srcdoc = await p.getAttribute(".snapshot-frame", "srcdoc");
+  check("快照以沙箱 iframe srcdoc 打开",
+    sandboxAttr === "" && (srcdoc ?? "").length > 0,
+    `sandbox=${JSON.stringify(sandboxAttr)} srcdocLen=${(srcdoc ?? "").length}`);
+  await p.click("[aria-label='关闭快照']");
+
+  // ?clip= 只预填不自动剪（安全加固批行为变化）
+  const pagesBefore = (await api("GET", `/api/workspaces/${A.ws}/pages`, A.token))
+    .data.pages.length;
+  await p.goto(`${BASE}/?clip=${encodeURIComponent(ARTICLE + "/post-ui")}`,
+    { waitUntil: "networkidle" });
+  await p.waitForSelector(".clip-modal", { timeout: 15000 });
+  const prefilled = await p.inputValue("[aria-label='剪藏链接']");
+  await p.waitForTimeout(1500);
+  const pagesAfter = (await api("GET", `/api/workspaces/${A.ws}/pages`, A.token))
+    .data.pages.length;
+  check("?clip= 预填且不自动剪藏",
+    prefilled === `${ARTICLE}/post-ui` && pagesAfter === pagesBefore,
+    `prefilled=${prefilled} pages ${pagesBefore}->${pagesAfter}`);
+  await p.click(".clip-modal .ghost-btn");
+
   // 联机速记
   await p.keyboard.press("Control+Alt+n");
   await p.waitForSelector(".quick-modal");

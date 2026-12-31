@@ -40,7 +40,8 @@ function asBlocks(content: unknown): Block[] {
 
 /* ---------- 块 → Markdown ---------- */
 
-function inlineMd(content: unknown, opts: MdOptions): string {
+function inlineMd(content: unknown, opts: MdOptions, depth = 0): string {
+  if (depth > 64) return "";
   if (!Array.isArray(content)) return "";
   let out = "";
   for (const item of content) {
@@ -55,7 +56,7 @@ function inlineMd(content: unknown, opts: MdOptions): string {
       out += `$${String(tex ?? "")}$`;
     } else if (o.type === "link") {
       const href = safeHref(o.href);
-      const text = inlineMd(o.content, opts);
+      const text = inlineMd(o.content, opts, depth + 1);
       out += href ? `[${text}](${href})` : text;
     } else if (typeof o.text === "string") {
       let text = o.text;
@@ -69,7 +70,7 @@ function inlineMd(content: unknown, opts: MdOptions): string {
       }
       out += text;
     } else if (Array.isArray(o.content)) {
-      out += inlineMd(o.content, opts);
+      out += inlineMd(o.content, opts, depth + 1);
     }
   }
   return out;
@@ -95,7 +96,13 @@ const LIST_TYPES = new Set([
   "toggleListItem",
 ]);
 
-function blocksMd(blocks: Block[], opts: MdOptions, depth: number): string[] {
+function blocksMd(
+  blocks: Block[],
+  opts: MdOptions,
+  depth: number,
+  nest = 0,
+): string[] {
+  if (nest > 64) return [];
   const lines: string[] = [];
   let numbered = 0;
   for (const block of blocks) {
@@ -177,7 +184,7 @@ function blocksMd(blocks: Block[], opts: MdOptions, depth: number): string[] {
     }
     if (block.children?.length) {
       const childDepth = LIST_TYPES.has(block.type) ? depth + 1 : depth;
-      lines.push(...blocksMd(block.children, opts, childDepth));
+      lines.push(...blocksMd(block.children, opts, childDepth, nest + 1));
       if (LIST_TYPES.has(block.type)) lines.push("");
     }
   }

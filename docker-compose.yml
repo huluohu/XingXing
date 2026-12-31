@@ -23,6 +23,16 @@ services:
     restart: unless-stopped
     ports:
       - "3210:3210"
+    # 容器加固（安全加固批评估后启用）：进程已是 node 非 root 用户，
+    # 只写 /app/data 卷；根文件系统只读、/tmp 走 tmpfs、丢弃全部
+    # capabilities、禁提权。若你的部署需写其他路径，删 read_only 即可。
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       # 默认内嵌数据库（PGlite），数据目录在挂载的 ./data 下
       - PGLITE_DATA_DIR=/app/data/pglite
@@ -32,6 +42,11 @@ services:
       # 之后自动关闭开放注册（邀请仍可注册，管理员后台开关优先）。
       # 需要持续开放注册才取消下一行注释：
       # - ALLOW_REGISTRATION=1
+      # 反向代理信任（默认关）：套了可信反代（Nginx/Caddy/CF Tunnel）时
+      # 才开，否则伪造 X-Forwarded-* 可污染分享链接/绕限速。=1 全信任，
+      # 也可填跳数或代理 IP/CIDR 列表。开了之后分享 cookie 的 Secure
+      # 判定与链接域名才采信 x-forwarded-proto/host。
+      # - TRUST_PROXY=1
       # Webhook 默认拒绝内网/云元数据地址（防 SSRF）；自托管同局域网
       # 自动化（n8n 等）需要时取消下一行注释：
       # - ALLOW_PRIVATE_WEBHOOKS=1

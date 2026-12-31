@@ -677,6 +677,14 @@ export function registerMcp(app: FastifyInstance, ctx: McpContext): void {
       });
     }
     if (Array.isArray(body)) {
+      // 批处理上限：单请求至多 50 条 JSON-RPC，防批放大打满服务端
+      if (body.length > 50) {
+        return reply.code(400).send({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "批处理至多 50 条，请拆分请求" },
+        });
+      }
       const out: Record<string, unknown>[] = [];
       for (const msg of body) {
         const r = await handleRpc(req, user, msg);

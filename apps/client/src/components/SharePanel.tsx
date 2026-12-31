@@ -260,7 +260,7 @@ export default function SharePanel(props: {
             </div>
             <div className="share-fields">
               <label>密码{hasPassword ? "（已设，填新值更换）" : "（可选）"}
-                <input type="password" value={password} placeholder="留空不设"
+                <input type="password" value={password} placeholder="留空不设，设置时至少 6 位"
                   onChange={(e) => setPassword(e.target.value)} />
               </label>
               <label>过期日期（可选）

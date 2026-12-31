@@ -301,7 +301,7 @@ function MainApp() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [clipOpen, setClipOpen] = useState(false);
   const [clipInitialUrl, setClipInitialUrl] = useState("");
-  const [clipAutoStart, setClipAutoStart] = useState(false);
+  const [snapshotView, setSnapshotView] = useState<{ title: string; html: string } | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [diaryOpen, setDiaryOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -1167,14 +1167,17 @@ function MainApp() {
     [alivePages, inboxPage],
   );
 
-  const openClip = (url = "", autoStart = false) => {
+  const openClip = (url = "") => {
     setClipInitialUrl(url);
-    setClipAutoStart(autoStart);
     setClipOpen(true);
     setDrawerOpen(false);
   };
 
-  /** bookmarklet 入口：?clip=<url> 打开即剪（联机自动开剪，单机给引导）。 */
+  /**
+   * bookmarklet 入口：?clip=<url> 只预填、不自动剪（安全加固批行为变化）。
+   * 任意站点都能拼 ?clip= 链接诱导已登录用户打开，自动开剪等于替攻击者
+   * 发起服务端抓取；须用户在对话框里看清链接、亲手点「剪藏」才执行。
+   */
   const clipParamHandled = useRef(false);
   useEffect(() => {
     if (clipParamHandled.current) return;
@@ -1182,7 +1185,7 @@ function MainApp() {
     const target = new URLSearchParams(window.location.search).get("clip");
     if (target) {
       window.history.replaceState(null, "", window.location.pathname);
-      openClip(target, true);
+      openClip(target);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1200,7 +1203,13 @@ function MainApp() {
     );
   };
 
-  /** 查看原文快照：拉清洗后 HTML 转 blob 打开（服务端 CSP 沙箱禁脚本）。 */
+  /**
+   * 查看原文快照：沙箱 iframe srcdoc 打开（安全加固批）。
+   * 此前 blob: URL 新窗口打开——blob 与应用同源，快照 HTML 一旦清洗
+   * 漏网即可同源脚本读 token/调 API。现在 sandbox=""（无 allow-scripts、
+   * 无 allow-same-origin）的不透明源 iframe 里渲染，脚本不执行、
+   * 摸不到应用的存储与 DOM；清洗器 + 服务端 CSP 为另外两层。
+   */
   const openSnapshot = async (page: PageMeta) => {
     if (!linkedStorage) {
       showToast("快照存在服务端，连接服务端后可查看");
@@ -1208,11 +1217,7 @@ function MainApp() {
     }
     try {
       const html = await linkedStorage.api.fetchSnapshotHtml(page.id);
-      const blobUrl = URL.createObjectURL(
-        new Blob([html], { type: "text/html;charset=utf-8" }),
-      );
-      window.open(blobUrl, "_blank");
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      setSnapshotView({ title: page.title || "原文快照", html });
     } catch (e) {
       showToast(humanizeError(e, "快照打开失败"));
     }
@@ -2450,7 +2455,7 @@ function MainApp() {
                         {pageStats.chars.toLocaleString("zh-CN")} 字 · {pageStats.blocks} 块
                       </span>
                     </div>
-                    {selected.sourceUrl && (
+                    {selected.sourceUrl && /^https?:\/\//i.test(selected.sourceUrl) && (
                       <div className="prop-row">
                         <span className="prop-name">
                           <Bookmark size={15} strokeWidth={1.8} /> 来源
@@ -3040,12 +3045,38 @@ function MainApp() {
         <ClipDialog
           linked={Boolean(serverSession && linkedStorage)}
           initialUrl={clipInitialUrl}
-          autoStart={clipAutoStart}
           onClip={doClip}
           onConnect={() => setConnectOpen(true)}
           onClose={() => setClipOpen(false)}
         />
         </Suspense>
+      )}
+      {snapshotView && (
+        <div className="modal-backdrop" onClick={() => setSnapshotView(null)}>
+          <div
+            className="modal snapshot-modal"
+            role="dialog"
+            aria-label="原文快照"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="share-head">
+              <span>原文快照 · {snapshotView.title}</span>
+              <button
+                className="icon-btn"
+                aria-label="关闭快照"
+                onClick={() => setSnapshotView(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <iframe
+              className="snapshot-frame"
+              title="原文快照（沙箱隔离）"
+              sandbox=""
+              srcDoc={snapshotView.html}
+            />
+          </div>
+        </div>
       )}
       {quickOpen && (
         <Suspense fallback={null}>

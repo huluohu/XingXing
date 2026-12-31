@@ -94,12 +94,32 @@ export function createZip(entries: ZipEntry[]): Blob {
   });
 }
 
-async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
+/** ZIP 导入上限（防 zip 炸弹耗内存）：条目数 / 单条解压 / 解压总量。 */
+export const ZIP_LIMITS = {
+  maxEntries: 5000,
+  maxEntryBytes: 100 * 1024 * 1024,
+  maxTotalBytes: 512 * 1024 * 1024,
+} as const;
+
+async function inflateRaw(data: Uint8Array, cap: number): Promise<Uint8Array> {
   const stream = new DecompressionStream("deflate-raw");
-  const buf = await new Response(
-    new Blob([data as BlobPart]).stream().pipeThrough(stream),
-  ).arrayBuffer();
-  return new Uint8Array(buf);
+  const reader = new Blob([data as BlobPart]).stream().pipeThrough(stream).getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > cap) {
+      await reader.cancel().catch(() => {});
+      throw new Error("ZIP 内单个文件解压后过大，已拒绝导入");
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return out;
 }
 
 /**
@@ -119,14 +139,23 @@ export async function readZip(file: Blob): Promise<ZipEntry[]> {
   }
   if (eocd < 0) throw new Error("不是有效的 ZIP 文件");
   const count = view.getUint16(eocd + 10, true);
+  if (count > ZIP_LIMITS.maxEntries) {
+    throw new Error(`ZIP 内文件太多（${count} 个，上限 ${ZIP_LIMITS.maxEntries}），已拒绝导入`);
+  }
   let pos = view.getUint32(eocd + 16, true);
   const decoder = new TextDecoder();
   const out: ZipEntry[] = [];
+  let totalBytes = 0;
 
   for (let n = 0; n < count; n++) {
     if (view.getUint32(pos, true) !== 0x02014b50) break;
     const method = view.getUint16(pos + 10, true);
     const compSize = view.getUint32(pos + 20, true);
+    const declaredSize = view.getUint32(pos + 24, true);
+    // 中央目录声明的解压大小先预检（声明可伪造，解压后还要实测）
+    if (declaredSize > ZIP_LIMITS.maxEntryBytes) {
+      throw new Error("ZIP 内单个文件解压后过大，已拒绝导入");
+    }
     const nameLen = view.getUint16(pos + 28, true);
     const extraLen = view.getUint16(pos + 30, true);
     const commentLen = view.getUint16(pos + 32, true);
@@ -141,8 +170,15 @@ export async function readZip(file: Blob): Promise<ZipEntry[]> {
     const comp = buf.subarray(dataStart, dataStart + compSize);
     let data: Uint8Array;
     if (method === 0) data = new Uint8Array(comp);
-    else if (method === 8) data = await inflateRaw(comp);
+    else if (method === 8) data = await inflateRaw(comp, ZIP_LIMITS.maxEntryBytes);
     else throw new Error(`「${name}」压缩方式不支持（method ${method}）`);
+    if (data.length > ZIP_LIMITS.maxEntryBytes) {
+      throw new Error("ZIP 内单个文件解压后过大，已拒绝导入");
+    }
+    totalBytes += data.length;
+    if (totalBytes > ZIP_LIMITS.maxTotalBytes) {
+      throw new Error("ZIP 解压总量过大，已拒绝导入");
+    }
     out.push({ name, data });
   }
   return out;
