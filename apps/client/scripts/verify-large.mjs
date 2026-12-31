@@ -470,6 +470,12 @@ try {
     null,
     { timeout: 30000 },
   );
+  // 窗口加载：后台逐窗补齐，等逻辑总数到齐再断言
+  await page.waitForFunction(
+    (n) => Number(document.querySelector("[data-testid='gallery-view']")?.dataset.totalCards) === n,
+    GALLERY_ROWS,
+    { timeout: 90000 },
+  );
   let gallery = await page.evaluate(() => ({
     total: Number(document.querySelector("[data-testid='gallery-view']").dataset.totalCards),
     domCards: document.querySelectorAll(".db-gallery-card").length,
