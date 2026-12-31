@@ -205,7 +205,7 @@ try {
     importMd,
     "# 导入的笔记\n\n这是**导入正文**，链到 [[目标页面]]。\n\n- [ ] 待办一\n- 普通列表\n\n## 小节\n\n> 引用一句\n",
   );
-  await page.click(".sidebar-foot .foot-row:has-text('导入')");
+  await page.click(".sidebar-foot .foot-row:text-is('导入')");
   await page.waitForSelector(".import-modal");
   const [mdChooser] = await Promise.all([
     page.waitForEvent("filechooser"),
@@ -245,7 +245,7 @@ z.close()
 `,
     notionZip,
   ]);
-  await page.click(".sidebar-foot .foot-row:has-text('导入')");
+  await page.click(".sidebar-foot .foot-row:text-is('导入')");
   await page.waitForSelector(".import-modal");
   const [zipChooser] = await Promise.all([
     page.waitForEvent("filechooser"),
