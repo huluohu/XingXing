@@ -11,10 +11,18 @@ import {
 import { BlockNoteView } from "@blocknote/mantine";
 import {
   BlockNoteSchema,
+  defaultBlockSpecs,
   defaultInlineContentSpecs,
   filterSuggestionItems,
 } from "@blocknote/core";
-import { FileText, Sparkles } from "lucide-react";
+import { FileText, Sigma, Sparkles } from "lucide-react";
+import {
+  MATH_SLASH,
+  MERMAID_SLASH,
+  mathBlockSpec,
+  mathInlineSpec,
+  mermaidBlockSpec,
+} from "./MathMermaidBlocks";
 import { zh } from "@blocknote/core/locales";
 import type { PartialBlock } from "@blocknote/core";
 import { blocksToYXmlFragment, withCollaboration } from "@blocknote/core/yjs";
@@ -99,9 +107,15 @@ const pageLinkSpec = createReactInlineContentSpec(
 );
 
 export const editorSchema = BlockNoteSchema.create({
+  blockSpecs: {
+    ...defaultBlockSpecs,
+    mathBlock: mathBlockSpec(),
+    mermaidBlock: mermaidBlockSpec(),
+  },
   inlineContentSpecs: {
     ...defaultInlineContentSpecs,
     pageLink: pageLinkSpec,
+    mathInline: mathInlineSpec,
   },
 });
 
@@ -301,6 +315,15 @@ export default function EditorPane({
     return () => window.removeEventListener("xx-restore-doc", onRestore);
   }, [editor, pageId]);
   const first = useRef(true);
+  /* updateBlock 只改 props 时 BlockNoteView onChange 不触发（实测语言切换不落库），
+     显式通知父级保存；公式/Mermaid 块经自定义事件走同一路。 */
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  useEffect(() => {
+    const notify = () => window.setTimeout(() => onChangeRef.current(editor.document), 80);
+    window.addEventListener("xx-doc-changed", notify);
+    return () => window.removeEventListener("xx-doc-changed", notify);
+  }, [editor]);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   /* 移动工具栏 API：包一层 BlockNote 调用，组合输入中不执行（防 IME 误触） */
@@ -430,15 +453,31 @@ export default function EditorPane({
     return () => wrap.removeEventListener("mouseover", onMouseOver);
   }, []);
 
-  /* 代码块右上语言标 + 复制按钮（Notion 式）：BlockNote 原生不带。
-     浮层挂在编辑器外层容器（不进 ProseMirror 管理的 DOM，避免被清理互搏），
-     按块坐标定位，文档变更/窗口缩放时重排。 */
+  /* 代码块增强（P3a）：语言选择 + 复制 + 行号开关 + 语法高亮。
+     高亮层与控件层都挂编辑器外层容器（不进 ProseMirror DOM）：
+     高亮 <pre> 垫在透明文字下（同字体度量），highlight.js 懒加载分包，
+     页面无代码块时不加载。行号偏好存 localStorage 全局生效。 */
   useEffect(() => {
     const wrap = wrapRef.current;
     if (!wrap) return;
+    const hlLayer = document.createElement("div");
+    hlLayer.className = "code-hl-layer";
     const layer = document.createElement("div");
     layer.className = "code-overlays";
-    wrap.appendChild(layer);
+    wrap.append(hlLayer, layer);
+    const LANGS = [
+      "text", "javascript", "typescript", "python", "java", "c", "cpp",
+      "csharp", "go", "rust", "sql", "bash", "json", "yaml", "html",
+      "css", "markdown", "php", "ruby", "swift", "kotlin",
+    ];
+    let lineNumbers = localStorage.getItem("xx-code-line-numbers") === "1";
+    type Hljs = {
+      highlight: (code: string, opts: { language: string }) => { value: string };
+      getLanguage: (name: string) => unknown;
+    };
+    let hljs: Hljs | null = null;
+    let hlLoading = false;
+    const hlCache = new Map<string, string>();
     let raf = 0;
     const layout = () => {
       raf = 0;
@@ -458,6 +497,13 @@ export default function EditorPane({
         }
       };
       walk(editor.document);
+      if (infos.size > 0 && !hljs && !hlLoading) {
+        hlLoading = true;
+        void import("highlight.js/lib/common").then((mod) => {
+          hljs = mod.default as unknown as Hljs;
+          schedule();
+        });
+      }
       const wrapRect = wrap.getBoundingClientRect();
       const seen = new Set<string>();
       wrap
@@ -469,15 +515,101 @@ export default function EditorPane({
           const id = outer?.dataset.id;
           if (!id) return;
           seen.add(id);
-          let overlay = layer.querySelector<HTMLElement>(
-            `[data-for="${id}"]`,
-          );
+          const info = infos.get(id);
+          const language = info?.language ?? "text";
+          const text = info?.text ?? "";
+          /* ---- 高亮层 ---- */
+          let hl = hlLayer.querySelector<HTMLElement>(`[data-hl="${id}"]`);
+          if (!hl) {
+            hl = document.createElement("div");
+            hl.className = "code-hl";
+            hl.dataset.hl = id;
+            hl.innerHTML =
+              '<pre class="code-gutter" aria-hidden="true"></pre>' +
+              '<pre class="code-hl-pre" aria-hidden="true"><code></code></pre>';
+            hlLayer.appendChild(hl);
+          }
+          const r = content.getBoundingClientRect();
+          hl.style.top = `${r.top - wrapRect.top}px`;
+          hl.style.left = `${r.left - wrapRect.left}px`;
+          hl.style.width = `${r.width}px`;
+          hl.style.height = `${r.height}px`;
+          const canHl = Boolean(hljs && language !== "text" && hljs.getLanguage(language));
+          hl.classList.toggle("ln-on", lineNumbers);
+          const gutter = hl.querySelector(".code-gutter") as HTMLElement;
+          const codeEl = hl.querySelector(".code-hl-pre code") as HTMLElement;
+          const hlPre = hl.querySelector(".code-hl-pre") as HTMLElement;
+          if (lineNumbers) {
+            const n = text.split("\n").length;
+            const nums = Array.from({ length: n }, (_, i) => i + 1).join("\n");
+            if (gutter.textContent !== nums) gutter.textContent = nums;
+          }
+          if (canHl && hljs) {
+            const cacheKey = `${language}\n${text}`;
+            let html = hlCache.get(cacheKey);
+            if (html === undefined) {
+              try {
+                html = hljs.highlight(text, { language }).value;
+              } catch {
+                html = text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+              }
+              if (hlCache.size > 200) hlCache.clear();
+              hlCache.set(cacheKey, html);
+            }
+            if (codeEl.dataset.src !== cacheKey) {
+              codeEl.dataset.src = cacheKey;
+              codeEl.innerHTML = html + "\n";
+            }
+          } else {
+            // 无高亮（纯文本/未加载）也垫一层原文：编辑器文字透明靠高亮层显形，
+            // CSS 用 :has(.code-hl) 统一驱动，不往 ProseMirror 节点上加 class（会被抹）
+            const plainKey = `plain\n${text}`;
+            if (codeEl.dataset.src !== plainKey) {
+              codeEl.dataset.src = plainKey;
+              codeEl.textContent = text + "\n";
+            }
+          }
+          hlPre.scrollLeft = content.scrollLeft;
+          gutter.scrollTop = content.scrollTop;
+          if (!content.dataset.xxScrollBound) {
+            content.dataset.xxScrollBound = "1";
+            content.addEventListener("scroll", schedule, { passive: true });
+          }
+          /* ---- 控件层：语言选择 / 行号 / 复制 ---- */
+          let overlay = layer.querySelector<HTMLElement>(`[data-for="${id}"]`);
           if (!overlay) {
             overlay = document.createElement("div");
             overlay.className = "code-overlay";
             overlay.dataset.for = id;
-            const lang = document.createElement("span");
-            lang.className = "code-lang";
+            const select = document.createElement("select");
+            select.className = "code-lang-select";
+            select.setAttribute("aria-label", "代码语言");
+            for (const lang of LANGS) {
+              const opt = document.createElement("option");
+              opt.value = lang;
+              opt.textContent = lang === "text" ? "纯文本" : lang;
+              select.appendChild(opt);
+            }
+            select.addEventListener("change", () => {
+              const block = editor.getBlock(id);
+              if (block) {
+                editor.updateBlock(block, {
+                  props: { language: select.value },
+                } as never);
+                editor.focus();
+                window.setTimeout(() => onChangeRef.current(editor.document), 80);
+              }
+            });
+            const lnBtn = document.createElement("button");
+            lnBtn.className = "code-copy code-ln-btn";
+            lnBtn.type = "button";
+            lnBtn.textContent = "行号";
+            lnBtn.title = "显示/隐藏行号";
+            lnBtn.addEventListener("click", () => {
+              lineNumbers = !lineNumbers;
+              localStorage.setItem("xx-code-line-numbers", lineNumbers ? "1" : "0");
+              schedule();
+            });
             const btn = document.createElement("button");
             btn.className = "code-copy";
             btn.type = "button";
@@ -490,17 +622,15 @@ export default function EditorPane({
                   window.setTimeout(() => (btn.textContent = "复制"), 1200);
                 });
             });
-            overlay.append(lang, btn);
+            overlay.append(select, lnBtn, btn);
             layer.appendChild(overlay);
           }
-          const info = infos.get(id);
-          const label =
-            info && info.language !== "text" ? info.language : "";
-          const langEl = overlay.querySelector(".code-lang");
-          if (langEl && langEl.textContent !== label) {
-            langEl.textContent = label;
+          const select = overlay.querySelector(
+            ".code-lang-select",
+          ) as HTMLSelectElement;
+          if (document.activeElement !== select && select.value !== language) {
+            select.value = LANGS.includes(language) ? language : "text";
           }
-          const r = content.getBoundingClientRect();
           overlay.style.top = `${r.top - wrapRect.top + 8}px`;
           overlay.style.right = `${wrapRect.right - r.right + 10}px`;
         });
@@ -509,6 +639,11 @@ export default function EditorPane({
         .forEach((o) => {
           if (!seen.has(o.dataset.for ?? "")) o.remove();
         });
+      hlLayer
+        .querySelectorAll<HTMLElement>(".code-hl")
+        .forEach((o) => {
+          if (!seen.has(o.dataset.hl ?? "")) o.remove();
+        });
     };
     const schedule = () => {
       if (!raf) raf = window.requestAnimationFrame(layout);
@@ -516,7 +651,7 @@ export default function EditorPane({
     layout();
     const editorEl = wrap.querySelector(".bn-editor");
     const mo = new MutationObserver(schedule);
-    if (editorEl) mo.observe(editorEl, { childList: true, subtree: true, characterData: true });
+    if (editorEl) mo.observe(editorEl, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class"] });
     window.addEventListener("resize", schedule);
     const onOver = (e: MouseEvent) => {
       const content = (e.target as HTMLElement).closest?.(
@@ -524,10 +659,7 @@ export default function EditorPane({
       ) as HTMLElement | null;
       const id = content?.closest<HTMLElement>("[data-id]")?.dataset.id;
       layer.querySelectorAll(".code-overlay").forEach((o) => {
-        o.classList.toggle(
-          "show",
-          (o as HTMLElement).dataset.for === id,
-        );
+        o.classList.toggle("show", (o as HTMLElement).dataset.for === id);
       });
     };
     wrap.addEventListener("mouseover", onOver);
@@ -536,6 +668,7 @@ export default function EditorPane({
       window.removeEventListener("resize", schedule);
       wrap.removeEventListener("mouseover", onOver);
       if (raf) window.cancelAnimationFrame(raf);
+      hlLayer.remove();
       layer.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -720,6 +853,18 @@ export default function EditorPane({
     });
   };
 
+  /** 行内公式：选区文字作初始 TeX，无选区时弹输入（轻量，不打断写作流）。 */
+  const insertInlineMath = () => {
+    const selected = editor.getSelectedText().trim();
+    const tex = window.prompt("LaTeX 公式", selected || "x^2 + y^2 = r^2");
+    if (tex === null || !tex.trim()) return;
+    editor.insertInlineContent([
+      { type: "mathInline", props: { tex: tex.trim() } },
+      " ",
+    ] as never);
+    editor.focus();
+  };
+
   const startAiSetup = () => {
     const { from } = editor.prosemirrorView.state.selection;
     setAiSession({ kind: "setup", anchor: selectionAnchor(from) });
@@ -885,6 +1030,17 @@ export default function EditorPane({
                   onNeedSetup={startAiSetup}
                 />
               )}
+              <button
+                key="mathInlineButton"
+                type="button"
+                className="bn-toolbar-btn"
+                title="行内公式（选区文字作 TeX）"
+                aria-label="行内公式"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={insertInlineMath}
+              >
+                <Sigma size={16} strokeWidth={1.8} />
+              </button>
               {getFormattingToolbarItems()}
             </FormattingToolbar>
           )}
@@ -906,6 +1062,41 @@ export default function EditorPane({
                       },
                     ]
                   : []),
+                {
+                  ...MATH_SLASH,
+                  onItemClick: () => {
+                    const block = editor.getTextCursorPosition().block;
+                    editor.insertBlocks(
+                      [{ type: "mathBlock", props: { tex: "" } } as never],
+                      block,
+                      "after",
+                    );
+                  },
+                },
+                {
+                  ...MERMAID_SLASH,
+                  onItemClick: () => {
+                    const block = editor.getTextCursorPosition().block;
+                    editor.insertBlocks(
+                      [
+                        {
+                          type: "mermaidBlock",
+                          props: { code: "" },
+                        } as never,
+                      ],
+                      block,
+                      "after",
+                    );
+                  },
+                },
+                {
+                  title: "行内公式",
+                  subtext: "在段落里插入 LaTeX 公式",
+                  group: "高级块",
+                  aliases: ["inline math", "行内公式"],
+                  icon: <Sigma size={16} strokeWidth={1.8} />,
+                  onItemClick: () => insertInlineMath(),
+                },
                 ...getDefaultReactSlashMenuItems(editor)
                 .map((item) => {
                   const mapped = SLASH_GROUP_OF.get(item.title);

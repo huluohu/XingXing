@@ -88,6 +88,13 @@ import {
 } from "./components/MobileChrome";
 import SearchPalette from "./components/SearchPalette";
 import { ClipDialog, QuickNoteDialog } from "./components/Clipper";
+import DiaryPanel, {
+  DIARY_TAG,
+  diaryDateKey,
+  diaryDateOf,
+  diaryTemplateBlocks,
+  diaryTitle,
+} from "./components/DiaryPanel";
 import DatabaseView from "./components/DatabaseView";
 import { contentToHtml } from "./io/markdown";
 import { BUILTIN_TEMPLATES, skillPageBlocks } from "./io/templates";
@@ -291,6 +298,7 @@ function MainApp() {
   const [clipInitialUrl, setClipInitialUrl] = useState("");
   const [clipAutoStart, setClipAutoStart] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
+  const [diaryOpen, setDiaryOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [railPanel, setRailPanel] = useState<RailPanel>(null);
@@ -1124,6 +1132,157 @@ function MainApp() {
     showToast("已移入回收站");
   };
 
+  /* ---------- P3a 日记与每日笔记 ---------- */
+
+  /** 日记归档父页（📔 + 标签「日记」标记，与收件箱同款收养逻辑）。 */
+  const ensureDiaryRoot = async (): Promise<PageMeta> => {
+    const existing = alivePages.find(
+      (pg) =>
+        pg.parentId === null &&
+        pg.kind === "page" &&
+        (pg.tags ?? []).includes(DIARY_TAG) &&
+        diaryDateOf(pg) === null,
+    );
+    if (existing) return existing;
+    if (!workspace) throw new Error("工作区还没准备好");
+    const page = await storage.createPage({
+      workspaceId: workspace.id,
+      parentId: null,
+      title: "日记",
+    });
+    const patch = { icon: "📔", tags: [DIARY_TAG] };
+    await storage.updatePage(page.id, patch);
+    const root = { ...page, ...patch };
+    setPages((prev) =>
+      prev.some((pg) => pg.id === root.id)
+        ? prev.map((pg) => (pg.id === root.id ? root : pg))
+        : [...prev, root],
+    );
+    return root;
+  };
+
+  /** 打开某日日记：不存在则按「日记 → 年月 → 日记页」归档创建并预填模板。 */
+  const openDiaryDate = async (key: string): Promise<PageMeta> => {
+    const existing = alivePages.find(
+      (pg) =>
+        pg.kind === "page" &&
+        (pg.tags ?? []).includes(DIARY_TAG) &&
+        diaryDateOf(pg) === key,
+    );
+    if (existing) {
+      setSelectedId(existing.id);
+      setDrawerOpen(false);
+      return existing;
+    }
+    if (!workspace) throw new Error("工作区还没准备好");
+    const root = await ensureDiaryRoot();
+    const [year, month] = key.split("-");
+    const monthTitle = `${year}年${Number(month)}月`;
+    let monthPage = alivePages.find(
+      (pg) => pg.parentId === root.id && pg.title === monthTitle,
+    );
+    const created: PageMeta[] = [];
+    if (!monthPage) {
+      monthPage = await storage.createPage({
+        workspaceId: workspace.id,
+        parentId: root.id,
+        title: monthTitle,
+      });
+      created.push(monthPage);
+    }
+    const page = await storage.createPage({
+      workspaceId: workspace.id,
+      parentId: monthPage.id,
+      title: diaryTitle(key),
+    });
+    const patch = { icon: "📔", tags: [DIARY_TAG, key] };
+    await storage.updatePage(page.id, patch);
+    await storage.savePageDoc({
+      pageId: page.id,
+      content: diaryTemplateBlocks(key),
+      yjsState: null,
+      updatedAt: Date.now(),
+    });
+    const diary = { ...page, ...patch };
+    setPages((prev) => {
+      const ids = new Set(prev.map((pg) => pg.id));
+      return [
+        ...prev,
+        ...created.filter((pg) => !ids.has(pg.id)),
+        ...(ids.has(diary.id) ? [] : [diary]),
+      ];
+    });
+    setSelectedId(diary.id);
+    setDrawerOpen(false);
+    return diary;
+  };
+
+  /** 心情/习惯打卡：tags 前缀存储，心情单选互斥。 */
+  const toggleDiaryTag = (
+    page: PageMeta,
+    tag: string,
+    exclusivePrefix?: string,
+  ) => {
+    const current = page.tags ?? [];
+    const next = current.includes(tag)
+      ? current.filter((t) => t !== tag)
+      : [
+          ...current.filter(
+            (t) => !exclusivePrefix || !t.startsWith(exclusivePrefix),
+          ),
+          tag,
+        ];
+    void storage.updatePage(page.id, { tags: next });
+    setPages((prev) =>
+      prev.map((pg) => (pg.id === page.id ? { ...pg, tags: next } : pg)),
+    );
+  };
+
+  /** 快速记录直达今日日记：时间戳段落追加到日记末尾。 */
+  const appendToTodayDiary = async (text: string) => {
+    const key = diaryDateKey(new Date());
+    await flushDoc();
+    const diary = await openDiaryDate(key);
+    const doc = await storage.getPageDoc(diary.id);
+    const blocks = Array.isArray(doc?.content) ? [...doc.content] : [];
+    const stamp = new Date().toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+    const now = Date.now();
+    blocks.push(
+      {
+        id: `diary-quick-stamp-${now}`,
+        type: "quote",
+        props: {},
+        content: [{ type: "text", text: `🕐 ${stamp} 速记`, styles: {} }],
+        children: [],
+      },
+      ...text.split("\n").map((line, i) => ({
+        id: `diary-quick-${now}-${i}`,
+        type: "paragraph",
+        props: {},
+        content: [{ type: "text", text: line, styles: {} }],
+        children: [],
+      })),
+    );
+    await storage.savePageDoc({
+      pageId: diary.id,
+      content: blocks,
+      yjsState: doc?.yjsState ?? null,
+      updatedAt: now,
+    });
+    // 日记页若已打开，通知编辑器整页替换（CRDT 操作，联机同步）
+    window.dispatchEvent(
+      new CustomEvent("xx-restore-doc", {
+        detail: { pageId: diary.id, content: blocks },
+      }),
+    );
+    setDocContent(blocks);
+    showToast("已追加到今日日记");
+  };
+
   /* ---------- M1c 导入导出 / 版本 / 模板 ---------- */
 
   const doExportPage = async (format: "md" | "html") => {
@@ -1478,6 +1637,19 @@ function MainApp() {
             {inboxEntries.length > 0 && (
               <span className="nav-count">{inboxEntries.length}</span>
             )}
+          </button>
+          <button
+            className="nav-row"
+            aria-label="日记"
+            title="日记与每日笔记"
+            data-testid="nav-diary"
+            onClick={() => {
+              setDiaryOpen(true);
+              setDrawerOpen(false);
+            }}
+          >
+            <Calendar size={17} strokeWidth={1.8} />
+            <span className="nav-label">日记</span>
           </button>
           {aiCfg.enabled && (
             <button
@@ -2583,8 +2755,19 @@ function MainApp() {
       {quickOpen && (
         <QuickNoteDialog
           onSave={saveQuickNote}
+          onSaveToDiary={appendToTodayDiary}
           onOpenInbox={() => void openInbox()}
           onClose={() => setQuickOpen(false)}
+        />
+      )}
+      {diaryOpen && (
+        <DiaryPanel
+          pages={alivePages}
+          onOpenDate={async (key) => {
+            await openDiaryDate(key);
+          }}
+          onToggleTag={toggleDiaryTag}
+          onClose={() => setDiaryOpen(false)}
         />
       )}
 

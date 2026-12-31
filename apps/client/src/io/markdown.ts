@@ -34,6 +34,9 @@ function inlineMd(content: unknown, opts: ExportOptions): string {
       const pageId = (o.props as Record<string, unknown> | undefined)?.pageId;
       const title = typeof pageId === "string" ? opts.pageTitle(pageId) : null;
       out += title ? `[[${title}]]` : "[[已删除页面]]";
+    } else if (o.type === "mathInline") {
+      const tex = (o.props as Record<string, unknown> | undefined)?.tex;
+      out += `$${String(tex ?? "")}$`;
     } else if (o.type === "link") {
       const text = inlineMd(o.content, opts);
       out += `[${text}](${String(o.href ?? "")})`;
@@ -75,6 +78,9 @@ function inlineHtml(content: unknown, opts: ExportOptions): string {
       out += title
         ? `<span class="page-link">📄 ${escHtml(title)}</span>`
         : `<span class="page-link dead">已删除页面</span>`;
+    } else if (o.type === "mathInline") {
+      const tex = (o.props as Record<string, unknown> | undefined)?.tex;
+      out += `<span class="math-inline">$${escHtml(String(tex ?? ""))}$</span>`;
     } else if (o.type === "link") {
       out += `<a href="${escHtml(String(o.href ?? ""))}">${inlineHtml(o.content, opts)}</a>`;
     } else if (typeof o.text === "string") {
@@ -158,6 +164,12 @@ function blocksMd(blocks: Block[], opts: ExportOptions, depth: number): string[]
         lines.push("```" + lang, code, "```", "");
         break;
       }
+      case "mathBlock":
+        lines.push("$$", String(props.tex ?? ""), "$$", "");
+        break;
+      case "mermaidBlock":
+        lines.push("```mermaid", String(props.code ?? ""), "```", "");
+        break;
       case "divider":
         lines.push("---", "");
         break;
@@ -266,6 +278,12 @@ function blocksHtml(blocks: Block[], opts: ExportOptions): string {
       case "codeBlock":
         out += `<pre><code>${escHtml(inlineMd(block.content, opts))}</code></pre>\n`;
         break;
+      case "mathBlock":
+        out += `<div class="math-block">$$${escHtml(String(props.tex ?? ""))}$$</div>\n`;
+        break;
+      case "mermaidBlock":
+        out += `<pre><code class="language-mermaid">${escHtml(String(props.code ?? ""))}</code></pre>\n`;
+        break;
       case "divider":
         out += "<hr>\n";
         break;
@@ -368,7 +386,7 @@ export function parseInline(
     if (t) out.push({ type: "text", text: t, styles });
   };
   const re =
-    /\[\[([^\]]+)\]\]|\[([^\]]*)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*]+)\*|`([^`]+)`|~~([^~]+)~~/g;
+    /\[\[([^\]]+)\]\]|\[([^\]]*)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*]+)\*|`([^`]+)`|~~([^~]+)~~|\$([^$\n]+)\$/g;
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
@@ -391,6 +409,8 @@ export function parseInline(
       push(m[7], { code: true });
     } else if (m[8] !== undefined) {
       push(m[8], { strike: true });
+    } else if (m[9] !== undefined) {
+      out.push({ type: "mathInline", props: { tex: m[9].trim() } });
     }
     last = m.index + m[0].length;
   }
@@ -450,12 +470,31 @@ export function parseMarkdown(
         code.push(lines[i]);
         i += 1;
       }
-      addBlock(
-        mkBlock("codeBlock", [{ type: "text", text: code.join("\n"), styles: {} }], {
-          language: fence[1] || "text",
-        }),
-        null,
-      );
+      if (fence[1] === "mermaid") {
+        addBlock(mkBlock("mermaidBlock", undefined, { code: code.join("\n") }), null);
+      } else {
+        addBlock(
+          mkBlock("codeBlock", [{ type: "text", text: code.join("\n"), styles: {} }], {
+            language: fence[1] || "text",
+          }),
+          null,
+        );
+      }
+      continue;
+    }
+
+    if (trimmed === "$$" || /^\$\$.+\$\$$/.test(trimmed)) {
+      const texLines: string[] = [];
+      if (trimmed !== "$$") {
+        texLines.push(trimmed.slice(2, -2).trim());
+      } else {
+        i += 1;
+        while (i < lines.length && lines[i].trim() !== "$$") {
+          texLines.push(lines[i]);
+          i += 1;
+        }
+      }
+      addBlock(mkBlock("mathBlock", undefined, { tex: texLines.join("\n") }), null);
       continue;
     }
 

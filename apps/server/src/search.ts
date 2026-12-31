@@ -57,6 +57,10 @@ function inlineText(content: unknown): string {
     if (!item || typeof item !== "object") continue;
     const o = item as Record<string, unknown>;
     if (o.type === "pageLink") out += LINK_PLACEHOLDER;
+    else if (o.type === "mathInline") {
+      const tex = (o.props as Record<string, unknown> | undefined)?.tex;
+      if (typeof tex === "string") out += tex;
+    }
     else if (typeof o.text === "string") out += o.text;
     else if (Array.isArray(o.content)) out += inlineText(o.content);
   }
@@ -64,6 +68,10 @@ function inlineText(content: unknown): string {
 }
 
 function blockText(block: Record<string, unknown>): string {
+  // 公式/Mermaid 块源码进索引（P3a）
+  const props = (block.props ?? {}) as Record<string, unknown>;
+  if (block.type === "mathBlock" && typeof props.tex === "string") return props.tex;
+  if (block.type === "mermaidBlock" && typeof props.code === "string") return props.code;
   const content = block.content;
   if (Array.isArray(content)) return inlineText(content);
   if (content && typeof content === "object") {

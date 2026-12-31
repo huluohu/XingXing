@@ -94,6 +94,11 @@ export function extractText(content: unknown): string {
     if (node && typeof node === "object") {
       const o = node as Record<string, unknown>;
       if (typeof o.text === "string") return o.text;
+      // 行内公式源码进索引（P3a）
+      if (o.type === "mathInline") {
+        const tex = (o.props as Record<string, unknown> | undefined)?.tex;
+        return typeof tex === "string" ? tex : "";
+      }
       if (o.content) return inlineText(o.content);
       if (o.rows) return inlineText(o.rows);
       if (o.cells) {
@@ -109,7 +114,11 @@ export function extractText(content: unknown): string {
     for (const b of list) {
       if (!b || typeof b !== "object") continue;
       const o = b as Record<string, unknown>;
-      const text = inlineText(o.content).trim();
+      let text = inlineText(o.content).trim();
+      // 公式/Mermaid 块源码进索引（P3a）
+      const props = (o.props ?? {}) as Record<string, unknown>;
+      if (o.type === "mathBlock" && typeof props.tex === "string") text = props.tex;
+      if (o.type === "mermaidBlock" && typeof props.code === "string") text = props.code;
       if (text) lines.push(text);
       if (o.children) walk(o.children);
     }

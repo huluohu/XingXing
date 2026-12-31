@@ -33,6 +33,9 @@ function inlineMd(content: unknown, opts: MdOptions): string {
       const pageId = (o.props as Record<string, unknown> | undefined)?.pageId;
       const title = typeof pageId === "string" ? opts.pageTitle(pageId) : null;
       out += title ? `[[${title}]]` : "[[已删除页面]]";
+    } else if (o.type === "mathInline") {
+      const tex = (o.props as Record<string, unknown> | undefined)?.tex;
+      out += `$${String(tex ?? "")}$`;
     } else if (o.type === "link") {
       out += `[${inlineMd(o.content, opts)}](${String(o.href ?? "")})`;
     } else if (typeof o.text === "string") {
@@ -109,6 +112,12 @@ function blocksMd(blocks: Block[], opts: MdOptions, depth: number): string[] {
         lines.push("```" + lang, inlineMd(block.content, opts), "```", "");
         break;
       }
+      case "mathBlock":
+        lines.push("$$", String(props.tex ?? ""), "$$", "");
+        break;
+      case "mermaidBlock":
+        lines.push("```mermaid", String(props.code ?? ""), "```", "");
+        break;
       case "divider":
         lines.push("---", "");
         break;

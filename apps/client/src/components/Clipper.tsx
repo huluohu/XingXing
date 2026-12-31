@@ -182,9 +182,12 @@ export function ClipDialog(props: {
 
 export function QuickNoteDialog(props: {
   onSave: (text: string) => Promise<void>;
+  /** 追加到今日日记（P3a）；不传则只有收件箱目标。 */
+  onSaveToDiary?: (text: string) => Promise<void>;
   onOpenInbox: () => void;
   onClose: () => void;
 }) {
+  const [target, setTarget] = useState<"inbox" | "diary">("inbox");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [savedCount, setSavedCount] = useState(0);
@@ -201,7 +204,11 @@ export function QuickNoteDialog(props: {
     setBusy(true);
     setError(null);
     try {
-      await props.onSave(value);
+      if (target === "diary" && props.onSaveToDiary) {
+        await props.onSaveToDiary(value);
+      } else {
+        await props.onSave(value);
+      }
       setText("");
       setSavedCount((v) => v + 1);
       inputRef.current?.focus();
@@ -232,7 +239,7 @@ export function QuickNoteDialog(props: {
           ref={inputRef}
           className="clip-url-input"
           aria-label="速记内容"
-          placeholder="想到什么写什么，回车存入收件箱…"
+          placeholder={target === "diary" ? "写一句，追加到今日日记…" : "想到什么写什么，回车存入收件箱…"}
           value={text}
           disabled={busy}
           onChange={(e) => setText(e.target.value)}
@@ -249,9 +256,29 @@ export function QuickNoteDialog(props: {
         <div className="quick-foot">
           <span className="quick-hint">
             {savedCount > 0
-              ? `已存 ${savedCount} 条到收件箱，可继续写`
+              ? `已存 ${savedCount} 条，可继续写`
               : "回车即存，不用想标题和分类"}
           </span>
+          {props.onSaveToDiary && (
+            <span className="quick-target" role="group" aria-label="速记去向">
+              <button
+                type="button"
+                className={"quick-target-btn" + (target === "inbox" ? " on" : "")}
+                aria-pressed={target === "inbox"}
+                onClick={() => setTarget("inbox")}
+              >
+                收件箱
+              </button>
+              <button
+                type="button"
+                className={"quick-target-btn" + (target === "diary" ? " on" : "")}
+                aria-pressed={target === "diary"}
+                onClick={() => setTarget("diary")}
+              >
+                今日日记
+              </button>
+            </span>
+          )}
           <span className="quick-actions">
             <button
               className="ghost-btn small"
@@ -267,7 +294,7 @@ export function QuickNoteDialog(props: {
               disabled={busy || !text.trim()}
               onClick={() => void submit()}
             >
-              存入收件箱
+              {target === "diary" ? "追加到日记" : "存入收件箱"}
             </button>
           </span>
         </div>
