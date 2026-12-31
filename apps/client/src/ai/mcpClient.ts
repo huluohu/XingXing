@@ -120,7 +120,7 @@ function initializeMessage(id: number): Record<string, unknown> {
     params: {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: "xingxing", version: "0.1.1" },
+      clientInfo: { name: "xingxing", version: "0.1.2" },
     },
   };
 }
