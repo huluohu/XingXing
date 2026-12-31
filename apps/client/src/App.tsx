@@ -31,6 +31,7 @@ import {
   MessagesSquare,
   MoreHorizontal,
   Palette,
+  Presentation,
   Cloud,
   Settings,
   Lock,
@@ -99,6 +100,8 @@ import DiaryPanel, {
 import DatabaseView from "./components/DatabaseView";
 // PDF 阅读器懒加载：pdf.js 分包不进首屏，打开 PDF 页才载
 const PdfViewer = lazy(() => import("./components/PdfViewer"));
+// 白板懒加载：打开白板页才载
+const Whiteboard = lazy(() => import("./components/Whiteboard"));
 import { contentToHtml } from "./io/markdown";
 import { BUILTIN_TEMPLATES, skillPageBlocks } from "./io/templates";
 import {
@@ -918,6 +921,16 @@ function MainApp() {
   };
 
   /** 技能页（kind=skill）：SKILL.md 骨架预填，编辑器照常编辑；执行宿主二期。 */
+  const createWhiteboard = async () => {
+    if (!workspace) return;
+    const page = await storage.createPage({
+      workspaceId: workspace.id, parentId: null, kind: "whiteboard", title: "未命名白板",
+    });
+    setPages((prev) => [...prev, page]);
+    setSelectedId(page.id);
+    setDrawerOpen(false);
+  };
+
   const createSkillPage = async () => {
     if (!workspace) return;
     const page = await storage.createPage({
@@ -1801,6 +1814,9 @@ function MainApp() {
           <button className="foot-row" onClick={() => void createDatabase()}>
             <Database size={16} strokeWidth={1.8} /> 新建数据库
           </button>
+          <button className="foot-row" data-testid="nav-new-whiteboard" onClick={() => void createWhiteboard()}>
+            <Presentation size={16} strokeWidth={1.8} /> 新建白板
+          </button>
           <button className="foot-row" onClick={() => void createSkillPage()}>
             <Sparkles size={16} strokeWidth={1.8} /> 新建技能页
           </button>
@@ -2064,7 +2080,7 @@ function MainApp() {
                 "editor-wrap" +
                 (selected.cover ? " has-cover" : "") +
                 (selected.icon ? " has-icon" : "") +
-                (selected.kind === "database" || selected.kind === "pdf" ? " db-wrap" : "")
+                (selected.kind === "database" || selected.kind === "pdf" || selected.kind === "whiteboard" ? " db-wrap" : "")
               }
             >
               <div className="title-controls">
@@ -2134,7 +2150,20 @@ function MainApp() {
                   }
                 }}
               />
-              {selected.kind === "pdf" ? (
+              {selected.kind === "whiteboard" ? (
+                <Suspense fallback={<div className="pdf-loading">正在载入白板…</div>}>
+                  <Whiteboard
+                    key={selected.id}
+                    page={selected}
+                    pages={pages}
+                    storage={storage}
+                    editable={selected.access !== "view"}
+                    session={serverSession && linkedStorage ? serverSession : null}
+                    onOpenPage={(id) => { setSelectedId(id); setDrawerOpen(false); }}
+                    showToast={showToast}
+                  />
+                </Suspense>
+              ) : selected.kind === "pdf" ? (
                 <Suspense fallback={<div className="pdf-loading">正在载入阅读器…</div>}>
                   <PdfViewer
                     key={selected.id}

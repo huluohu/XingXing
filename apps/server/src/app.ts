@@ -30,6 +30,7 @@ import type {
   PageVersion,
   PageVersionMeta,
   PdfAnnotation,
+  BoardElement,
   SearchHit,
   Workspace,
 } from "@xingxing/core";
@@ -1371,7 +1372,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const parentId = optStr(b, "parentId", 100) ?? null;
     const title = (optStr(b, "title", 1000) ?? "") as string;
     const kind = (b.kind as string) ?? "page";
-    if (kind !== "page" && kind !== "database" && kind !== "skill" && kind !== "pdf") {
+    if (kind !== "page" && kind !== "database" && kind !== "skill" && kind !== "pdf" && kind !== "whiteboard") {
       throw bad("页面种类不合法");
     }
     if (parentId) {
@@ -2037,6 +2038,81 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     return { ok: true };
   });
 
+  /* ---------- 白板画布（P3c）：元素增量 upsert，权限与页面一致 ---------- */
+  const BOARD_TYPES = new Set(["text","page","rect","ellipse","diamond","connector","freehand","image"]);
+  function mapBoardElement(r: Row): BoardElement {
+    const props = asJson(r.props, {}) as Record<string, unknown>;
+    return {
+      id: r.id as string, pageId: r.page_id as string,
+      type: r.type as BoardElement["type"],
+      x: Number(r.x), y: Number(r.y), w: Number(r.w), h: Number(r.h), z: Number(r.z),
+      ...(props as Partial<BoardElement>),
+      createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+    };
+  }
+  app.get("/api/pages/:id/board", async (req) => {
+    const { id } = req.params as { id: string };
+    await requirePageRole(req, id, "viewer");
+    const q = req.query as Record<string, string>;
+    const limit = Math.min(Math.max(parseInt(q.limit ?? "0", 10) || 0, 0), 5000);
+    const offset = Math.max(parseInt(q.offset ?? "0", 10) || 0, 0);
+    const rows = limit
+      ? await db.query<Row>("SELECT * FROM board_elements WHERE page_id=$1 ORDER BY z, created_at LIMIT $2 OFFSET $3", [id, limit, offset])
+      : await db.query<Row>("SELECT * FROM board_elements WHERE page_id=$1 ORDER BY z, created_at", [id]);
+    return { elements: rows.map(mapBoardElement) };
+  });
+  app.put("/api/pages/:id/board/elements", async (req) => {
+    const { id } = req.params as { id: string };
+    const page = await requirePageRole(req, id, "member");
+    const b = body(req);
+    const els = Array.isArray(b.elements) ? b.elements.slice(0, 2000) : [];
+    const t = now();
+    await db.tx(async (tx) => {
+      for (const raw of els) {
+        const e = raw as Record<string, unknown>;
+        const elId = typeof e.id === "string" && e.id.length <= 100 ? e.id : null;
+        const type = typeof e.type === "string" && BOARD_TYPES.has(e.type) ? e.type : null;
+        if (!elId || !type) throw bad("白板元素不合法");
+        const num = (k: string) => {
+          const v = Number(e[k]);
+          if (!Number.isFinite(v) || Math.abs(v) > 1e7) throw bad("白板元素坐标不合法");
+          return v;
+        };
+        const props: Record<string, unknown> = {};
+        for (const k of ["text","pageRefId","fromId","toId","color","fill","src"]) {
+          if (typeof e[k] === "string") props[k] = (e[k] as string).slice(0, k === "src" ? 2_000_000 : 20000);
+        }
+        if (Array.isArray(e.points)) {
+          props.points = e.points.slice(0, 5000).filter(
+            (pt) => Array.isArray(pt) && pt.length === 2 && pt.every((n) => typeof n === "number" && Number.isFinite(n)),
+          );
+        }
+        await tx.query(
+          `INSERT INTO board_elements(id,page_id,type,x,y,w,h,z,props,created_at,updated_at)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)
+           ON CONFLICT(id) DO UPDATE SET type=EXCLUDED.type,x=EXCLUDED.x,y=EXCLUDED.y,
+             w=EXCLUDED.w,h=EXCLUDED.h,z=EXCLUDED.z,props=EXCLUDED.props,updated_at=EXCLUDED.updated_at
+           WHERE board_elements.page_id=EXCLUDED.page_id`,
+          [elId, id, type, num("x"), num("y"), num("w"), num("h"), num("z"),
+           JSON.stringify(props), Number(e.createdAt) || t, t],
+        );
+      }
+    });
+    emit(req, page.workspace_id as string, "board", id);
+    return { ok: true, count: els.length };
+  });
+  app.delete("/api/pages/:id/board/elements", async (req) => {
+    const { id } = req.params as { id: string };
+    const page = await requirePageRole(req, id, "member");
+    const b = body(req);
+    const ids = (Array.isArray(b.ids) ? b.ids : []).filter((v) => typeof v === "string").slice(0, 2000);
+    if (ids.length) {
+      await db.query("DELETE FROM board_elements WHERE page_id=$1 AND id = ANY($2)", [id, ids]);
+    }
+    emit(req, page.workspace_id as string, "board", id);
+    return { ok: true };
+  });
+
   app.post("/api/workspaces/:id/attachments", async (req, reply) => {
     const { id } = req.params as { id: string };
     await requireRole(req, id, "member");
@@ -2476,6 +2552,22 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
                 JSON.stringify(v.content ?? []),
                 Number(v.createdAt ?? t),
               ],
+            );
+          }
+          const boardEls = Array.isArray(entry.boardElements) ? (entry.boardElements as Row[]) : [];
+          for (const e of boardEls.slice(0, 5000)) {
+            if (typeof e.id !== "string" || typeof e.type !== "string") continue;
+            const props: Record<string, unknown> = {};
+            for (const k of ["text","pageRefId","fromId","toId","color","fill","src"]) {
+              if (typeof e[k] === "string") props[k] = e[k];
+            }
+            if (Array.isArray(e.points)) props.points = e.points;
+            await tx.query(
+              `INSERT INTO board_elements(id,page_id,type,x,y,w,h,z,props,created_at,updated_at)
+               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11) ON CONFLICT(id) DO NOTHING`,
+              [e.id, targetId, e.type, Number(e.x)||0, Number(e.y)||0, Number(e.w)||0,
+               Number(e.h)||0, Number(e.z)||0, JSON.stringify(props),
+               Number(e.createdAt)||t, Number(e.updatedAt)||t],
             );
           }
           await refreshLinks(tx, targetId, content);

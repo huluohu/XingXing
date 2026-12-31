@@ -311,6 +311,27 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate v8: {e}"))?;
     }
+    if version < 9 {
+        conn.execute_batch(
+            "BEGIN;
+             -- P3c 白板：元素一行一条增量存储
+             CREATE TABLE board_elements (
+                 id TEXT PRIMARY KEY,
+                 page_id TEXT NOT NULL REFERENCES pages(id),
+                 type TEXT NOT NULL,
+                 x REAL NOT NULL DEFAULT 0, y REAL NOT NULL DEFAULT 0,
+                 w REAL NOT NULL DEFAULT 0, h REAL NOT NULL DEFAULT 0,
+                 z REAL NOT NULL DEFAULT 0,
+                 props_json TEXT NOT NULL DEFAULT '{}',
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE INDEX idx_board_elements_page ON board_elements(page_id, z, created_at);
+             PRAGMA user_version = 9;
+             COMMIT;",
+        )
+        .map_err(|e| format!("migrate v9: {e}"))?;
+    }
     Ok(())
 }
 

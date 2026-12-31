@@ -17,6 +17,7 @@ import type {
   PageVersionMeta,
   PdfAnnotation,
   CreateAnnotationInput,
+  BoardElement,
   SearchHit,
   Storage,
   Workspace,
@@ -275,6 +276,15 @@ export class TauriStorage implements Storage {
   }
   async deleteAnnotation(pageId: string, id: string): Promise<void> {
     await invoke("delete_annotation", { pageId, id });
+  }
+  async listBoardElements(pageId: string, opts?: { offset?: number; limit?: number }): Promise<BoardElement[]> {
+    return invoke("list_board_elements", { pageId, offset: opts?.offset ?? null, limit: opts?.limit ?? null });
+  }
+  async upsertBoardElements(pageId: string, elements: BoardElement[]): Promise<void> {
+    await invoke("upsert_board_elements", { pageId, elements });
+  }
+  async deleteBoardElements(pageId: string, ids: string[]): Promise<void> {
+    await invoke("delete_board_elements", { pageId, ids });
   }
 
   async searchPages(query: string, limit = 20): Promise<SearchHit[]> {

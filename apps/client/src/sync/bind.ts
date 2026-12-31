@@ -72,8 +72,12 @@ export async function collectLocalWorkspace(local: IdbStorage) {
       if (v) versions.push(v);
     }
     const comments = await local.listComments(meta.id).catch(() => []);
+    const boardElements = meta.kind === "whiteboard"
+      ? await local.listBoardElements(meta.id).catch(() => [])
+      : [];
     entries.push({
       comments,
+      boardElements,
       meta,
       content,
       yjsState,

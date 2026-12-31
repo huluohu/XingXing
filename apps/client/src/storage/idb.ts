@@ -17,6 +17,7 @@ import {
   type PageTemplate,
   type PdfAnnotation,
   type CreateAnnotationInput,
+  type BoardElement,
   type PageVersion,
   type PageVersionMeta,
   type SearchHit,
@@ -95,7 +96,7 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  * - 首次建索引走 Web Worker 全量算，主线程只写库；之后保存/改名/删除增量更新单页。
  */
 const DB_NAME = "xingxing";
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 
 interface TermRecord {
   term: string;
@@ -155,6 +156,11 @@ export class IdbStorage implements Storage {
           db.createObjectStore("attachments", { keyPath: "id" });
           const anns = db.createObjectStore("pdf_annotations", { keyPath: "id" });
           anns.createIndex("by-page", "pageId");
+        }
+        if (oldVersion < 8) {
+          // 白板（P3c）：元素一行一条增量存储，按页索引
+          const board = db.createObjectStore("board_elements", { keyPath: "id" });
+          board.createIndex("by-page", "pageId");
         }
         if (oldVersion < 3) {
           // 双链关系表：source 页正文引用 target 页（保存时提取维护）
@@ -992,6 +998,33 @@ export class IdbStorage implements Storage {
     const keys = await store.index("by-page").getAllKeys(pageId);
     for (const k of keys) void store.delete(k);
     for (const a of anns) void store.put(a);
+    await tx.done;
+  }
+
+  /* ---------- 白板（P3c）：元素增量存储 ---------- */
+  async listBoardElements(pageId: string, opts?: { offset?: number; limit?: number }): Promise<BoardElement[]> {
+    const rows = (await this.store.getAllFromIndex("board_elements", "by-page", pageId)) as BoardElement[];
+    rows.sort((a, b) => a.z - b.z || a.createdAt - b.createdAt);
+    const off = opts?.offset ?? 0;
+    return opts?.limit ? rows.slice(off, off + opts.limit) : rows.slice(off);
+  }
+  async upsertBoardElements(_pageId: string, elements: BoardElement[]): Promise<void> {
+    const tx = this.store.transaction("board_elements", "readwrite");
+    for (const el of elements) void tx.store.put(el);
+    await tx.done;
+  }
+  async deleteBoardElements(_pageId: string, ids: string[]): Promise<void> {
+    const tx = this.store.transaction("board_elements", "readwrite");
+    for (const id of ids) void tx.store.delete(id);
+    await tx.done;
+  }
+  /** 联机镜像白板元素（整页覆盖，解绑不丢）。 */
+  async mirrorBoardElements(pageId: string, els: BoardElement[]): Promise<void> {
+    const tx = this.store.transaction("board_elements", "readwrite");
+    const store = tx.objectStore("board_elements");
+    const keys = await store.index("by-page").getAllKeys(pageId);
+    for (const k of keys) void store.delete(k);
+    for (const el of els) void store.put(el);
     await tx.done;
   }
 

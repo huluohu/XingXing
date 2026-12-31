@@ -19,6 +19,7 @@ import type {
   PageVersionMeta,
   PdfAnnotation,
   CreateAnnotationInput,
+  BoardElement,
   SearchHit,
   Storage,
   Workspace,
@@ -577,5 +578,18 @@ export class ApiStorage implements Storage {
   }
   async deleteAnnotation(pageId: string, id: string): Promise<void> {
     await this.request("DELETE", `/api/pages/${pageId}/annotations/${id}`);
+  }
+
+  /* ---------- 白板（P3c） ---------- */
+  async listBoardElements(pageId: string, opts?: { offset?: number; limit?: number }): Promise<BoardElement[]> {
+    const q = opts?.limit ? `?offset=${opts.offset ?? 0}&limit=${opts.limit}` : "";
+    const { elements } = await this.request<{ elements: BoardElement[] }>("GET", `/api/pages/${pageId}/board${q}`);
+    return elements;
+  }
+  async upsertBoardElements(pageId: string, elements: BoardElement[]): Promise<void> {
+    await this.request("PUT", `/api/pages/${pageId}/board/elements`, { elements });
+  }
+  async deleteBoardElements(pageId: string, ids: string[]): Promise<void> {
+    await this.request("DELETE", `/api/pages/${pageId}/board/elements`, { ids });
   }
 }

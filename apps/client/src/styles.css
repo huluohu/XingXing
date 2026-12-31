@@ -6452,3 +6452,40 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   .pdf-body { position: relative; }
   .pdf-page-num { display: none; }
 }
+
+/* ---------- 白板画布（P3c） ---------- */
+.wb-root { position: relative; height: calc(100dvh - 210px); min-height: 420px; border: 1px solid var(--xx-border); border-radius: var(--xx-radius); overflow: hidden; background: var(--xx-bg-editor); margin-top: 10px; }
+.wb-svg { display: block; background: var(--xx-bg-editor); }
+.wb-toolbar { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 2px; padding: 5px 7px; background: var(--xx-bg-raised); border: 1px solid var(--xx-border); border-radius: 12px; box-shadow: 0 4px 18px rgba(0,0,0,.13); max-width: calc(100% - 16px); overflow-x: auto; }
+.wb-tool { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border: 0; border-radius: 8px; background: transparent; color: var(--xx-ink-soft); cursor: pointer; }
+.wb-tool:hover { background: var(--xx-hover); color: var(--xx-ink); }
+.wb-tool.on { background: rgba(214,58,42,.12); color: var(--xx-cinnabar); }
+.wb-tool:disabled { opacity: .35; cursor: default; }
+.wb-sep { width: 1px; height: 20px; background: var(--xx-border); margin: 0 4px; flex: none; }
+.wb-alignbar, .wb-colorbar { position: absolute; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 2px; padding: 4px 6px; background: var(--xx-bg-raised); border: 1px solid var(--xx-border); border-radius: 10px; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
+.wb-alignbar { top: 58px; }
+.wb-colorbar { bottom: 46px; }
+.wb-alignbar button { display: inline-flex; width: 30px; height: 30px; align-items: center; justify-content: center; border: 0; border-radius: 7px; background: transparent; color: var(--xx-ink-soft); cursor: pointer; }
+.wb-alignbar button:hover { background: var(--xx-hover); }
+.wb-sel-count { font-size: 12px; color: var(--xx-ink-faint); padding: 0 6px; }
+.wb-color { width: 20px; height: 20px; border-radius: 50%; border: 2px solid rgba(0,0,0,.15); cursor: pointer; padding: 0; margin: 2px; }
+.wb-color.fill { border-radius: 6px; }
+.wb-zoombar { position: absolute; left: 10px; bottom: 10px; z-index: 20; display: flex; align-items: center; gap: 2px; padding: 4px 6px; background: var(--xx-bg-raised); border: 1px solid var(--xx-border); border-radius: 10px; box-shadow: 0 3px 12px rgba(0,0,0,.1); font-size: 12px; color: var(--xx-ink-faint); }
+.wb-zoombar button { display: inline-flex; width: 28px; height: 28px; align-items: center; justify-content: center; border: 0; border-radius: 7px; background: transparent; color: var(--xx-ink-soft); cursor: pointer; }
+.wb-zoombar button:hover { background: var(--xx-hover); }
+.wb-minimap { position: absolute; right: 10px; bottom: 10px; z-index: 20; background: var(--xx-bg-raised); border: 1px solid var(--xx-border); border-radius: 10px; box-shadow: 0 3px 12px rgba(0,0,0,.1); cursor: pointer; }
+.wb-editor { position: absolute; z-index: 30; border: 2px solid var(--xx-cinnabar); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 14px; line-height: 1.5; resize: none; background: #fff8e1; color: #37352f; outline: none; }
+.wb-picker { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); z-index: 40; width: min(360px, calc(100% - 24px)); background: var(--xx-bg-raised); border: 1px solid var(--xx-border-strong); border-radius: 12px; box-shadow: 0 10px 32px rgba(0,0,0,.2); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.wb-picker-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 14px; }
+.wb-picker-head button { border: 0; background: transparent; cursor: pointer; color: var(--xx-ink-faint); }
+.wb-picker input { border: 1px solid var(--xx-border); border-radius: 8px; padding: 8px 10px; font: inherit; background: var(--xx-bg-input); color: var(--xx-ink); }
+.wb-picker-list { display: flex; flex-direction: column; max-height: 300px; overflow-y: auto; }
+.wb-picker-list button { text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 7px; font: inherit; font-size: 14px; color: var(--xx-ink); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-picker-list button:hover { background: var(--xx-hover); }
+.wb-loading, .wb-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--xx-ink-faint); font-size: 14px; pointer-events: none; padding: 20px; text-align: center; }
+.wb-status { position: absolute; right: 12px; top: 12px; z-index: 15; font-size: 12px; color: var(--xx-ink-ghost); background: var(--xx-bg-raised); border: 1px solid var(--xx-border); border-radius: 999px; padding: 3px 10px; }
+@media (max-width: 760px) {
+  .wb-root { height: calc(100dvh - 250px); }
+  .wb-minimap { display: none; }
+  .wb-toolbar { left: 8px; transform: none; }
+}

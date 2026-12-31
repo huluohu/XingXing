@@ -19,6 +19,7 @@ import type {
   PageVersionMeta,
   PdfAnnotation,
   CreateAnnotationInput,
+  BoardElement,
   SearchHit,
   Storage,
   Workspace,
@@ -53,6 +54,9 @@ export class LinkedStorage implements Storage {
         try {
           await this.local.mirrorComments(page.id, await this.api.listComments(page.id));
         } catch { /* 无权/离线跳过 */ }
+        if (page.kind === "whiteboard") {
+          try { await this.local.mirrorBoardElements(page.id, await this.api.listBoardElements(page.id)); } catch {}
+        }
         if (page.kind === "pdf") {
           try {
             await this.local.mirrorAnnotations(page.id, await this.api.listAnnotations(page.id));
@@ -241,5 +245,18 @@ export class LinkedStorage implements Storage {
   async deleteAnnotation(pageId: string, id: string): Promise<void> {
     await this.api.deleteAnnotation(pageId, id);
     void this.listAnnotations(pageId).catch(() => {});
+  }
+  async listBoardElements(pageId: string, opts?: { offset?: number; limit?: number }): Promise<BoardElement[]> {
+    const els = await this.api.listBoardElements(pageId, opts);
+    if (!opts?.limit) void this.local.mirrorBoardElements(pageId, els);
+    return els;
+  }
+  async upsertBoardElements(pageId: string, elements: BoardElement[]): Promise<void> {
+    await this.api.upsertBoardElements(pageId, elements);
+    void this.local.upsertBoardElements(pageId, elements);
+  }
+  async deleteBoardElements(pageId: string, ids: string[]): Promise<void> {
+    await this.api.deleteBoardElements(pageId, ids);
+    void this.local.deleteBoardElements(pageId, ids);
   }
 }

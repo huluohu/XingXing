@@ -20,7 +20,7 @@ export interface Workspace {
  * 页面种类：普通页 / 数据库页（表格视图）/ 数据库行页（不进侧栏树，学 Notion）/
  * 技能页（Agent Skills 格式预留，见 docs/ai-integration.md 三层 Skill）。
  */
-export type PageKind = "page" | "database" | "row" | "skill" | "pdf";
+export type PageKind = "page" | "database" | "row" | "skill" | "pdf" | "whiteboard";
 
 /** 页面元数据（关系表）：标题、树结构、排序、回收站。 */
 export interface PageMeta {
@@ -399,6 +399,13 @@ export interface Storage {
   updateAnnotation(pageId: string, id: string, patch: { color?: string; note?: string }): Promise<void>;
   deleteAnnotation(pageId: string, id: string): Promise<void>;
 
+  /* ---------- 白板画布（P3c）：元素一行一条增量存储 ---------- */
+  /** 分页读元素（按 z 序）；不传 opts 读全部。懒加载用 offset/limit。 */
+  listBoardElements(pageId: string, opts?: { offset?: number; limit?: number }): Promise<BoardElement[]>;
+  /** 增量 upsert：只写传入的元素行，不整板重写。 */
+  upsertBoardElements(pageId: string, elements: BoardElement[]): Promise<void>;
+  deleteBoardElements(pageId: string, ids: string[]): Promise<void>;
+
   /** 用户模板列表（内置模板在前端，不落库）。 */
   listTemplates(): Promise<PageTemplate[]>;
   saveTemplate(input: { name: string; icon: string | null; content: unknown }): Promise<PageTemplate>;
@@ -487,6 +494,36 @@ export interface CreateAnnotationInput {
   quote: string;
   note?: string;
   rects: AnnotationRect[];
+}
+
+/* ---------- 白板元素（P3c） ---------- */
+
+export type BoardElementType =
+  | "text" | "page" | "rect" | "ellipse" | "diamond"
+  | "connector" | "freehand" | "image";
+
+/**
+ * 白板元素：坐标为画布世界坐标。connector 以 fromId/toId 锚定元素，
+ * 端点随目标移动实时计算（不落端点坐标）；freehand points 为相对 x/y 的折线。
+ * image 的 src 为 data URL（单机压缩后）或附件引用 attachment:<id>。
+ */
+export interface BoardElement {
+  id: string;
+  pageId: string;
+  type: BoardElementType;
+  x: number; y: number; w: number; h: number;
+  z: number;
+  text?: string;
+  /** page 卡片引用的页面 id。 */
+  pageRefId?: string;
+  fromId?: string;
+  toId?: string;
+  points?: [number, number][];
+  color?: string;
+  fill?: string;
+  src?: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 /** 版本快照元数据（列表用，不含内容）。 */

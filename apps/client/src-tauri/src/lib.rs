@@ -65,6 +65,9 @@ pub fn run() {
             storage::create_annotation,
             storage::update_annotation,
             storage::delete_annotation,
+            storage::list_board_elements,
+            storage::upsert_board_elements,
+            storage::delete_board_elements,
             mcp_client::mcp_stdio,
         ])
         .run(tauri::generate_context!())

@@ -1454,3 +1454,152 @@ pub fn delete_annotation(state: State<'_, DbState>, page_id: String, id: String)
         params![id, page_id]).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/* ---------- 白板画布（P3c）：元素增量存储 ---------- */
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardElement {
+    pub id: String,
+    pub page_id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub z: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_ref_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+fn row_to_board_element(row: &rusqlite::Row) -> rusqlite::Result<BoardElement> {
+    let props_raw: String = row.get("props_json")?;
+    let props: serde_json::Value =
+        serde_json::from_str(&props_raw).unwrap_or(serde_json::json!({}));
+    let get_s = |k: &str| props.get(k).and_then(|v| v.as_str()).map(|s| s.to_string());
+    Ok(BoardElement {
+        id: row.get("id")?,
+        page_id: row.get("page_id")?,
+        kind: row.get("type")?,
+        x: row.get("x")?,
+        y: row.get("y")?,
+        w: row.get("w")?,
+        h: row.get("h")?,
+        z: row.get("z")?,
+        text: get_s("text"),
+        page_ref_id: get_s("pageRefId"),
+        from_id: get_s("fromId"),
+        to_id: get_s("toId"),
+        points: props.get("points").cloned(),
+        color: get_s("color"),
+        fill: get_s("fill"),
+        src: get_s("src"),
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+#[tauri::command]
+pub fn list_board_elements(
+    state: State<'_, DbState>,
+    page_id: String,
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> CmdResult<Vec<BoardElement>> {
+    let conn = lock(&state)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT * FROM board_elements WHERE page_id=?1 ORDER BY z, created_at LIMIT ?2 OFFSET ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(
+            params![page_id, limit.unwrap_or(-1), offset.unwrap_or(0)],
+            row_to_board_element,
+        )
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn upsert_board_elements(
+    state: State<'_, DbState>,
+    page_id: String,
+    elements: Vec<BoardElement>,
+) -> CmdResult<()> {
+    let mut conn = lock(&state)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let now = now_ms();
+    for el in &elements {
+        let mut props = serde_json::Map::new();
+        let mut put = |k: &str, v: &Option<String>| {
+            if let Some(v) = v {
+                props.insert(k.to_string(), serde_json::Value::String(v.clone()));
+            }
+        };
+        put("text", &el.text);
+        put("pageRefId", &el.page_ref_id);
+        put("fromId", &el.from_id);
+        put("toId", &el.to_id);
+        put("color", &el.color);
+        put("fill", &el.fill);
+        put("src", &el.src);
+        if let Some(points) = &el.points {
+            props.insert("points".to_string(), points.clone());
+        }
+        tx.execute(
+            "INSERT INTO board_elements(id,page_id,type,x,y,w,h,z,props_json,created_at,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+             ON CONFLICT(id) DO UPDATE SET type=excluded.type,x=excluded.x,y=excluded.y,
+               w=excluded.w,h=excluded.h,z=excluded.z,props_json=excluded.props_json,
+               updated_at=excluded.updated_at
+             WHERE board_elements.page_id=excluded.page_id",
+            params![
+                el.id, page_id, el.kind, el.x, el.y, el.w, el.h, el.z,
+                serde_json::Value::Object(props).to_string(),
+                if el.created_at > 0 { el.created_at } else { now },
+                now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_board_elements(
+    state: State<'_, DbState>,
+    page_id: String,
+    ids: Vec<String>,
+) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    for id in &ids {
+        conn.execute(
+            "DELETE FROM board_elements WHERE id=?1 AND page_id=?2",
+            params![id, page_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
