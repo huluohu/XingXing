@@ -1,28 +1,23 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   FormattingToolbar,
   FormattingToolbarController,
   SuggestionMenuController,
-  createReactInlineContentSpec,
   getDefaultReactSlashMenuItems,
   getFormattingToolbarItems,
   useCreateBlockNote,
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
-import {
-  BlockNoteSchema,
-  defaultBlockSpecs,
-  defaultInlineContentSpecs,
-  filterSuggestionItems,
-} from "@blocknote/core";
+import { MantineProvider } from "@mantine/core";
+import "@mantine/core/styles.css";
+import { filterSuggestionItems } from "@blocknote/core";
 import { FileText, Sigma, Sparkles } from "lucide-react";
+import { MATH_SLASH, MERMAID_SLASH } from "./MathMermaidBlocks";
 import {
-  MATH_SLASH,
-  MERMAID_SLASH,
-  mathBlockSpec,
-  mathInlineSpec,
-  mermaidBlockSpec,
-} from "./MathMermaidBlocks";
+  PageLinkContext,
+  editorSchema,
+  type LinkablePage,
+} from "./editorSchema";
 import { zh } from "@blocknote/core/locales";
 import type { PartialBlock } from "@blocknote/core";
 import { blocksToYXmlFragment, withCollaboration } from "@blocknote/core/yjs";
@@ -41,83 +36,6 @@ import {
   type AiAnchor,
   type AiSession,
 } from "./AiAssist";
-
-export interface LinkablePage {
-  id: string;
-  title: string;
-  icon: string | null;
-  deletedAt: number | null;
-}
-
-interface PageLinkCtx {
-  pages: Map<string, LinkablePage>;
-  onNavigate: (pageId: string) => void;
-}
-
-/** pageLink 渲染时按 pageId 查当前标题/图标：改名同步、删除变灰都靠它。 */
-const PageLinkContext = createContext<PageLinkCtx>({
-  pages: new Map(),
-  onNavigate: () => undefined,
-});
-
-/**
- * 双链内联内容（BlockNote 0.59 自定义 inline content）：
- * 只存 pageId，不存标题快照。content: "none" 为原子节点，
- * 光标整块跳过、退格整块删除（Notion 提及同款行为）。
- */
-const pageLinkSpec = createReactInlineContentSpec(
-  {
-    type: "pageLink",
-    propSchema: { pageId: { default: "" } },
-    content: "none",
-  },
-  {
-    render: ({ inlineContent }) => {
-      // eslint-disable-next-line react-hooks/rules-of-hooks
-      const { pages, onNavigate } = useContext(PageLinkContext);
-      const target = pages.get(inlineContent.props.pageId);
-      if (!target || target.deletedAt !== null) {
-        return (
-          <span className="page-link dead" title="目标页面已删除">
-            <FileText size={15} strokeWidth={1.8} />
-            已删除页面
-          </span>
-        );
-      }
-      return (
-        <span
-          className="page-link"
-          role="link"
-          title={target.title || "无标题"}
-          onMouseDown={(e) => {
-            // mousedown 抢在编辑器选区变化前跳转，避免先落光标再跳
-            e.preventDefault();
-            e.stopPropagation();
-            onNavigate(target.id);
-          }}
-        >
-          <span className="page-link-icon">
-            {target.icon ?? <FileText size={15} strokeWidth={1.8} />}
-          </span>
-          {target.title || "无标题"}
-        </span>
-      );
-    },
-  },
-);
-
-export const editorSchema = BlockNoteSchema.create({
-  blockSpecs: {
-    ...defaultBlockSpecs,
-    mathBlock: mathBlockSpec(),
-    mermaidBlock: mermaidBlockSpec(),
-  },
-  inlineContentSpecs: {
-    ...defaultInlineContentSpecs,
-    pageLink: pageLinkSpec,
-    mathInline: mathInlineSpec,
-  },
-});
 
 interface Props {
   pageId: string;
@@ -213,7 +131,7 @@ SLASH_GROUPS.forEach(({ group, titles }, gi) =>
  * BlockNote 编辑器。key=pageId 由父组件保证切页重建实例，
  * initialContent 只在挂载时读一次。
  */
-export default function EditorPane({
+function EditorPaneInner({
   pageId,
   pages,
   onNavigate,
@@ -1132,5 +1050,14 @@ export default function EditorPane({
       )}
       </PageLinkContext.Provider>
     </div>
+  );
+}
+
+/** Mantine 上下文随编辑器分包加载，首屏主包不含 @mantine/core。 */
+export default function EditorPane(props: Props) {
+  return (
+    <MantineProvider defaultColorScheme="light">
+      <EditorPaneInner {...props} />
+    </MantineProvider>
   );
 }

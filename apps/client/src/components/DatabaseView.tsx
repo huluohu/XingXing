@@ -52,6 +52,11 @@ import {
   type SelectOption,
   type Storage,
 } from "@xingxing/core";
+import {
+  measuredWindow,
+  useAncestorScroll,
+  useMeasuredHeights,
+} from "./virtual";
 
 /** 选项调色板（Notion chip 低饱和浅底深字，键存库、色走 CSS 类随主题变）。 */
 export const OPTION_COLORS = [
@@ -259,7 +264,8 @@ export default function DatabaseView({
       setDef(normalizeDatabaseDef(data.def));
       setRows(data.rows);
     }
-    void loadAllDbs();
+    // 关联库数据不阻塞表格首屏：延后一拍再拉（大库打开时先出表）
+    window.setTimeout(() => void loadAllDbs(), 60);
   }, [pageId, storage, loadAllDbs]);
 
   useEffect(() => {
@@ -508,6 +514,12 @@ export default function DatabaseView({
         rows: list,
       }));
   }, [def, propById, displayRows]);
+
+  /* ---------- 虚拟滚动（表格行/看板卡片只渲染视口内） ---------- */
+  const tableScroll = useAncestorScroll<HTMLDivElement>();
+  const kanbanScroll = useAncestorScroll<HTMLDivElement>();
+  const rowHeights = useMeasuredHeights(37);
+  const cardHeights = useMeasuredHeights(92);
 
   /* ---------- 行操作 ---------- */
 
@@ -1075,6 +1087,7 @@ export default function DatabaseView({
     return (
       <tr
         key={row.page.id}
+        ref={rowHeights.measure(row.page.id)}
         className={
           "db-row" + (isChecked ? " checked" : "") + (hint ? ` drop-${hint}` : "")
         }
@@ -1326,7 +1339,12 @@ export default function DatabaseView({
       { key: "__none__", option: null as SelectOption | null },
     ];
     return (
-      <div className="db-kanban" data-testid="kanban-view">
+      <div
+        className="db-kanban"
+        data-testid="kanban-view"
+        data-total-cards={displayRows.length}
+        ref={kanbanScroll.anchorRef}
+      >
         {cols.map(({ key, option }) => {
           const list = displayRows.filter((r) => {
             const v = r.values[prop.id];
@@ -1372,33 +1390,54 @@ export default function DatabaseView({
                   <Plus size={15} strokeWidth={1.8} />
                 </button>
               </header>
-              <div className="db-kanban-cards">
-                {list.map((row) => (
-                  <article
-                    key={row.page.id}
-                    className="db-card"
-                    data-card-id={row.page.id}
-                    draggable
-                    onDragStart={(e) => {
-                      setDragCardId(row.page.id);
-                      e.dataTransfer.effectAllowed = "move";
-                      e.dataTransfer.setData("text/plain", row.page.id);
-                    }}
-                    onDragEnd={() => {
-                      setDragCardId(null);
-                      setDropCol(null);
-                    }}
-                    onClick={() => onOpenRow(row.page.id)}
-                  >
-                    <div className="db-card-title">
-                      <span className="db-title-icon">
-                        {row.page.icon ?? <FileText size={15} strokeWidth={1.7} />}
-                      </span>
-                      <span>{row.page.title || "无标题"}</span>
-                    </div>
-                    {renderCardProps(row, prop.id)}
-                  </article>
-                ))}
+              <div className="db-kanban-cards" data-total-cards={list.length}>
+                {(() => {
+                  // 列内卡片虚拟化：5000 卡只渲染视口内，上下占位撑总高
+                  const m = kanbanScroll.metrics;
+                  const win = measuredWindow(
+                    list.map((r) => r.page.id),
+                    (id) => cardHeights.heightOf(id) + 8,
+                    m.scrollTop - m.anchorTop - 48,
+                    m.viewportH,
+                  );
+                  return (
+                    <>
+                      {win.topPad > 0 && (
+                        <div style={{ height: win.topPad, flex: "none" }} />
+                      )}
+                      {list.slice(win.start, win.end).map((row) => (
+                        <article
+                          key={row.page.id}
+                          ref={cardHeights.measure(row.page.id)}
+                          className="db-card"
+                          data-card-id={row.page.id}
+                          draggable
+                          onDragStart={(e) => {
+                            setDragCardId(row.page.id);
+                            e.dataTransfer.effectAllowed = "move";
+                            e.dataTransfer.setData("text/plain", row.page.id);
+                          }}
+                          onDragEnd={() => {
+                            setDragCardId(null);
+                            setDropCol(null);
+                          }}
+                          onClick={() => onOpenRow(row.page.id)}
+                        >
+                          <div className="db-card-title">
+                            <span className="db-title-icon">
+                              {row.page.icon ?? <FileText size={15} strokeWidth={1.7} />}
+                            </span>
+                            <span>{row.page.title || "无标题"}</span>
+                          </div>
+                          {renderCardProps(row, prop.id)}
+                        </article>
+                      ))}
+                      {win.bottomPad > 0 && (
+                        <div style={{ height: win.bottomPad, flex: "none" }} />
+                      )}
+                    </>
+                  );
+                })()}
                 {list.length === 0 && <div className="db-kanban-empty">暂无卡片</div>}
               </div>
               <button
@@ -1743,7 +1782,11 @@ export default function DatabaseView({
         renderGallery()
       ) : (
       <>
-      <div className="db-table-scroll">
+      <div
+        className="db-table-scroll"
+        data-total-rows={displayRows.length}
+        ref={tableScroll.anchorRef}
+      >
         <table className="db-table" style={{ width: totalWidth }}>
           <colgroup>
             <col style={{ width: 52 }} />
@@ -1825,72 +1868,105 @@ export default function DatabaseView({
             </tr>
           </thead>
           <tbody>
-            {groups
-              ? groups.map((group) => {
+            {(() => {
+              // 表格行虚拟化：分组头/数据行/新建行扁平化后只渲染视口内，
+              // 上下占位行撑总高（5000 行 DOM 从 21 万降到视口量级）
+              type Item =
+                | { key: string; kind: "group"; group: NonNullable<typeof groups>[number]; collapsed: boolean }
+                | { key: string; kind: "row"; row: DatabaseRow }
+                | { key: string; kind: "new"; groupKey?: string };
+              const items: Item[] = [];
+              if (groups) {
+                for (const group of groups) {
                   const isCollapsed = collapsed.has(group.key);
-                  return [
-                    <tr key={`g-${group.key}`} className="db-group-row">
-                      <td colSpan={colSpan}>
-                        <button
-                          className="db-group-head"
-                          aria-expanded={!isCollapsed}
-                          onClick={() =>
-                            setCollapsed((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(group.key)) next.delete(group.key);
-                              else next.add(group.key);
-                              return next;
-                            })
-                          }
-                        >
-                          {isCollapsed ? (
-                            <ChevronRight size={15} strokeWidth={1.8} />
-                          ) : (
-                            <ChevronDown size={15} strokeWidth={1.8} />
-                          )}
-                          {group.option ? (
-                            <span className={`db-chip chip-${group.option.color}`}>
-                              {group.option.name}
-                            </span>
-                          ) : (
-                            <span className="db-group-none">未分组</span>
-                          )}
-                          <span className="db-group-count">{group.rows.length}</span>
-                        </button>
-                      </td>
-                    </tr>,
-                    ...(isCollapsed ? [] : group.rows.map(renderRow)),
-                    ...(isCollapsed
-                      ? []
-                      : [
-                          <tr key={`new-${group.key}`} className="db-new-row">
-                            <td colSpan={colSpan}>
-                              <button
-                                onClick={() =>
-                                  void addRow(
-                                    group.option && def.groupBy
-                                      ? { propId: def.groupBy, value: group.option.id }
-                                      : undefined,
-                                  )
-                                }
-                              >
-                                <Plus size={15} strokeWidth={1.8} /> 新建
-                              </button>
-                            </td>
-                          </tr>,
-                        ]),
-                  ];
-                })
-              : displayRows.map(renderRow)}
-            {!groups && (
-              <tr className="db-new-row">
-                <td colSpan={colSpan}>
-                  <button onClick={() => void addRow()}>
-                    <Plus size={15} strokeWidth={1.8} /> 新建
-                  </button>
-                </td>
-              </tr>
-            )}
+                  items.push({ key: `g-${group.key}`, kind: "group", group, collapsed: isCollapsed });
+                  if (!isCollapsed) {
+                    for (const row of group.rows) items.push({ key: row.page.id, kind: "row", row });
+                    items.push({ key: `new-${group.key}`, kind: "new", groupKey: group.key });
+                  }
+                }
+              } else {
+                for (const row of displayRows) items.push({ key: row.page.id, kind: "row", row });
+                items.push({ key: "new", kind: "new" });
+              }
+              const m = tableScroll.metrics;
+              const win = measuredWindow(
+                items.map((i) => i.key),
+                (key) => rowHeights.heightOf(key),
+                m.scrollTop - m.anchorTop - 37,
+                m.viewportH,
+              );
+              const padRow = (h: number, key: string) =>
+                h > 0 ? (
+                  <tr key={key} className="db-virtual-pad" aria-hidden="true">
+                    <td colSpan={colSpan} style={{ height: h, padding: 0, borderBottom: "none" }} />
+                  </tr>
+                ) : null;
+              return (
+                <>
+                  {padRow(win.topPad, "pad-top")}
+                  {items.slice(win.start, win.end).map((item) => {
+                    if (item.kind === "row") return renderRow(item.row);
+                    if (item.kind === "group") {
+                      const { group, collapsed: isCollapsed } = item;
+                      return (
+                        <tr key={item.key} ref={rowHeights.measure(item.key)} className="db-group-row">
+                          <td colSpan={colSpan}>
+                            <button
+                              className="db-group-head"
+                              aria-expanded={!isCollapsed}
+                              onClick={() =>
+                                setCollapsed((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(group.key)) next.delete(group.key);
+                                  else next.add(group.key);
+                                  return next;
+                                })
+                              }
+                            >
+                              {isCollapsed ? (
+                                <ChevronRight size={15} strokeWidth={1.8} />
+                              ) : (
+                                <ChevronDown size={15} strokeWidth={1.8} />
+                              )}
+                              {group.option ? (
+                                <span className={`db-chip chip-${group.option.color}`}>
+                                  {group.option.name}
+                                </span>
+                              ) : (
+                                <span className="db-group-none">未分组</span>
+                              )}
+                              <span className="db-group-count">{group.rows.length}</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    }
+                    const group = item.groupKey
+                      ? groups?.find((g) => g.key === item.groupKey)
+                      : undefined;
+                    return (
+                      <tr key={item.key} ref={rowHeights.measure(item.key)} className="db-new-row">
+                        <td colSpan={colSpan}>
+                          <button
+                            onClick={() =>
+                              void addRow(
+                                group?.option && def.groupBy
+                                  ? { propId: def.groupBy, value: group.option.id }
+                                  : undefined,
+                              )
+                            }
+                          >
+                            <Plus size={15} strokeWidth={1.8} /> 新建
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {padRow(win.bottomPad, "pad-bottom")}
+                </>
+              );
+            })()}
           </tbody>
         </table>
         {rows.length > 0 && displayRows.length === 0 && (

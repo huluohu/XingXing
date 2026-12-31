@@ -73,23 +73,26 @@ import CommentsPanel, {
 import SettingsPanel, { type SettingsTab } from "./components/SettingsPanel";
 import RagPanel from "./components/RagPanel";
 import { useAiConfig } from "./ai/config";
-import {
-  chunkPageText,
-  cosineTopK,
-  schedulePageReindex,
-} from "./ai/rag";
+// ai/rag 懒加载（保存后增量重嵌时动态 import）；诊断钩子同理
+const ragHooks = () => import("./ai/rag");
 import InviteAccept from "./components/InviteAccept";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import PageTree, { buildTree } from "./components/PageTree";
-import EditorPane, { type MobileEditorApi } from "./components/EditorPane";
+import type { MobileEditorApi } from "./components/EditorPane";
+const EditorPane = lazy(() => import("./components/EditorPane"));
 import {
   MobileBottomNav,
   MobileEditorToolbar,
   MobileFavoritesSheet,
   MobileMeSheet,
 } from "./components/MobileChrome";
-import SearchPalette from "./components/SearchPalette";
-import { ClipDialog, QuickNoteDialog } from "./components/Clipper";
+const SearchPalette = lazy(() => import("./components/SearchPalette"));
+const ClipDialog = lazy(() =>
+  import("./components/Clipper").then((m) => ({ default: m.ClipDialog })),
+);
+const QuickNoteDialog = lazy(() =>
+  import("./components/Clipper").then((m) => ({ default: m.QuickNoteDialog })),
+);
 import DiaryPanel, {
   DIARY_TAG,
   diaryDateKey,
@@ -97,22 +100,14 @@ import DiaryPanel, {
   diaryTemplateBlocks,
   diaryTitle,
 } from "./components/DiaryPanel";
-import DatabaseView from "./components/DatabaseView";
+const DatabaseView = lazy(() => import("./components/DatabaseView"));
 // PDF 阅读器懒加载：pdf.js 分包不进首屏，打开 PDF 页才载
 const PdfViewer = lazy(() => import("./components/PdfViewer"));
 // 白板懒加载：打开白板页才载
 const Whiteboard = lazy(() => import("./components/Whiteboard"));
 import { contentToHtml } from "./io/markdown";
 import { BUILTIN_TEMPLATES, skillPageBlocks } from "./io/templates";
-import {
-  downloadBlob,
-  exportPage,
-  exportWorkspace,
-  filesToEntries,
-  importEntries,
-  importZipFile,
-  type ImportReport,
-} from "./io/transfer";
+import type { ImportReport } from "./io/transfer";
 
 const serverSession = loadServerSession();
 const linkedStorage = serverSession ? new LinkedStorage(serverSession) : null;
@@ -122,8 +117,10 @@ const storage: Storage =
 (window as unknown as { __xxStorage?: Storage }).__xxStorage = storage;
 // 测试/诊断钩子：验收脚本量测向量余弦查询耗时用
 (window as unknown as { __xxRag?: unknown }).__xxRag = {
-  cosineTopK,
-  chunkPageText,
+  cosineTopK: async (...args: Parameters<typeof import("./ai/rag").cosineTopK>) =>
+    (await ragHooks()).cosineTopK(...args),
+  chunkPageText: async (title: string, body: string) =>
+    (await ragHooks()).chunkPageText(title, body),
 };
 
 type RailPanel = "outline" | "backlinks" | "history" | "comments" | null;
@@ -419,6 +416,27 @@ function MainApp() {
   );
   const [presenceUsers, setPresenceUsers] = useState<PresenceUser[]>([]);
   const [dbRefreshKey, setDbRefreshKey] = useState(0);
+  /* 全量索引构建进度（分片构建，首片完成搜索即可用） */
+  const [indexProgress, setIndexProgress] = useState<{
+    indexedPages: number;
+    totalPages: number;
+  } | null>(null);
+  useEffect(() => {
+    const onProgress = (e: Event) => {
+      const d = (e as CustomEvent).detail as {
+        building: boolean;
+        indexedPages: number;
+        totalPages: number;
+      };
+      setIndexProgress(
+        d.building && d.totalPages > 0
+          ? { indexedPages: d.indexedPages, totalPages: d.totalPages }
+          : null,
+      );
+    };
+    window.addEventListener("xx-index-progress", onProgress);
+    return () => window.removeEventListener("xx-index-progress", onProgress);
+  }, []);
   const [resolvedCover, setResolvedCover] = useState<string | null>(null);
   const [userTemplates, setUserTemplates] = useState<PageTemplate[]>([]);
   const [importOpen, setImportOpen] = useState(false);
@@ -749,7 +767,12 @@ function MainApp() {
   useEffect(() => {
     if (!serverSession || !linkedStorage) return;
     linkedStorage.api.onQueueChange = setPendingSync;
-    const disconnect = connectEvents(serverSession, CLIENT_ID, {
+    let disconnect: (() => void) | undefined;
+    let cancelled = false;
+    // collab（yjs/hocuspocus）只在联机时载入，不进单机首屏
+    void import("./sync/collab").then(({ connectEvents, userColor }) => {
+      if (cancelled) return;
+      disconnect = connectEvents(serverSession, CLIENT_ID, {
       onStatus: (online) => {
         setEventsOnline(online);
         if (online) {
@@ -787,8 +810,12 @@ function MainApp() {
             .catch(() => {});
         }
       },
+      });
     });
-    return disconnect;
+    return () => {
+      cancelled = true;
+      disconnect?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -840,10 +867,12 @@ function MainApp() {
            （未配置嵌入/AI 关时 rag 内部跳过，失败静默不打扰编辑） */
         const meta = pagesRef.current.find((p) => p.id === pending.pageId);
         if (meta) {
-          schedulePageReindex(meta, pending.content, {
-            api: linkedStorage?.api ?? null,
-            workspaceId: meta.workspaceId,
-          });
+          void import("./ai/rag").then(({ schedulePageReindex }) =>
+            schedulePageReindex(meta, pending.content, {
+              api: linkedStorage?.api ?? null,
+              workspaceId: meta.workspaceId,
+            }),
+          );
         }
       } catch (e) {
         // viewer 只读页的同步回声不该报错；其余保存失败如实提示
@@ -1357,6 +1386,7 @@ function MainApp() {
   const doExportPage = async (format: "md" | "html") => {
     if (!selected) return;
     await flushDoc();
+    const { exportPage } = await import("./io/transfer");
     await exportPage(storage, selected, pages, format);
     showToast(`已导出「${selected.title || "无标题"}.${format}」`);
   };
@@ -1364,6 +1394,7 @@ function MainApp() {
   const doExportWorkspace = async () => {
     if (!workspace) return;
     await flushDoc();
+    const { exportWorkspace, downloadBlob } = await import("./io/transfer");
     const { blob, filename, pageCount } = await exportWorkspace(
       storage,
       workspace.name,
@@ -1382,6 +1413,8 @@ function MainApp() {
   const onImportFiles = async (files: File[], kind: "md" | "dir" | "zip") => {
     if (!workspace || files.length === 0) return;
     try {
+      const { importZipFile, importEntries, filesToEntries } =
+        await import("./io/transfer");
       const report =
         kind === "zip"
           ? await importZipFile(storage, workspace.id, files[0], pages)
@@ -1807,6 +1840,23 @@ function MainApp() {
           onDeleteRequest={setDeleteTarget}
           onMove={(d, t, pos) => void movePage(d, t, pos)}
         />
+        {indexProgress && (
+          <div className="index-progress" role="status">
+            <div className="index-progress-text">
+              正在构建搜索索引 {indexProgress.indexedPages.toLocaleString("zh-CN")}/
+              {indexProgress.totalPages.toLocaleString("zh-CN")} 页，搜索已可用
+            </div>
+            <div className="index-progress-bar">
+              <div
+                style={{
+                  width: `${Math.round(
+                    (indexProgress.indexedPages / indexProgress.totalPages) * 100,
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
         <div className="sidebar-foot">
           <button className="new-page-btn" onClick={() => void createPage(null)}>
             <Plus size={16} strokeWidth={1.8} /> 新建页面
@@ -2080,7 +2130,8 @@ function MainApp() {
                 "editor-wrap" +
                 (selected.cover ? " has-cover" : "") +
                 (selected.icon ? " has-icon" : "") +
-                (selected.kind === "database" || selected.kind === "pdf" || selected.kind === "whiteboard" ? " db-wrap" : "")
+                (selected.kind === "database" || selected.kind === "pdf" || selected.kind === "whiteboard" ? " db-wrap" : "") +
+                (Array.isArray(docContent) && docContent.length > 300 ? " many-blocks" : "")
               }
             >
               <div className="title-controls">
@@ -2175,6 +2226,7 @@ function MainApp() {
                   />
                 </Suspense>
               ) : selected.kind === "database" ? (
+                <Suspense fallback={<div className="db-loading">加载数据库…</div>}>
                 <DatabaseView
                   key={selected.id}
                   pageId={selected.id}
@@ -2188,6 +2240,7 @@ function MainApp() {
                   showToast={showToast}
                   refreshKey={dbRefreshKey}
                 />
+                </Suspense>
               ) : (
               <>
               <div className="page-props">
@@ -2378,6 +2431,7 @@ function MainApp() {
                   )}
                 </div>
               )}
+              <Suspense fallback={<div className="editor-loading">正在载入编辑器…</div>}>
               <EditorPane
                 key={`${selected.id}-${docEpoch}`}
                 dark={resolvedTheme === "dark"}
@@ -2424,6 +2478,7 @@ function MainApp() {
                   }
                 }}
               />
+              </Suspense>
               </>
               )}
             </div>
@@ -2505,6 +2560,7 @@ function MainApp() {
           </div>
           <div className="panel-body">
             {railPanel === "comments" ? (
+              <Suspense fallback={null}>
               <CommentsPanel
                 threads={commentThreads}
                 members={serverSession ? commentMembers : []}
@@ -2552,6 +2608,7 @@ function MainApp() {
                   );
                 }}
               />
+              </Suspense>
             ) : railPanel === "history" ? (
               versions.length === 0 ? (
                 <div className="panel-empty">
@@ -2840,6 +2897,7 @@ function MainApp() {
       )}
 
       {paletteOpen && (
+        <Suspense fallback={null}>
         <SearchPalette
           recent={[...alivePages]
             .sort((x, y) => y.updatedAt - x.updatedAt)
@@ -2860,9 +2918,11 @@ function MainApp() {
             openClip();
           }}
         />
+        </Suspense>
       )}
 
       {clipOpen && (
+        <Suspense fallback={null}>
         <ClipDialog
           linked={Boolean(serverSession && linkedStorage)}
           initialUrl={clipInitialUrl}
@@ -2871,14 +2931,17 @@ function MainApp() {
           onConnect={() => setConnectOpen(true)}
           onClose={() => setClipOpen(false)}
         />
+        </Suspense>
       )}
       {quickOpen && (
+        <Suspense fallback={null}>
         <QuickNoteDialog
           onSave={saveQuickNote}
           onSaveToDiary={appendToTodayDiary}
           onOpenInbox={() => void openInbox()}
           onClose={() => setQuickOpen(false)}
         />
+        </Suspense>
       )}
       {diaryOpen && (
         <DiaryPanel
@@ -3080,12 +3143,15 @@ function MainApp() {
 
 
       {connectOpen && (
+        <Suspense fallback={null}>
         <ServerConnect session={serverSession} onClose={() => setConnectOpen(false)} />
+        </Suspense>
       )}
 
       {shareOpen && selected && serverSession && linkedStorage && workspace && (
         <>
           <div className="pop-backdrop" onClick={() => setShareOpen(false)} />
+          <Suspense fallback={null}>
           <SharePanel
             api={linkedStorage.api}
             page={selected}
@@ -3095,10 +3161,12 @@ function MainApp() {
             onChanged={() => void reloadPages()}
             toast={showToast}
           />
+          </Suspense>
         </>
       )}
 
       {ragOpen && workspace && aiCfg.enabled && (
+        <Suspense fallback={null}>
         <RagPanel
           storage={storage}
           api={linkedStorage?.api ?? null}
@@ -3116,9 +3184,11 @@ function MainApp() {
           }}
           toast={showToast}
         />
+        </Suspense>
       )}
 
       {settingsOpen && workspace && (
+        <Suspense fallback={null}>
         <SettingsPanel
           api={linkedStorage?.api ?? null}
           workspaceId={workspace.id}
@@ -3126,6 +3196,7 @@ function MainApp() {
           onClose={() => setSettingsOpen(false)}
           toast={showToast}
         />
+        </Suspense>
       )}
 
       {/* 导入：MD 文件 / 文件夹 / Notion 导出包 */}

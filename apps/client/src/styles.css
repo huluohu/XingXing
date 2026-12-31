@@ -6489,3 +6489,34 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   .wb-minimap { display: none; }
   .wb-toolbar { left: 8px; transform: none; }
 }
+
+/* 索引构建进度（侧栏底部，分片构建期间显示） */
+.index-progress {
+  padding: 8px 14px 4px;
+  font-size: 12px;
+  color: var(--xx-ink-soft);
+}
+.index-progress-bar {
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 2px;
+  background: var(--xx-hover);
+  overflow: hidden;
+}
+.index-progress-bar > div {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--xx-cinnabar);
+  transition: width 200ms ease;
+}
+.editor-loading {
+  padding: 24px 0;
+  color: var(--xx-ink-faint);
+  font-size: 14px;
+}
+/* 大文档块渲染跳过：5000 块页只布局/绘制视口附近块（content-visibility），
+   DOM 仍全量（编辑器模型不变），打开与滚动不再被离屏块拖垮 */
+.editor-wrap.many-blocks .bn-block-outer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 36px;
+}

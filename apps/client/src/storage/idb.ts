@@ -27,13 +27,19 @@ import {
 import {
   INDEXER_VERSION,
   bonusScore,
-  buildPageIndex,
+  decodePostings,
+  encodePostings,
+  indexTerms,
   makeSnippet,
+  packInitials,
   parseQuery,
-  termFrequencies,
+  pinyinQueryTerms,
+  postingShard,
   titleHighlights,
+  unpackInitials,
   type PageIndexRecord,
 } from "../search/core";
+import type { BuildChunkInput, BuildChunkOutput } from "../search/worker";
 import { LINK_PLACEHOLDER, extractLinks } from "../links";
 
 /** 旧数据补默认值（cover/tags 为 M1a 新增字段，迁移不丢页）。 */
@@ -65,23 +71,36 @@ interface LinkRecord {
   context: string;
 }
 
-/** 持久化形态：剥离 terms（靠标题+正文重算，省一半体积）。 */
-function persisted(record: PageIndexRecord): PageIndexRecord {
-  const { terms: _terms, ...rest } = record;
-  return rest;
+/** 持久化形态：剥离 terms（靠标题+正文+拼音字段重算），
+ * 正文首字母 5bit 打包（bodyInitialsPacked），省 IDB 体积。 */
+interface PersistedIndexRecord extends Omit<PageIndexRecord, "terms" | "bodyInitials"> {
+  bodyInitials?: string;
+  bodyInitialsPacked?: Uint8Array;
+}
+function persisted(record: PageIndexRecord): PersistedIndexRecord {
+  const { terms: _terms, bodyInitials, ...rest } = record;
+  return { ...rest, bodyInitialsPacked: packInitials(bodyInitials) };
+}
+function revived(rec: PersistedIndexRecord): PageIndexRecord {
+  const { bodyInitialsPacked, ...rest } = rec;
+  return {
+    ...rest,
+    bodyInitials: bodyInitialsPacked
+      ? unpackInitials(bodyInitialsPacked)
+      : (rec.bodyInitials ?? ""),
+  };
 }
 
-/** 旧记录的 term 分数表（增量 diff 用）：有 terms 直接用，否则重算。 */
+/** 旧记录的 term 分数表（增量 diff 用）：有 terms 直接用，否则按字段重算。 */
 function recordTerms(record: PageIndexRecord): Record<string, number> {
   if (record.terms) return record.terms;
-  const terms: Record<string, number> = {};
-  for (const [t, n] of termFrequencies(record.title)) {
-    terms[t] = (terms[t] ?? 0) + n * 10;
-  }
-  for (const [t, n] of termFrequencies(record.bodyText)) {
-    terms[t] = (terms[t] ?? 0) + Math.min(n, 8);
-  }
-  return terms;
+  return indexTerms(
+    record.title,
+    record.bodyText,
+    record.titlePinyin,
+    record.titleInitials,
+    record.bodyInitials,
+  );
 }
 
 /**
@@ -90,17 +109,22 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  * 桌面/移动端真源是 Rust 侧 SQLite（src-tauri/src/storage.rs），
  * 本实现只服务 Web 版与开发预览；接口语义两边一致。
  *
- * 搜索索引（v2 起）：
- * - search_terms：倒排索引 term → { pageId: 权重分 }（标题 tf×10 + 正文 tf 封顶）
- * - search_pages：单页索引记录（正文纯文本/拼音/term 表），供摘要、拼音扫描与增量删旧
- * - 首次建索引走 Web Worker 全量算，主线程只写库；之后保存/改名/删除增量更新单页。
+ * 搜索索引（v3 起）：
+ * - search_terms：倒排索引 (term, shard) → 打包 postings blob
+ *   （varint delta + 分值字节，shard = 页序号 >> 10，与服务端同格式；
+ *   拼音 bigram 以 \u0002P 前缀并入同一倒排作候选生成）
+ * - search_pages：单页索引记录（正文纯文本/拼音字段），供摘要、加分与增量删旧
+ * - 全量建索引走 Web Worker 分片（1024 页/片）逐片落库，首片完成搜索
+ *   即可用（结果随构建补全），进度经 xx-index-progress 事件上报；
+ *   之后保存/改名/删除增量更新单页。
  */
 const DB_NAME = "xingxing";
-const DB_VERSION = 8;
+const DB_VERSION = 9;
 
 interface TermRecord {
   term: string;
-  postings: Record<string, number>;
+  shard: number;
+  blob: Uint8Array;
 }
 
 export class IdbStorage implements Storage {
@@ -108,8 +132,14 @@ export class IdbStorage implements Storage {
   private pageCache = new Map<string, PageIndexRecord>();
   private cacheByIdx = new Map<number, PageIndexRecord>();
   private nextIdx = 0;
+  /** 首片索引就绪（搜索可达）；全量完成见 fullReady。 */
   private ready: Promise<void> = Promise.resolve();
+  private fullReady: Promise<void> = Promise.resolve();
   private linksReady: Promise<void> = Promise.resolve();
+  /** init 时读到的页面列表，供紧随其后的首次 listPages 复用（消费一次）。 */
+  private initialPages: PageMeta[] | null = null;
+  /** 热 term 的解包 postings 缓存；增量更新/构建时失效对应 term。 */
+  private postingsCache = new Map<string, [number, number][]>();
   private pendingTimers = new Map<string, number>();
   private pendingWork = new Set<Promise<void>>();
 
@@ -123,9 +153,16 @@ export class IdbStorage implements Storage {
           db.createObjectStore("docs", { keyPath: "pageId" });
         }
         if (oldVersion < 2) {
-          db.createObjectStore("search_terms", { keyPath: "term" });
           db.createObjectStore("search_pages", { keyPath: "pageId" });
           db.createObjectStore("search_meta", { keyPath: "key" });
+        }
+        if (oldVersion < 9) {
+          // v3 索引：search_terms 改 (term, shard) 打包 blob，旧表整表丢弃
+          // （INDEXER_VERSION 不符会触发全量重建，数据不丢在 docs/pages）。
+          if (db.objectStoreNames.contains("search_terms")) {
+            db.deleteObjectStore("search_terms");
+          }
+          db.createObjectStore("search_terms", { keyPath: ["term", "shard"] });
         }
         if (oldVersion < 4) {
           // 数据库（M1b）：定义（列/选项/视图状态）+ 行属性值
@@ -170,32 +207,68 @@ export class IdbStorage implements Storage {
         }
       },
     });
+    // 首屏关键路径只读 meta + 页面列表；search_pages 全量记录（正文纯文本）
+    // 后台加载进缓存，不阻塞标题+页面树渲染。
+    const [meta, linksMeta, pages, indexedCount] = await Promise.all([
+      this.store.get("search_meta", "indexer") as Promise<
+        { key: string; version: number } | undefined
+      >,
+      this.store.get("search_meta", "links") as Promise<
+        { key: string; version: number } | undefined
+      >,
+      this.store.getAll("pages") as Promise<PageMeta[]>,
+      this.store.count("search_pages") as Promise<number>,
+    ]);
+    this.initialPages = pages;
+    const alive = pages.filter((p) => p.deletedAt === null);
+    const needLinks = linksMeta?.version !== 1;
+    // 记录数与存活页数差过大（整库导入/恢复/种子直灌）：逐页增量
+    // reindex 是 N×词条数次 IDB 往返，必须走分片全量构建。
+    const countDrift = Math.abs(indexedCount - alive.length);
+    if (
+      meta?.version !== INDEXER_VERSION ||
+      countDrift > Math.max(64, alive.length * 0.1)
+    ) {
+      // 后台分片建索引：首片落库后搜索即可用，进度事件上报 UI。
+      // 双链关系表缺失时同趟提取，不再单独全量读 docs。
+      let firstChunk!: () => void;
+      this.ready = new Promise<void>((r) => (firstChunk = r));
+      this.fullReady = this.buildAll(alive, needLinks, firstChunk);
+      if (needLinks) this.linksReady = this.fullReady;
+    } else {
+      this.ready = this.loadIndexCache(alive);
+      this.fullReady = this.ready;
+      if (needLinks) {
+        // 旧库无关系表：索引就绪后分片提取（不与首屏抢 IO）
+        this.linksReady = this.ready.then(() => this.rebuildAllLinks(alive));
+      }
+    }
+  }
+
+  /** 索引版本已是当前：后台把 search_pages 读进内存缓存，并对账增删
+   * （崩溃/中断留下的少量不一致走增量，不再触发全量重建）。 */
+  private async loadIndexCache(alive: PageMeta[]): Promise<void> {
     const records = (await this.store.getAll(
       "search_pages",
-    )) as PageIndexRecord[];
-    for (const r of records) {
+    )) as PersistedIndexRecord[];
+    const aliveIds = new Set(alive.map((p) => p.id));
+    for (const rec of records) {
+      const r = revived(rec);
+      if (!aliveIds.has(r.pageId)) {
+        void this.removeFromIndex(r.pageId, r).catch(() => undefined);
+        continue;
+      }
       this.pageCache.set(r.pageId, r);
       if (r.idx !== undefined) {
         this.cacheByIdx.set(r.idx, r);
         this.nextIdx = Math.max(this.nextIdx, r.idx + 1);
       }
     }
-    const meta = (await this.store.get("search_meta", "indexer")) as
-      | { key: string; version: number }
-      | undefined;
-    const pages = (await this.store.getAll("pages")) as PageMeta[];
-    const alive = pages.filter((p) => p.deletedAt === null);
-    if (meta?.version !== INDEXER_VERSION || records.length !== alive.length) {
-      // 不阻塞首屏：后台建索引，searchPages 时等它完成
-      this.ready = this.buildAll(alive);
+    for (const p of alive) {
+      if (!this.pageCache.has(p.id)) this.scheduleReindex(p.id);
     }
-    const linksMeta = (await this.store.get("search_meta", "links")) as
-      | { key: string; version: number }
-      | undefined;
-    if (linksMeta?.version !== 1) {
-      // 旧库无关系表：从全部文档一次性提取（不阻塞首屏）
-      this.linksReady = this.rebuildAllLinks(alive);
-    }
+    await this.flushPending();
+    this.reportIndexProgress(this.pageCache.size, alive.length, true);
   }
 
   private get store(): IDBPDatabase {
@@ -205,95 +278,241 @@ export class IdbStorage implements Storage {
 
   /* ---------- 搜索索引维护 ---------- */
 
-  private async buildAll(alive: PageMeta[]): Promise<void> {
-    const started = performance.now();
-    const docs: Record<string, unknown> = {};
-    for (const doc of (await this.store.getAll("docs")) as PageDoc[]) {
-      docs[doc.pageId] = doc.content;
-    }
-    const input = {
-      pages: alive.map((p) => ({
-        id: p.id,
-        title: p.title,
-        icon: p.icon,
-        updatedAt: p.updatedAt,
-      })),
-      docs,
+  private reportIndexProgress(indexed: number, total: number, done: boolean): void {
+    const stats = {
+      building: !done,
+      indexedPages: indexed,
+      totalPages: total,
+      buildMs: done ? this.indexBuildMs : undefined,
+      termCount: done ? this.indexTermCount : undefined,
     };
-    let records: PageIndexRecord[];
-    let terms: [string, Record<string, number>][];
-    try {
-      const result = await new Promise<{
-        records: PageIndexRecord[];
-        terms: [string, Record<string, number>][];
-      }>((resolve, reject) => {
-        const worker = new Worker(
-          new URL("../search/worker.ts", import.meta.url),
-          { type: "module" },
-        );
-        worker.onmessage = (e) => {
-          worker.terminate();
-          resolve(e.data);
-        };
-        worker.onerror = (e) => {
-          worker.terminate();
-          reject(new Error(e.message));
-        };
-        worker.postMessage(input);
+    (window as unknown as { __xxSearchStats?: unknown }).__xxSearchStats = stats;
+    window.dispatchEvent(
+      new CustomEvent("xx-index-progress", { detail: stats }),
+    );
+  }
+  private indexBuildMs = 0;
+  private indexTermCount = 0;
+
+  /**
+   * 全量建索引：1024 页一片（与 postings shard 对齐，每片的
+   * (term, shard) 只写一次），Worker 算、主线程逐片落库并更新缓存。
+   * 首片完成后 onFirstChunk 放行搜索（结果随后续片补全）；
+   * meta 版本最后写，中途关页下次启动整表重建，不留半成品冒充完成。
+   */
+  private async buildAll(
+    alive: PageMeta[],
+    includeLinks: boolean,
+    onFirstChunk: () => void,
+  ): Promise<void> {
+    const started = performance.now();
+    const CHUNK = 1024; // 与 postings shard 对齐；首片取小让搜索尽快可用
+    this.postingsCache.clear();
+    this.pageCache.clear();
+    this.cacheByIdx.clear();
+    const clearStores = includeLinks
+      ? ["search_terms", "search_pages", "page_links"]
+      : ["search_terms", "search_pages"];
+    const clearTx = this.store.transaction(clearStores, "readwrite");
+    for (const name of clearStores) {
+      await clearTx.objectStore(name).clear();
+    }
+    await clearTx.done;
+    this.reportIndexProgress(0, alive.length, false);
+    if (alive.length === 0) onFirstChunk();
+
+    let worker: Worker | null = null;
+    if (alive.length > 0) {
+      try {
+        worker = new Worker(new URL("../search/worker.ts", import.meta.url), {
+          type: "module",
+        });
+      } catch {
+        worker = null;
+      }
+    }
+    const termSet = new Set<string>();
+    // 分片边界：首片 128 页（搜索 <5s 可达），第二片补齐首个 shard，
+    // 其后整 shard（1024 页）一片，(term, shard) 只写一次。
+    const boundaries: [number, number][] = [];
+    for (let start = 0; start < alive.length;) {
+      const size =
+        start === 0
+          ? 128
+          : CHUNK - (start % CHUNK || CHUNK) + (start % CHUNK === 0 ? CHUNK : 0);
+      const end = Math.min(start + size, alive.length);
+      boundaries.push([start, end]);
+      start = end;
+    }
+    // 流水线：下一片的读 docs + Worker 计算与当前片落库重叠，
+    // 不再读→算→写串行等待。Worker 单线程，消息经队列串行投递。
+    let workerQueue: Promise<unknown> = Promise.resolve();
+    const computeChunk = async (
+      start: number,
+      end: number,
+    ): Promise<BuildChunkOutput> => {
+      const slice = alive.slice(start, end);
+      const docTx = this.store.transaction("docs", "readonly");
+      const docStore = docTx.objectStore("docs");
+      const docsArr = (await Promise.all(
+        slice.map((p) => docStore.get(p.id)),
+      )) as (PageDoc | undefined)[];
+      await docTx.done;
+      const docs: Record<string, unknown> = {};
+      slice.forEach((p, i) => {
+        docs[p.id] = docsArr[i]?.content ?? null;
       });
-      records = result.records;
-      terms = result.terms;
-    } catch {
-      // Worker 不可用时主线程兜底（功能不降级，只慢一次）
-      records = input.pages.map((p) => buildPageIndex(p, docs[p.id] ?? null));
-      const map = new Map<string, Record<string, number>>();
-      records.forEach((r, idx) => {
-        r.idx = idx;
-        for (const [term, score] of Object.entries(r.terms ?? {})) {
-          const postings = map.get(term) ?? {};
-          postings[String(idx)] = score;
-          map.set(term, postings);
+      const input: BuildChunkInput = {
+        pages: slice.map((p) => ({
+          id: p.id,
+          title: p.title,
+          icon: p.icon,
+          updatedAt: p.updatedAt,
+        })),
+        docs,
+        startIdx: start,
+        includeLinks,
+      };
+      if (!worker) return this.buildChunkOnMainThread(input);
+      const run = workerQueue.then(async () => {
+        if (!worker) return this.buildChunkOnMainThread(input);
+        try {
+          return await new Promise<BuildChunkOutput>((resolve, reject) => {
+            worker!.onmessage = (e) => resolve(e.data as BuildChunkOutput);
+            worker!.onerror = (e) => reject(new Error(e.message));
+            worker!.postMessage(input);
+          });
+        } catch (e) {
+          // Worker 中途失败：降级主线程同分片续建，不留半成品
+          console.warn("[xingxing] 索引 Worker 失败，降级主线程构建", e);
+          worker.terminate();
+          worker = null;
+          return this.buildChunkOnMainThread(input);
         }
       });
-      terms = [...map.entries()];
-    }
-    const clearTx = this.store.transaction(
-      ["search_terms", "search_pages"],
-      "readwrite",
-    );
-    await clearTx.objectStore("search_terms").clear();
-    await clearTx.objectStore("search_pages").clear();
-    await clearTx.done;
-    for (let i = 0; i < records.length; i += 200) {
-      const tx = this.store.transaction("search_pages", "readwrite");
-      for (const r of records.slice(i, i + 200)) {
-        void tx.objectStore("search_pages").put(persisted(r));
+      workerQueue = run.catch(() => undefined);
+      return run;
+    };
+    try {
+      let pending =
+        boundaries.length > 0
+          ? computeChunk(boundaries[0][0], boundaries[0][1])
+          : null;
+      for (let i = 0; i < boundaries.length; i++) {
+        const [start, chunkEnd] = boundaries[i];
+        const out = await pending!;
+        pending =
+          i + 1 < boundaries.length
+            ? computeChunk(boundaries[i + 1][0], boundaries[i + 1][1])
+            : null;
+        const tx = this.store.transaction(
+          includeLinks
+            ? ["search_pages", "search_terms", "page_links"]
+            : ["search_pages", "search_terms"],
+          "readwrite",
+        );
+        const pageStore = tx.objectStore("search_pages");
+        for (const r of out.records) void pageStore.put(persisted(r));
+        const termStore = tx.objectStore("search_terms");
+        if (start % CHUNK !== 0) {
+          // 首片小分片续写同一 shard：与已有 blob 合并，不能覆盖
+          const existing = (await Promise.all(
+            out.postings.map(([term, shard]) => termStore.get([term, shard])),
+          )) as (TermRecord | undefined)[];
+          out.postings.forEach(([term, shard, blob], j) => {
+            termSet.add(term);
+            const merged = existing[j]
+              ? encodePostings(shard, [
+                  ...decodePostings(shard, existing[j].blob),
+                  ...decodePostings(shard, blob),
+                ])
+              : blob;
+            void termStore.put({ term, shard, blob: merged } satisfies TermRecord);
+          });
+        } else {
+          for (const [term, shard, blob] of out.postings) {
+            termSet.add(term);
+            void termStore.put({ term, shard, blob } satisfies TermRecord);
+          }
+        }
+        if (includeLinks) {
+          const linkStore = tx.objectStore("page_links");
+          for (const l of out.links) void linkStore.put(l);
+        }
+        await tx.done;
+        for (const r of out.records) {
+          this.pageCache.set(r.pageId, r);
+          if (r.idx !== undefined) this.cacheByIdx.set(r.idx, r);
+        }
+        this.reportIndexProgress(chunkEnd, alive.length, false);
+        if (start === 0) onFirstChunk();
+        // 让出主线程一帧：落库/克隆不连占，首屏交互与滚动不被饿死
+        await new Promise((r) => setTimeout(r, 0));
       }
-      await tx.done;
-    }
-    for (let i = 0; i < terms.length; i += 500) {
-      const tx = this.store.transaction("search_terms", "readwrite");
-      for (const [term, postings] of terms.slice(i, i + 500)) {
-        void tx.objectStore("search_terms").put({ term, postings });
-      }
-      await tx.done;
+    } finally {
+      worker?.terminate();
     }
     await this.store.put("search_meta", {
       key: "indexer",
       version: INDEXER_VERSION,
     });
-    this.pageCache = new Map(records.map((r) => [r.pageId, r]));
-    this.cacheByIdx = new Map(
-      records.map((r) => [r.idx ?? 0, r] as [number, PageIndexRecord]),
-    );
-    this.nextIdx = records.length;
-    const stats = {
-      buildMs: Math.round(performance.now() - started),
-      indexedPages: records.length,
-      termCount: terms.length,
+    if (includeLinks) {
+      await this.store.put("search_meta", { key: "links", version: 1 });
+    }
+    this.nextIdx = alive.length;
+    this.indexBuildMs = Math.round(performance.now() - started);
+    this.indexTermCount = termSet.size;
+    this.reportIndexProgress(alive.length, alive.length, true);
+    onFirstChunk();
+  }
+
+  /** Worker 不可用时主线程兜底（同分片协议，功能不降级，只慢）。 */
+  private async buildChunkOnMainThread(
+    input: BuildChunkInput,
+  ): Promise<BuildChunkOutput> {
+    const { buildPageIndex } = await import("../search/pinyin");
+    const records: PageIndexRecord[] = [];
+    const byTerm = new Map<string, [number, number][]>();
+    const links: BuildChunkOutput["links"] = [];
+    for (let i = 0; i < input.pages.length; i++) {
+      const p = input.pages[i];
+      // 主线程兜底必须让帧：整片同步算会冻住 UI 数十秒
+      if (i > 0 && i % 32 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      const idx = input.startIdx + i;
+      const record = buildPageIndex(p, input.docs[p.id] ?? null);
+      record.idx = idx;
+      for (const [term, score] of Object.entries(record.terms ?? {})) {
+        const list = byTerm.get(term) ?? [];
+        list.push([idx, score]);
+        byTerm.set(term, list);
+      }
+      delete record.terms;
+      records.push(record);
+      if (input.includeLinks) {
+        for (const link of extractLinks(input.docs[p.id] ?? null)) {
+          links.push({
+            id: `${p.id}->${link.targetId}->${link.context}`,
+            sourceId: p.id,
+            targetId: link.targetId,
+            context: link.context,
+          });
+        }
+      }
+    }
+    return {
+      records,
+      postings: [...byTerm.entries()].map(
+        ([term, entries]) =>
+          [
+            term,
+            postingShard(input.startIdx),
+            encodePostings(postingShard(input.startIdx), entries),
+          ] as [string, number, Uint8Array],
+      ),
+      links,
     };
-    (window as unknown as { __xxSearchStats?: unknown }).__xxSearchStats =
-      stats;
   }
 
   private scheduleReindex(pageId: string): void {
@@ -319,6 +538,51 @@ export class IdbStorage implements Storage {
     await Promise.all([...this.pendingWork]);
   }
 
+  /**
+   * 把单页的 term 分数变化应用到打包 postings：只读改写本页 shard 的
+   * blob（≤1024 条），不触碰其他 shard。changes: term → 新分数（null=移除）。
+   */
+  private async applyTermChanges(
+    idx: number,
+    changes: Map<string, number | null>,
+    pageRecord: PageIndexRecord | null,
+    pageId: string,
+  ): Promise<void> {
+    const shard = postingShard(idx);
+    const terms = [...changes.keys()];
+    const tx = this.store.transaction(
+      ["search_terms", "search_pages"],
+      "readwrite",
+    );
+    const termStore = tx.objectStore("search_terms");
+    const existing = (await Promise.all(
+      terms.map((t) => termStore.get([t, shard])),
+    )) as (TermRecord | undefined)[];
+    terms.forEach((term, i) => {
+      const entries = new Map<number, number>(
+        existing[i] ? decodePostings(shard, existing[i].blob) : [],
+      );
+      const score = changes.get(term);
+      if (score === null || score === undefined) entries.delete(idx);
+      else entries.set(idx, score);
+      if (entries.size === 0) void termStore.delete([term, shard]);
+      else {
+        void termStore.put({
+          term,
+          shard,
+          blob: encodePostings(shard, entries),
+        } satisfies TermRecord);
+      }
+      this.postingsCache.delete(term);
+    });
+    if (pageRecord) {
+      void tx.objectStore("search_pages").put(persisted(pageRecord));
+    } else {
+      void tx.objectStore("search_pages").delete(pageId);
+    }
+    await tx.done;
+  }
+
   private async reindexPage(pageId: string): Promise<void> {
     const page = (await this.store.get("pages", pageId)) as
       | PageMeta
@@ -330,81 +594,74 @@ export class IdbStorage implements Storage {
     const doc = (await this.store.get("docs", pageId)) as
       | PageDoc
       | undefined;
+    // 拼音库懒加载：首屏主包不含 pinyin-pro，首次增量重索引时才载入
+    const { buildPageIndex } = await import("../search/pinyin");
     const record = buildPageIndex(page, doc?.content ?? null);
     const old = this.pageCache.get(pageId);
     record.idx = old?.idx ?? this.nextIdx++;
     const oldTerms = old ? recordTerms(old) : {};
     const newTerms = record.terms ?? {};
     // 只写分数变化的 term：追加一段正文只动几十个 term，不重写全表
-    const affected = Object.keys({ ...oldTerms, ...newTerms }).filter(
-      (t) => oldTerms[t] !== newTerms[t],
-    );
-    const key = String(record.idx);
-    const tx = this.store.transaction(
-      ["search_terms", "search_pages"],
-      "readwrite",
-    );
-    const termStore = tx.objectStore("search_terms");
-    const existing = (await Promise.all(
-      affected.map((t) => termStore.get(t)),
-    )) as (TermRecord | undefined)[];
-    affected.forEach((term, i) => {
-      const postings = { ...(existing[i]?.postings ?? {}) };
-      if (newTerms[term] !== undefined) postings[key] = newTerms[term];
-      else delete postings[key];
-      if (Object.keys(postings).length === 0) void termStore.delete(term);
-      else void termStore.put({ term, postings });
-    });
-    void tx.objectStore("search_pages").put(persisted(record));
-    await tx.done;
+    const changes = new Map<string, number | null>();
+    for (const t of Object.keys({ ...oldTerms, ...newTerms })) {
+      if (oldTerms[t] !== newTerms[t]) {
+        changes.set(t, newTerms[t] ?? null);
+      }
+    }
+    await this.applyTermChanges(record.idx, changes, record, pageId);
     this.pageCache.set(pageId, record);
     this.cacheByIdx.set(record.idx, record);
   }
 
-  private async removeFromIndex(pageId: string): Promise<void> {
-    const old = this.pageCache.get(pageId);
-    if (!old) return;
-    const key = String(old.idx ?? -1);
-    const termKeys = Object.keys(recordTerms(old));
-    const tx = this.store.transaction(
-      ["search_terms", "search_pages"],
-      "readwrite",
+  private async removeFromIndex(
+    pageId: string,
+    known?: PageIndexRecord,
+  ): Promise<void> {
+    const old = known ?? this.pageCache.get(pageId);
+    if (!old || old.idx === undefined) {
+      // 无缓存记录（从未索引）：只清 search_pages 残留
+      await this.store.delete("search_pages", pageId);
+      this.pageCache.delete(pageId);
+      return;
+    }
+    const changes = new Map<string, number | null>(
+      Object.keys(recordTerms(old)).map((t) => [t, null] as [string, null]),
     );
-    const termStore = tx.objectStore("search_terms");
-    const existing = (await Promise.all(
-      termKeys.map((t) => termStore.get(t)),
-    )) as (TermRecord | undefined)[];
-    termKeys.forEach((term, i) => {
-      const postings = { ...(existing[i]?.postings ?? {}) };
-      delete postings[key];
-      if (Object.keys(postings).length === 0) void termStore.delete(term);
-      else void termStore.put({ term, postings });
-    });
-    void tx.objectStore("search_pages").delete(pageId);
-    await tx.done;
+    await this.applyTermChanges(old.idx, changes, null, pageId);
     this.pageCache.delete(pageId);
-    if (old.idx !== undefined) this.cacheByIdx.delete(old.idx);
+    this.cacheByIdx.delete(old.idx);
   }
 
   /* ---------- 双链关系维护 ---------- */
 
   private async rebuildAllLinks(alive: PageMeta[]): Promise<void> {
-    const docs = (await this.store.getAll("docs")) as PageDoc[];
-    const aliveIds = new Set(alive.map((p) => p.id));
-    const tx = this.store.transaction("page_links", "readwrite");
-    await tx.objectStore("page_links").clear();
-    for (const doc of docs) {
-      if (!aliveIds.has(doc.pageId)) continue;
-      for (const link of extractLinks(doc.content)) {
-        void tx.objectStore("page_links").put({
-          id: `${doc.pageId}->${link.targetId}->${link.context}`,
-          sourceId: doc.pageId,
-          targetId: link.targetId,
-          context: link.context,
-        } satisfies LinkRecord);
-      }
+    const clearTx = this.store.transaction("page_links", "readwrite");
+    await clearTx.objectStore("page_links").clear();
+    await clearTx.done;
+    // 分片读 docs（单事务批量 get），不全量克隆、不与首屏抢 IO
+    for (let start = 0; start < alive.length; start += 512) {
+      const slice = alive.slice(start, start + 512);
+      const docTx = this.store.transaction("docs", "readonly");
+      const docStore = docTx.objectStore("docs");
+      const docs = (await Promise.all(
+        slice.map((p) => docStore.get(p.id)),
+      )) as (PageDoc | undefined)[];
+      await docTx.done;
+      const tx = this.store.transaction("page_links", "readwrite");
+      const store = tx.objectStore("page_links");
+      slice.forEach((p, i) => {
+        for (const link of extractLinks(docs[i]?.content ?? null)) {
+          void store.put({
+            id: `${p.id}->${link.targetId}->${link.context}`,
+            sourceId: p.id,
+            targetId: link.targetId,
+            context: link.context,
+          } satisfies LinkRecord);
+        }
+      });
+      await tx.done;
+      await new Promise((r) => setTimeout(r, 0));
     }
-    await tx.done;
     await this.store.put("search_meta", { key: "links", version: 1 });
   }
 
@@ -460,80 +717,117 @@ export class IdbStorage implements Storage {
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
+  /** 取 term 的全部 postings（跨 shard 合并，热 term 走内存缓存）。 */
+  private async termPostings(term: string): Promise<[number, number][]> {
+    const cached = this.postingsCache.get(term);
+    if (cached) return cached;
+    const range = IDBKeyRange.bound([term, 0], [term, Number.MAX_SAFE_INTEGER]);
+    const recs = (await this.store.getAll(
+      "search_terms",
+      range,
+    )) as TermRecord[];
+    const out: [number, number][] = [];
+    for (const rec of recs) out.push(...decodePostings(rec.shard, rec.blob));
+    if (this.postingsCache.size > 4000) this.postingsCache.clear();
+    this.postingsCache.set(term, out);
+    return out;
+  }
+
   async searchPages(query: string, limit = 20): Promise<SearchHit[]> {
+    // 只等首片索引/缓存加载，不等全量构建（构建中结果随片补全）
     await this.ready;
     await this.flushPending();
     const q = parseQuery(query);
     if (q.terms.length === 0 && !q.pinyin) return [];
-    const scores = new Map<string, number>();
-    const add = (pageId: string, score: number) =>
-      scores.set(pageId, (scores.get(pageId) ?? 0) + score);
+    const scores = new Map<number, number>();
+    const add = (idx: number, score: number) =>
+      scores.set(idx, (scores.get(idx) ?? 0) + score);
 
     if (q.terms.length > 0) {
-      const tx = this.store.transaction("search_terms", "readonly");
-      const termStore = tx.objectStore("search_terms");
-      const exact = (await Promise.all(
-        q.terms.map((t) => termStore.get(t)),
-      )) as (TermRecord | undefined)[];
-      const matchedTerms = new Map<string, number>();
-      exact.forEach((rec) => {
-        if (!rec) return;
-        for (const [idx, score] of Object.entries(rec.postings)) {
-          const record = this.cacheByIdx.get(Number(idx));
-          if (!record) continue;
-          add(record.pageId, score);
-          matchedTerms.set(
-            record.pageId,
-            (matchedTerms.get(record.pageId) ?? 0) + 1,
-          );
+      const matchedTerms = new Map<number, number>();
+      for (const term of q.terms) {
+        for (const [idx, score] of await this.termPostings(term)) {
+          add(idx, score);
+          matchedTerms.set(idx, (matchedTerms.get(idx) ?? 0) + 1);
         }
-      });
+      }
       // 全 term 命中加成（短语式查询排前）
       if (q.terms.length > 1) {
-        for (const [pageId, n] of matchedTerms) {
+        for (const [idx, n] of matchedTerms) {
           if (n === q.terms.length) {
-            scores.set(pageId, (scores.get(pageId) ?? 0) * 1.5);
+            scores.set(idx, (scores.get(idx) ?? 0) * 1.5);
           }
         }
       }
-      // 拉丁前缀（英文词未打完也能搜）
+      // 拉丁前缀（英文词未打完也能搜）：范围扫至多 60 个 term
       for (const prefix of q.prefixTerms) {
-        const range = IDBKeyRange.bound(prefix, prefix + "\uffff");
-        const recs = (await termStore.getAll(range, 60)) as TermRecord[];
+        const range = IDBKeyRange.bound(
+          [prefix, 0],
+          [prefix + "\uffff", Number.MAX_SAFE_INTEGER],
+        );
+        const recs = (await this.store.getAll(
+          "search_terms",
+          range,
+          300,
+        )) as TermRecord[];
+        const seen = new Set<string>();
         for (const rec of recs) {
           if (rec.term === prefix) continue;
-          for (const [idx, score] of Object.entries(rec.postings)) {
-            const record = this.cacheByIdx.get(Number(idx));
-            if (record) add(record.pageId, score * 0.6);
+          if (!seen.has(rec.term)) {
+            if (seen.size >= 60) break;
+            seen.add(rec.term);
+          }
+          for (const [idx, score] of decodePostings(rec.shard, rec.blob)) {
+            add(idx, score * 0.6);
           }
         }
       }
-      await tx.done;
     }
 
-    // 短语/拼音加分：扫单页记录（标题权重在 bonusScore 内）
-    for (const record of this.pageCache.values()) {
-      const bonus = bonusScore(record, q);
-      if (bonus > 0) add(record.pageId, bonus);
+    // 拼音候选：查询 bigram 并入倒排生成候选，不再逐页扫拼音字段。
+    // bigram 分值只作预排序权重（字段权重 50/45/6），不进最终分：
+    // 最终分 = term 分 + bonusScore 精确子串加分，散列 bigram 命中
+    // （子串不成立）bonus 为 0 会被过滤，不产生假阳性。
+    const preScore = new Map<number, number>(scores);
+    if (q.pinyin) {
+      for (const term of pinyinQueryTerms(q.pinyin)) {
+        for (const [idx, score] of await this.termPostings(term)) {
+          if ((preScore.get(idx) ?? 0) < (scores.get(idx) ?? 0) + score) {
+            preScore.set(idx, (scores.get(idx) ?? 0) + score);
+          }
+          if (!scores.has(idx)) scores.set(idx, 0);
+        }
+      }
     }
 
-    return [...scores.entries()]
-      .filter(([pageId, score]) => score > 0 && this.pageCache.has(pageId))
+    // 候选集内打分：预分截断后只对前列候选算短语/拼音 bonus，
+    // 禁止逐查询全扫全部记录（万页时旧路径 p50 约 92ms）。
+    const cap = Math.max(limit * 20, 400);
+    const candidates = [...preScore.entries()]
+      .filter(([idx]) => this.cacheByIdx.has(idx))
       .sort((a, b) => b[1] - a[1])
-      .slice(0, limit)
-      .map(([pageId, score]) => {
-        const record = this.pageCache.get(pageId)!;
-        const { snippet, highlights } = makeSnippet(record.bodyText, q);
-        return {
-          pageId,
-          title: record.title,
-          icon: record.icon,
-          score,
-          snippet,
-          highlights,
-          titleHighlights: titleHighlights(record.title, q),
-        };
-      });
+      .slice(0, cap)
+      .map(([idx]) => [idx, scores.get(idx) ?? 0] as [number, number]);
+    const ranked = candidates
+      .map(([idx, score]) => {
+        const record = this.cacheByIdx.get(idx)!;
+        return { record, score: score + bonusScore(record, q) };
+      })
+      .filter((r) => r.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+    return ranked.map(({ record, score }) => {
+      const { snippet, highlights } = makeSnippet(record.bodyText, q);
+      return {
+        pageId: record.pageId,
+        title: record.title,
+        icon: record.icon,
+        score,
+        snippet,
+        highlights,
+        titleHighlights: titleHighlights(record.title, q),
+      };
+    });
   }
 
   /* ---------- 工作区 / 页面 ---------- */
@@ -625,6 +919,14 @@ export class IdbStorage implements Storage {
   }
 
   async listPages(workspaceId: string): Promise<PageMeta[]> {
+    // init 已全量读过 pages：首次调用直接复用，省一趟 IDB 全表克隆
+    if (this.initialPages) {
+      const cached = this.initialPages;
+      this.initialPages = null;
+      return cached
+        .filter((p) => p.workspaceId === workspaceId)
+        .map(normalizePage);
+    }
     const pages = (await this.store.getAllFromIndex(
       "pages",
       "by-workspace",
@@ -1040,18 +1342,23 @@ export class IdbStorage implements Storage {
       "by-database",
       pageId,
     )) as RowValuesRecord[];
+    // 批量取行页：单事务内并行 get，消 5000 次串行 IDB 往返（N+1）
+    const pageTx = this.store.transaction("pages", "readonly");
+    const pageStore = pageTx.objectStore("pages");
+    const pages = (await Promise.all(
+      records.map((rec) => pageStore.get(rec.rowPageId)),
+    )) as (PageMeta | undefined)[];
+    await pageTx.done;
     const rows: DatabaseData["rows"] = [];
-    for (const rec of records) {
-      const page = (await this.store.get("pages", rec.rowPageId)) as
-        | PageMeta
-        | undefined;
-      if (!page || page.deletedAt !== null) continue;
+    records.forEach((rec, i) => {
+      const page = pages[i];
+      if (!page || page.deletedAt !== null) return;
       rows.push({
         page: normalizePage(page),
         values: rec.values ?? {},
         sortOrder: rec.sortOrder,
       });
-    }
+    });
     rows.sort(
       (a, b) => a.sortOrder - b.sortOrder || a.page.createdAt - b.page.createdAt,
     );

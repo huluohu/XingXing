@@ -79,6 +79,18 @@ try {
     page.evaluate(() => (performance.memory ? performance.memory.usedJSHeapSize / 1048576 : null));
   const domNodes = () => page.evaluate(() => document.querySelectorAll("*").length);
   const treeRows = () => page.evaluate(() => document.querySelectorAll(".page-tree .tree-row").length);
+  // 虚拟滚动：目标行可能不在 DOM，逐屏滚动页面树直到行渲染再点击
+  const clickTreePage = (id) =>
+    page.evaluate(async (pageId) => {
+      const tree = document.querySelector(".page-tree");
+      const find = () => document.querySelector(`[data-page-id="${pageId}"]`);
+      tree.scrollTop = 0;
+      for (let guard = 0; guard < 200 && !find(); guard++) {
+        tree.scrollTop += tree.clientHeight;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }
+      find()?.click();
+    }, id);
 
   /* ---------- 空工作区首载（基线） ---------- */
   await stage("empty-first-load", async () => {
@@ -169,10 +181,18 @@ try {
       const hits = await window.__xxStorage.searchPages("紫石英137号");
       return { ms: performance.now() - t0, hits: hits.length };
     });
-    R.indexReadyFromReloadMs = Date.now() - reloadStart;
     R.firstSearchMs = first.ms;
+    R.firstSearchFromReloadMs = Date.now() - reloadStart;
+    log(`first search (index may still be building): ${fmtMs(first.ms)} hits=${first.hits}, ${fmtMs(R.firstSearchFromReloadMs)} after reload start`);
+    // 等全量构建完成再量搜索延迟（分片构建期间结果不完整）
+    await page.waitForFunction(
+      () => window.__xxSearchStats && !window.__xxSearchStats.building,
+      null,
+      { timeout: 600000 },
+    );
+    R.indexReadyFromReloadMs = Date.now() - reloadStart;
     R.searchStats = await page.evaluate(() => window.__xxSearchStats ?? null);
-    log(`index ready ${fmtMs(R.indexReadyFromReloadMs)} after reload start; worker buildMs=${R.searchStats?.buildMs} indexedPages=${R.searchStats?.indexedPages} termCount=${R.searchStats?.termCount}; first search ${fmtMs(first.ms)} hits=${first.hits}`);
+    log(`index fully ready ${fmtMs(R.indexReadyFromReloadMs)} after reload start; worker buildMs=${R.searchStats?.buildMs} indexedPages=${R.searchStats?.indexedPages} termCount=${R.searchStats?.termCount}`);
   });
 
   /* ---------- 搜索延迟：中文词 / 拼音全拼 / 首字母，各 20 ---------- */
@@ -231,7 +251,7 @@ try {
     R.warmReloadMs = stats(samples).p50;
     // 可交互证据：点第二个根页，标题切换
     const t1 = Date.now();
-    await page.evaluate((id) => document.querySelector(`[data-page-id="${id}"]`)?.click(), lay.pageId(1));
+    await clickTreePage(lay.pageId(1));
     await page.waitForFunction(
       (title) => document.querySelector(".page-title")?.value === title,
       pageAt(1, PAGES).meta.title,
@@ -243,7 +263,7 @@ try {
   /* ---------- 大页打开 ---------- */
   await stage("big-page-open", async () => {
     const t0 = Date.now();
-    await page.evaluate((id) => document.querySelector(`[data-page-id="${id}"]`)?.click(), lay.bigPageId);
+    await clickTreePage(lay.bigPageId);
     await page.waitForFunction(
       (n) => document.querySelectorAll(".bn-editor [data-content-type]").length >= n,
       BIG,
@@ -255,6 +275,35 @@ try {
     R.bigPageDomNodes = await domNodes();
     R.heapBigPageMB = await heapMB();
     log(`big page (${BIG} blocks) open → all blocks in DOM: ${fmtMs(R.bigPageOpenMs)}, DOM=${R.bigPageDomNodes}, heap=${R.heapBigPageMB?.toFixed(0)}MB`);
+    R.bigPageScroll = await page.evaluate(async () => {
+      const el = document.querySelector(".editor-scroll");
+      el.scrollTop = 0;
+      await new Promise((r) => setTimeout(r, 300));
+      const deltas = [];
+      let last = performance.now();
+      const start = last;
+      await new Promise((resolve) => {
+        const step = (now) => {
+          deltas.push(now - last);
+          last = now;
+          el.scrollTop += 600;
+          if (now - start < 3000 && el.scrollTop < el.scrollHeight - el.clientHeight - 10) {
+            requestAnimationFrame(step);
+          } else resolve();
+        };
+        requestAnimationFrame(step);
+      });
+      const frames = deltas.slice(1);
+      const sorted = [...frames].sort((a, b) => a - b);
+      return {
+        frames: frames.length,
+        fps: frames.length / (frames.reduce((a, b) => a + b, 0) / 1000),
+        frameP50: sorted[Math.floor(sorted.length / 2)],
+        longFrames32: frames.filter((d) => d > 32).length,
+      };
+    });
+    log(`big page scroll: fps=${R.bigPageScroll.fps.toFixed(1)} frame p50=${fmtMs(R.bigPageScroll.frameP50)} long>32ms=${R.bigPageScroll.longFrames32}/${R.bigPageScroll.frames}`);
+    await page.evaluate(() => { document.querySelector(".editor-scroll").scrollTop = 0; });
   });
 
   /* ---------- 数据库：首屏 / 排序 / 筛选 / 看板 ---------- */
@@ -275,9 +324,11 @@ try {
 
   await stage("database-open", async () => {
     const t0 = Date.now();
-    await page.evaluate((id) => document.querySelector(`[data-page-id="${id}"]`)?.click(), lay.dbPageId);
+    await clickTreePage(lay.dbPageId);
     await page.waitForFunction(
-      (n) => document.querySelectorAll(".db-table .db-row").length >= n,
+      (n) =>
+        Number(document.querySelector(".db-table-scroll")?.dataset.totalRows ?? 0) >= n &&
+        document.querySelectorAll(".db-table .db-row").length > 0,
       ROWS,
       { timeout: 240000 },
     );
@@ -285,7 +336,8 @@ try {
     R.dbOpenMs = Date.now() - t0;
     R.dbDomNodes = await domNodes();
     R.heapDbMB = await heapMB();
-    log(`database table (${ROWS} rows) open → all rows in DOM: ${fmtMs(R.dbOpenMs)}, DOM=${R.dbDomNodes}, heap=${R.heapDbMB?.toFixed(0)}MB`);
+    R.dbDomRows = await page.evaluate(() => document.querySelectorAll(".db-table .db-row").length);
+    log(`database table (${ROWS} rows) open → first window rendered: ${fmtMs(R.dbOpenMs)}, DOM rows=${R.dbDomRows}, DOM=${R.dbDomNodes}, heap=${R.heapDbMB?.toFixed(0)}MB`);
   });
 
   await stage("database-sort", async () => {
@@ -311,7 +363,7 @@ try {
     const t0 = Date.now();
     await page.selectOption("select[aria-label='筛选值']", OPT.done);
     await page.waitForFunction(
-      (n) => document.querySelectorAll(".db-table .db-row").length === n,
+      (n) => Number(document.querySelector(".db-table-scroll")?.dataset.totalRows ?? -1) === n,
       exact,
       { timeout: 120000 },
     );
@@ -322,29 +374,32 @@ try {
     // 清筛选+排序，恢复全量
     await page.mouse.click(900, 60);
     await page.click("button[aria-label='移除筛选']");
-    await page.waitForFunction((n) => document.querySelectorAll(".db-table .db-row").length === n, ROWS, { timeout: 120000 });
+    await page.waitForFunction((n) => Number(document.querySelector(".db-table-scroll")?.dataset.totalRows ?? -1) === n, ROWS, { timeout: 120000 });
     const rmSort = await page.$("button[aria-label='移除排序']");
     if (rmSort) {
       await rmSort.click();
       await page.waitForTimeout(300);
     }
-    log(`database restored to ${await dbRowCount()} rows`);
+    log(`database restored to ${ROWS} logical rows, DOM rows=${await dbRowCount()}`);
   });
 
   await stage("database-kanban", async () => {
     const t0 = Date.now();
     await page.click(".db-view-tab[data-view-type='kanban']");
     await page.waitForFunction(
-      (n) => document.querySelectorAll(".db-kanban .db-card").length >= n,
+      (n) =>
+        Number(document.querySelector(".db-kanban")?.dataset.totalCards ?? 0) >= n &&
+        document.querySelectorAll(".db-kanban .db-card").length > 0,
       ROWS,
       { timeout: 240000 },
     );
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     R.dbKanbanMs = Date.now() - t0;
     R.dbKanbanDomNodes = await domNodes();
-    log(`database kanban (${ROWS} cards): ${fmtMs(R.dbKanbanMs)}, DOM=${R.dbKanbanDomNodes}`);
+    R.dbKanbanDomCards = await page.evaluate(() => document.querySelectorAll(".db-kanban .db-card").length);
+    log(`database kanban (${ROWS} cards): ${fmtMs(R.dbKanbanMs)}, DOM cards=${R.dbKanbanDomCards}, DOM=${R.dbKanbanDomNodes}`);
     await page.click(".db-view-tab[data-view-type='table']");
-    await page.waitForFunction((n) => document.querySelectorAll(".db-table .db-row").length >= n, ROWS, { timeout: 240000 });
+    await page.waitForFunction((n) => Number(document.querySelector(".db-table-scroll")?.dataset.totalRows ?? 0) >= n, ROWS, { timeout: 240000 });
   });
 
   /* ---------- IndexedDB 占用 ---------- */
@@ -363,7 +418,21 @@ try {
           req.onsuccess = () => resolve(req.result);
           req.onerror = () => reject(req.error);
         });
-        stores[name] = { records: all.length, jsonBytes: new Blob([JSON.stringify(all)]).size };
+        // 打包 postings/首字母是 Uint8Array：按 byteLength 计，
+        // JSON.stringify 会把 typed array 展开成 {"0":..} 虚高数倍
+        const sizeOf = (v) => {
+          if (v instanceof Uint8Array) return v.byteLength;
+          if (Array.isArray(v)) return v.reduce((a, x) => a + sizeOf(x) + 1, 2);
+          if (v && typeof v === "object") {
+            return Object.entries(v).reduce(
+              (a, [k, x]) => a + k.length + 3 + sizeOf(x),
+              2,
+            );
+          }
+          if (typeof v === "string") return v.length * 2 + 2; // UTF-16 近似，避免逐串 Blob 构造
+          return 8;
+        };
+        stores[name] = { records: all.length, jsonBytes: sizeOf(all) };
       }
       db.close();
       return { estimateUsage: estimate?.usage ?? null, estimateQuota: estimate?.quota ?? null, stores };
@@ -397,12 +466,32 @@ try {
   /* ---------- 页面树展开全部 + 滚动帧率 ---------- */
   await stage("tree-expand-scroll", async () => {
     const t0 = Date.now();
-    await page.evaluate(() => {
-      document.querySelectorAll(".page-tree .tree-chevron:not(.open)").forEach((b) => b.click());
-    });
     const expectedRows = PAGES + 2; // 普通页 + 大页 + 数据库页（行页不进树）
+    // 虚拟滚动下只有视口内行在 DOM：逐屏滚动并点开未展开三角，
+    // 直到逻辑总行数（data-total-rows）达到全展开
+    await page.evaluate(async (expected) => {
+      const tree = document.querySelector(".page-tree");
+      const total = () => Number(tree.dataset.totalRows ?? 0);
+      tree.scrollTop = 0;
+      for (let guard = 0; guard < 4000 && total() < expected; guard++) {
+        document
+          .querySelectorAll(".page-tree .tree-chevron:not(.open)")
+          .forEach((b) => b.click());
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        if (total() >= expected) break;
+        const before = tree.scrollTop;
+        tree.scrollTop += tree.clientHeight + 600;
+        await new Promise((r) => requestAnimationFrame(r));
+        if (tree.scrollTop === before) {
+          // 到底仍未全展开：回顶部再扫一轮（展开后总高变大）
+          tree.scrollTop = 0;
+          await new Promise((r) => setTimeout(r, 30));
+        }
+      }
+      tree.scrollTop = 0;
+    }, expectedRows);
     await page.waitForFunction(
-      (n) => document.querySelectorAll(".page-tree .tree-row").length >= n,
+      (n) => Number(document.querySelector(".page-tree")?.dataset.totalRows ?? 0) >= n,
       expectedRows,
       { timeout: 240000 },
     );
@@ -411,7 +500,8 @@ try {
     R.treeRowsExpanded = await treeRows();
     R.domNodesTreeExpanded = await domNodes();
     R.heapTreeExpandedMB = await heapMB();
-    log(`tree expand all: ${fmtMs(R.treeExpandAllMs)}, rows=${R.treeRowsExpanded}, DOM=${R.domNodesTreeExpanded}, heap=${R.heapTreeExpandedMB?.toFixed(0)}MB`);
+    R.treeLogicalRows = await page.evaluate(() => Number(document.querySelector(".page-tree").dataset.totalRows));
+    log(`tree expand all: ${fmtMs(R.treeExpandAllMs)}, logical rows=${R.treeLogicalRows}, DOM rows=${R.treeRowsExpanded}, DOM=${R.domNodesTreeExpanded}, heap=${R.heapTreeExpandedMB?.toFixed(0)}MB`);
 
     R.treeScroll = await page.evaluate(async () => {
       const el = document.querySelector(".page-tree");

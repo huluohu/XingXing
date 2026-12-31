@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, MessageSquare, RotateCcw, Trash2, X } from "lucide-react";
 import type { Comment, CommentThread } from "@xingxing/core";
-import { userColor } from "../sync/collab";
+import { userColor } from "../sync/userColor";
 
 export interface CommentMember {
   userId: string;

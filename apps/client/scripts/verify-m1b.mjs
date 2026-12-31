@@ -49,7 +49,7 @@ try {
   await page.waitForSelector("[data-testid='database-view']");
   await page.fill(".page-title", "项目跟踪");
   await page.waitForTimeout(700);
-  check("建数据库页", (await page.locator(".db-view-tab").innerText()).includes("表格"));
+  check("建数据库页", (await page.locator(".db-view-tab").first().innerText()).includes("表格"));
 
   /* 加行并命名 */
   const titles = ["官网改版", "移动端适配", "搜索优化", "数据导出", "用户访谈"];

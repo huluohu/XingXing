@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import { BlockNoteEditor } from "@blocknote/core";
 import { blocksToYDoc } from "@blocknote/core/yjs";
 import type { PageMeta } from "@xingxing/core";
-import { editorSchema } from "../components/EditorPane";
+import { editorSchema } from "../components/editorSchema";
 import type { IdbStorage } from "../storage/idb";
 
 function toBase64(bytes: Uint8Array): string {

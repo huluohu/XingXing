@@ -16,16 +16,8 @@ export interface PresenceUser {
 
 export type SyncStatus = "local" | "synced" | "syncing" | "offline";
 
-/** 协作者颜色：邮箱哈希取色板，同账号跨端同色。 */
-const PALETTE = [
-  "#d63a2a", "#2563eb", "#059669", "#d97706",
-  "#7c3aed", "#db2777", "#0891b2", "#65a30d",
-];
-export function userColor(seed: string): string {
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
-  return PALETTE[h % PALETTE.length];
-}
+export { userColor } from "./userColor";
+import { userColor } from "./userColor";
 
 export function wsBaseUrl(baseUrl: string): string {
   return baseUrl.replace(/^http/i, "ws");

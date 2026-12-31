@@ -23,7 +23,6 @@ import type {
   Workspace,
 } from "@xingxing/core";
 import {
-  buildPageIndex,
   makeSnippet,
   parseQuery,
   segmentText,
@@ -152,6 +151,8 @@ export class TauriStorage implements Storage {
   }
 
   private async indexPage(page: PageMeta, content: unknown): Promise<void> {
+    // 拼音库懒加载，不进首屏主包
+    const { buildPageIndex } = await import("../search/pinyin");
     const record = buildPageIndex(page, content);
     await invoke("index_page", {
       record: {

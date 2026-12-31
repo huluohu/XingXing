@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useFixedWindow } from "./virtual";
 import { ChevronRight, Database, FileText, Lock, MoreHorizontal, PenLine, Plus, Sparkles, Trash2 } from "lucide-react";
 import type { PageMeta } from "@xingxing/core";
 
@@ -9,9 +10,10 @@ export interface TreeNode {
 
 export function buildTree(pages: PageMeta[]): TreeNode[] {
   const alive = pages.filter((p) => p.deletedAt === null && p.kind !== "row");
+  const aliveIds = new Set(alive.map((p) => p.id));
   const byParent = new Map<string | null, PageMeta[]>();
   for (const p of alive) {
-    const key = p.parentId && alive.some((a) => a.id === p.parentId) ? p.parentId : null;
+    const key = p.parentId && aliveIds.has(p.parentId) ? p.parentId : null;
     const list = byParent.get(key) ?? [];
     list.push(p);
     byParent.set(key, list);
@@ -57,13 +59,44 @@ export default function PageTree(props: Props) {
       return next;
     });
 
-  const renderNode = (node: TreeNode, depth: number): React.ReactNode => {
+  // 扁平化可见行 + 虚拟窗口：万页展开也只渲染视口内约 40 行，
+  // DOM 从 42.9 万节点降到视口量级，滚动不再被整树重排拖垮。
+  const ROW_H = 30;
+  const flat = useMemo(() => {
+    const out: { node: TreeNode; depth: number }[] = [];
+    const walk = (nodes: TreeNode[], depth: number) => {
+      for (const node of nodes) {
+        out.push({ node, depth });
+        if (expanded.has(node.page.id) || props.filter !== "") {
+          walk(node.children, depth + 1);
+        }
+      }
+    };
+    walk(props.nodes, 0);
+    return out;
+  }, [props.nodes, props.filter, expanded]);
+  const win = useFixedWindow(flat.length, ROW_H);
+
+  // 选中页变化时滚入视口（搜索/双链跳转落点可见）
+  const selectedIndex = props.selectedId
+    ? flat.findIndex((r) => r.node.page.id === props.selectedId)
+    : -1;
+  const lastSelected = useRef<string | null>(null);
+  useEffect(() => {
+    if (props.selectedId && props.selectedId !== lastSelected.current) {
+      lastSelected.current = props.selectedId;
+      if (selectedIndex >= 0) win.scrollToIndex(selectedIndex);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.selectedId, selectedIndex]);
+
+  const renderRow = (node: TreeNode, depth: number): React.ReactNode => {
     const { page, children } = node;
     const isOpen = expanded.has(page.id) || props.filter !== "";
     const hint = dropHint?.id === page.id ? dropHint.pos : null;
     return (
-      <div key={page.id}>
         <div
+          key={page.id}
           className={
             "tree-row" +
             (children.length > 0 ? " has-children" : "") +
@@ -178,8 +211,6 @@ export default function PageTree(props: Props) {
             </button>
           </span>
         </div>
-        {isOpen && children.map((c) => renderNode(c, depth + 1))}
-      </div>
     );
   };
 
@@ -187,19 +218,39 @@ export default function PageTree(props: Props) {
     <div
       className="page-tree"
       data-testid="page-tree"
-      onScroll={(e) =>
+      data-total-rows={flat.length}
+      ref={win.ref}
+      onScroll={(e) => {
         e.currentTarget.classList.toggle(
           "scrolled",
           e.currentTarget.scrollTop > 2,
-        )
-      }
+        );
+        win.onScroll();
+      }}
     >
       {props.nodes.length === 0 ? (
         <div className="tree-empty">
           {props.filter ? "没有匹配的页面" : "还没有页面，点下方新建页面"}
         </div>
       ) : (
-        props.nodes.map((n) => renderNode(n, 0))
+        <div
+          className="tree-virtual"
+          style={{ height: win.totalHeight, position: "relative" }}
+        >
+          <div
+            style={{
+              transform: `translateY(${win.offsetY}px)`,
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+            }}
+          >
+            {flat
+              .slice(win.start, win.end)
+              .map(({ node, depth }) => renderRow(node, depth))}
+          </div>
+        </div>
       )}
       {menu && (
         <div
