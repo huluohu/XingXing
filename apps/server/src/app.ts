@@ -954,6 +954,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   }
 
   const attachmentDir = process.env.ATTACHMENT_DIR ?? "./data/attachments";
+  // 存储盘点缓存（定义见 storageStats）：附件增删/迁移/待同步
+  // 状态变化必须失效，否则面板 pending 数最长滞后 60s（CI 实锤）
+  const statsCache = new Map<string, { stats: unknown; at: number }>();
+  const invalidateStatsCache = (workspaceId: string) => {
+    statsCache.delete(workspaceId);
+  };
   let attachmentSecret: string | null = null;
   async function getAttachmentSecret(): Promise<string> {
     if (attachmentSecret) return attachmentSecret;
@@ -1139,6 +1145,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         syncState === "pending" ? 1 : 0,
       ],
     );
+    invalidateStatsCache(workspaceId);
     const rows = await db.query<Row>(
       "SELECT id, backend, sync_state FROM attachments WHERE workspace_id=$1 AND sha256=$2",
       [workspaceId, sha],
@@ -3915,7 +3922,6 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    * 过期后台刷新；清理/设置变更后 force 取真值。孤儿删除路径
    * （cleanupOrphanAttachments）始终现扫，不吃缓存，防误删。
    */
-  const statsCache = new Map<string, { stats: unknown; at: number }>();
   const statsInflight = new Map<string, Promise<unknown>>();
   async function storageStats(
     workspaceId: string,
@@ -4465,6 +4471,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
            sync_attempts=sync_attempts+1 WHERE id=$2`,
         [key, att.id],
       );
+      invalidateStatsCache(att.workspace_id as string);
       return "migrated";
     }
     // toLocal
@@ -4485,6 +4492,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
          sync_error=NULL WHERE id=$1`,
       [att.id],
     );
+    invalidateStatsCache(att.workspace_id as string);
     return "migrated";
   }
 
