@@ -76,8 +76,8 @@ const UA = {
 };
 
 const server = spawn(
-  path.join(root, "apps/client/node_modules/.bin/vite"),
-  ["preview", "--port", String(PORT), "--strictPort"],
+  "npx",
+  ["vite", "preview", "--port", String(PORT), "--strictPort"],
   { cwd: path.join(root, "apps/client"), stdio: "ignore", detached: true },
 );
 async function waitServer() {
