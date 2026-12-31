@@ -115,6 +115,11 @@ try {
   const search = (q) =>
     page.evaluate((query) => window.__xxStorage.searchPages(query), q);
 
+  await page
+    .waitForFunction(() => window.__xxSearchStats?.indexedPages === 5, null, {
+      timeout: 20000,
+    })
+    .catch(() => {});
   const stats = await page.evaluate(() => window.__xxSearchStats ?? null);
   console.log("index stats:", JSON.stringify(stats));
   check("首次建索引（Worker）完成", !!stats && stats.indexedPages === 5, JSON.stringify(stats));

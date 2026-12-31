@@ -797,6 +797,47 @@ function MainApp() {
   const titleTimer = useRef<number | null>(null);
   const pendingTitle = useRef<{ pageId: string; title: string } | null>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
+  // 标题里按 Enter 时编辑器可能还没挂载（懒加载分包 + 文档加载），
+  // 记下待聚焦页，编辑器出现后补聚焦；否则正文会打进标题里。
+  const focusEditorFor = useRef<string | null>(null);
+  const focusEditorTimer = useRef<number | null>(null);
+  const tryFocusEditor = useCallback((): boolean => {
+    const el = document.querySelector<HTMLElement>(
+      "[data-testid='editor'] [contenteditable='true']",
+    );
+    if (!el) return false;
+    el.focus();
+    return document.activeElement === el;
+  }, []);
+  const requestEditorFocus = useCallback(
+    (pageId: string) => {
+      focusEditorFor.current = pageId;
+      if (focusEditorTimer.current) window.clearInterval(focusEditorTimer.current);
+      let tries = 0;
+      const tick = () => {
+        // 用户已主动点去别处（焦点不在标题上）就不再抢焦点
+        if (
+          focusEditorFor.current !== pageId ||
+          (document.activeElement !== titleRef.current &&
+            document.activeElement !== document.body)
+        ) {
+          if (focusEditorTimer.current) window.clearInterval(focusEditorTimer.current);
+          focusEditorTimer.current = null;
+          return;
+        }
+        if (tryFocusEditor() || ++tries > 100) {
+          focusEditorFor.current = null;
+          if (focusEditorTimer.current) window.clearInterval(focusEditorTimer.current);
+          focusEditorTimer.current = null;
+        }
+      };
+      tick();
+      if (focusEditorFor.current === pageId) {
+        focusEditorTimer.current = window.setInterval(tick, 100);
+      }
+    },
+    [tryFocusEditor],
+  );
 
   /* ---------- 初始化 ---------- */
   const initOnce = useRef(false);
@@ -2329,9 +2370,7 @@ function MainApp() {
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                     e.preventDefault();
-                    document
-                      .querySelector<HTMLElement>("[data-testid='editor'] [contenteditable='true']")
-                      ?.focus();
+                    requestEditorFocus(selected.id);
                   }
                 }}
               />

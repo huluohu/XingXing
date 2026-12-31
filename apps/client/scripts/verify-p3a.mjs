@@ -219,7 +219,11 @@ try {
   check("年历热力图", yearCells >= 365, `${yearCells} 格，渲染 ${Date.now() - yearT0}ms`);
   await page.screenshot({ path: path.join(shots, "38-diary.png") });
   await page.keyboard.press("Escape").catch(() => {});
-  await page.click(".diary-modal .icon-btn[aria-label='关闭']");
+  await page.waitForTimeout(300);
+  // Esc 已关一层弹窗；若仍开着再点关闭钮
+  if (await page.locator(".diary-modal").count()) {
+    await page.click(".diary-modal .icon-btn[aria-label='关闭']");
+  }
 
   /* 365 天日记量测：批量种子后重开面板量日历渲染 */
   await page.evaluate(async () => {
