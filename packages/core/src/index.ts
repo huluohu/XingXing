@@ -20,7 +20,7 @@ export interface Workspace {
  * 页面种类：普通页 / 数据库页（表格视图）/ 数据库行页（不进侧栏树，学 Notion）/
  * 技能页（Agent Skills 格式预留，见 docs/ai-integration.md 三层 Skill）。
  */
-export type PageKind = "page" | "database" | "row" | "skill";
+export type PageKind = "page" | "database" | "row" | "skill" | "pdf";
 
 /** 页面元数据（关系表）：标题、树结构、排序、回收站。 */
 export interface PageMeta {
@@ -47,6 +47,10 @@ export interface PageMeta {
   sourceUrl?: string | null;
   /** 剪藏原文快照附件 id（服务端附件，防链接失效）；无快照为 null。 */
   snapshotAttachmentId?: string | null;
+  /** PDF 页原文件附件 id（内容寻址 sha256/服务端附件 id，P3b）；非 PDF 页为 null。 */
+  pdfAttachmentId?: string | null;
+  /** PDF 页数（导入时写入，列表/占位高度估算用）。 */
+  pdfPageCount?: number | null;
   /** 同级排序键，数值越小越靠前。 */
   sortOrder: number;
   createdAt: number;
@@ -283,6 +287,10 @@ export interface PagePatch {
   tags?: string[];
   sourceUrl?: string | null;
   snapshotAttachmentId?: string | null;
+  /** PDF 页原文件附件 id（内容寻址 sha256/服务端附件 id，P3b）；非 PDF 页为 null。 */
+  pdfAttachmentId?: string | null;
+  /** PDF 页数（导入时写入，列表/占位高度估算用）。 */
+  pdfPageCount?: number | null;
   parentId?: string | null;
   sortOrder?: number;
   deletedAt?: number | null;
@@ -374,6 +382,23 @@ export interface Storage {
   /** 软删一条评论（联机仅作者本人；公开匿名评论页面可编辑者可删）。 */
   deleteComment(pageId: string, commentId: string): Promise<void>;
 
+  /* ---------- PDF 阅读批注（P3b） ---------- */
+
+  /**
+   * 存附件字节，内容寻址去重（同 sha256 只存一份），返回附件 id。
+   * 单机 id=sha256 hex；联机为服务端附件 id。增量存储：批注与原文件分离。
+   */
+  putAttachment(bytes: ArrayBuffer, mime: string): Promise<string>;
+  /** 读附件字节；不存在返回 null。 */
+  getAttachment(id: string): Promise<ArrayBuffer | null>;
+
+  /** 本页全部 PDF 批注（按页码、创建时间排序）。 */
+  listAnnotations(pageId: string): Promise<PdfAnnotation[]>;
+  createAnnotation(input: CreateAnnotationInput): Promise<PdfAnnotation>;
+  /** 改色/改笔记（只更新单条，不重写全文）。 */
+  updateAnnotation(pageId: string, id: string, patch: { color?: string; note?: string }): Promise<void>;
+  deleteAnnotation(pageId: string, id: string): Promise<void>;
+
   /** 用户模板列表（内置模板在前端，不落库）。 */
   listTemplates(): Promise<PageTemplate[]>;
   saveTemplate(input: { name: string; icon: string | null; content: unknown }): Promise<PageTemplate>;
@@ -431,6 +456,37 @@ export interface ReplyCommentInput {
   authorName: string;
   authorId?: string | null;
   mentions?: string[];
+}
+
+/* ---------- PDF 批注（P3b） ---------- */
+
+export type AnnotationColor = "yellow" | "green" | "blue" | "pink";
+
+/** 高亮矩形：相对页面宽高的 0-1 归一化坐标（缩放无关）。 */
+export interface AnnotationRect { x: number; y: number; w: number; h: number }
+
+/** 一条 PDF 批注：页码+归一化矩形+选中原文锚点，增量独立存储。 */
+export interface PdfAnnotation {
+  id: string;
+  pageId: string;
+  /** 1 起页码。 */
+  pdfPage: number;
+  color: AnnotationColor;
+  /** 选中原文（锚点与转笔记引用）。 */
+  quote: string;
+  note: string;
+  rects: AnnotationRect[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreateAnnotationInput {
+  pageId: string;
+  pdfPage: number;
+  color: AnnotationColor;
+  quote: string;
+  note?: string;
+  rects: AnnotationRect[];
 }
 
 /** 版本快照元数据（列表用，不含内容）。 */

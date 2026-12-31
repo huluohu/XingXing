@@ -148,6 +148,8 @@ pub fn create_page(state: State<'_, DbState>, input: CreatePageInput) -> CmdResu
         tags: Vec::new(),
         source_url: None,
         snapshot_attachment_id: None,
+        pdf_attachment_id: None,
+        pdf_page_count: None,
         sort_order: max_order.map(|m| m + 1.0).unwrap_or(0.0),
         created_at: now,
         updated_at: now,
@@ -194,6 +196,8 @@ pub struct PagePatch {
     pub tags: Option<Vec<String>>,
     pub source_url: Option<Option<String>>,
     pub snapshot_attachment_id: Option<Option<String>>,
+    pub pdf_attachment_id: Option<Option<String>>,
+    pub pdf_page_count: Option<Option<i64>>,
     pub parent_id: Option<Option<String>>,
     pub sort_order: Option<f64>,
     pub deleted_at: Option<Option<i64>>,
@@ -225,6 +229,12 @@ pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> C
     if let Some(snapshot_attachment_id) = patch.snapshot_attachment_id {
         page.snapshot_attachment_id = snapshot_attachment_id;
     }
+    if let Some(pdf_attachment_id) = patch.pdf_attachment_id {
+        page.pdf_attachment_id = pdf_attachment_id;
+    }
+    if let Some(pdf_page_count) = patch.pdf_page_count {
+        page.pdf_page_count = pdf_page_count;
+    }
     if let Some(parent_id) = patch.parent_id {
         page.parent_id = parent_id;
     }
@@ -238,8 +248,9 @@ pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> C
         "UPDATE pages SET title = ?1, icon = ?2, cover = ?3, tags_json = ?4,
                           parent_id = ?5, sort_order = ?6, deleted_at = ?7,
                           updated_at = ?8, source_url = ?9,
-                          snapshot_attachment_id = ?10
-         WHERE id = ?11",
+                          snapshot_attachment_id = ?10,
+                          pdf_attachment_id = ?11, pdf_page_count = ?12
+         WHERE id = ?13",
         params![
             page.title,
             page.icon,
@@ -251,6 +262,8 @@ pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> C
             now_ms(),
             page.source_url,
             page.snapshot_attachment_id,
+            page.pdf_attachment_id,
+            page.pdf_page_count,
             page.id
         ],
     )
@@ -727,6 +740,8 @@ pub fn create_row(
         tags: Vec::new(),
         source_url: None,
         snapshot_attachment_id: None,
+        pdf_attachment_id: None,
+        pdf_page_count: None,
         sort_order: 0.0,
         created_at: now,
         updated_at: now,
@@ -1271,5 +1286,171 @@ pub fn delete_comment(
         params![now, comment_id, page_id],
     )
     .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+
+/* ---------- PDF 阅读批注（P3b） ---------- */
+
+fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut rev = [255u8; 256];
+    for (i, c) in TABLE.iter().enumerate() { rev[*c as usize] = i as u8; }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks(4) {
+        if chunk.len() < 2 { return Err("base64 长度不合法".into()); }
+        let mut vals = [0u8; 4];
+        let mut pad = 0;
+        for (i, c) in chunk.iter().enumerate() {
+            if *c == b'=' { pad += 1; } else {
+                let v = rev[*c as usize];
+                if v == 255 { return Err("base64 字符不合法".into()); }
+                vals[i] = v;
+            }
+        }
+        out.push((vals[0] << 2) | (vals[1] >> 4));
+        if pad < 2 && chunk.len() > 2 { out.push((vals[1] << 4) | (vals[2] >> 2)); }
+        if pad < 1 && chunk.len() > 3 { out.push((vals[2] << 6) | vals[3]); }
+    }
+    Ok(out)
+}
+
+fn b64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        out.push(TABLE[(b[0] >> 2) as usize] as char);
+        out.push(TABLE[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(b[2] & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// id 由 TS 侧算 sha256（内容寻址去重），Rust 只落 blob。
+#[tauri::command]
+pub fn put_attachment(state: State<'_, DbState>, id: String, mime: String, base64: String) -> CmdResult<String> {
+    let conn = lock(&state)?;
+    let bytes = b64_decode(&base64)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO attachments(id,mime,size,bytes,created_at) VALUES(?1,?2,?3,?4,?5)",
+        params![id, mime, bytes.len() as i64, bytes, now_ms()],
+    ).map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn get_attachment(state: State<'_, DbState>, id: String) -> CmdResult<Option<String>> {
+    let conn = lock(&state)?;
+    let row: Option<Vec<u8>> = conn
+        .query_row("SELECT bytes FROM attachments WHERE id=?1", params![id], |r| r.get(0))
+        .optional().map_err(|e| e.to_string())?;
+    Ok(row.map(|b| b64_encode(&b)))
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfAnnotation {
+    pub id: String,
+    pub page_id: String,
+    pub pdf_page: i64,
+    pub color: String,
+    pub quote: String,
+    pub note: String,
+    pub rects: serde_json::Value,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+fn row_to_annotation(row: &rusqlite::Row) -> rusqlite::Result<PdfAnnotation> {
+    let rects_raw: String = row.get("rects_json")?;
+    Ok(PdfAnnotation {
+        id: row.get("id")?,
+        page_id: row.get("page_id")?,
+        pdf_page: row.get("pdf_page")?,
+        color: row.get("color")?,
+        quote: row.get("quote")?,
+        note: row.get("note")?,
+        rects: serde_json::from_str(&rects_raw).unwrap_or(serde_json::json!([])),
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+#[tauri::command]
+pub fn list_annotations(state: State<'_, DbState>, page_id: String) -> CmdResult<Vec<PdfAnnotation>> {
+    let conn = lock(&state)?;
+    let mut stmt = conn.prepare(
+        "SELECT * FROM pdf_annotations WHERE page_id=?1 ORDER BY pdf_page, created_at",
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![page_id], row_to_annotation).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAnnotationInput {
+    pub page_id: String,
+    pub pdf_page: i64,
+    pub color: String,
+    pub quote: String,
+    pub note: Option<String>,
+    pub rects: serde_json::Value,
+}
+
+#[tauri::command]
+pub fn create_annotation(state: State<'_, DbState>, input: CreateAnnotationInput) -> CmdResult<PdfAnnotation> {
+    let conn = lock(&state)?;
+    let now = now_ms();
+    let ann = PdfAnnotation {
+        id: uuid::Uuid::new_v4().to_string(),
+        page_id: input.page_id,
+        pdf_page: input.pdf_page,
+        color: input.color,
+        quote: input.quote,
+        note: input.note.unwrap_or_default(),
+        rects: input.rects,
+        created_at: now,
+        updated_at: now,
+    };
+    conn.execute(
+        "INSERT INTO pdf_annotations(id,page_id,pdf_page,color,quote,note,rects_json,created_at,updated_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
+        params![ann.id, ann.page_id, ann.pdf_page, ann.color, ann.quote, ann.note,
+                ann.rects.to_string(), now],
+    ).map_err(|e| e.to_string())?;
+    Ok(ann)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationPatch {
+    pub color: Option<String>,
+    pub note: Option<String>,
+}
+
+#[tauri::command]
+pub fn update_annotation(state: State<'_, DbState>, page_id: String, id: String, patch: AnnotationPatch) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    if let Some(color) = patch.color {
+        conn.execute("UPDATE pdf_annotations SET color=?1, updated_at=?2 WHERE id=?3 AND page_id=?4",
+            params![color, now_ms(), id, page_id]).map_err(|e| e.to_string())?;
+    }
+    if let Some(note) = patch.note {
+        conn.execute("UPDATE pdf_annotations SET note=?1, updated_at=?2 WHERE id=?3 AND page_id=?4",
+            params![note, now_ms(), id, page_id]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_annotation(state: State<'_, DbState>, page_id: String, id: String) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    conn.execute("DELETE FROM pdf_annotations WHERE id=?1 AND page_id=?2",
+        params![id, page_id]).map_err(|e| e.to_string())?;
     Ok(())
 }

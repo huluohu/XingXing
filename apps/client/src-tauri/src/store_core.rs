@@ -43,6 +43,11 @@ pub struct PageMeta {
     /// 剪藏原文快照附件 id（P2b，服务端附件引用）
     #[serde(default)]
     pub snapshot_attachment_id: Option<String>,
+    /// PDF 原文件附件 id（P3b，内容寻址）
+    #[serde(default)]
+    pub pdf_attachment_id: Option<String>,
+    #[serde(default)]
+    pub pdf_page_count: Option<i64>,
     pub sort_order: f64,
     pub created_at: i64,
     pub updated_at: i64,
@@ -276,6 +281,36 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate v7: {e}"))?;
     }
+    if version < 8 {
+        conn.execute_batch(
+            "BEGIN;
+             -- P3b PDF：原文件内容寻址附件 + 批注独立增量存储
+             ALTER TABLE pages ADD COLUMN pdf_attachment_id TEXT;
+             ALTER TABLE pages ADD COLUMN pdf_page_count INTEGER;
+             CREATE TABLE attachments (
+                 id TEXT PRIMARY KEY,
+                 mime TEXT NOT NULL,
+                 size INTEGER NOT NULL,
+                 bytes BLOB NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+             CREATE TABLE pdf_annotations (
+                 id TEXT PRIMARY KEY,
+                 page_id TEXT NOT NULL REFERENCES pages(id),
+                 pdf_page INTEGER NOT NULL,
+                 color TEXT NOT NULL DEFAULT 'yellow',
+                 quote TEXT NOT NULL DEFAULT '',
+                 note TEXT NOT NULL DEFAULT '',
+                 rects_json TEXT NOT NULL DEFAULT '[]',
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE INDEX idx_pdf_annotations_page ON pdf_annotations(page_id, pdf_page, created_at);
+             PRAGMA user_version = 8;
+             COMMIT;",
+        )
+        .map_err(|e| format!("migrate v8: {e}"))?;
+    }
     Ok(())
 }
 
@@ -306,6 +341,8 @@ pub fn row_to_page(row: &rusqlite::Row) -> rusqlite::Result<PageMeta> {
         },
         source_url: row.get("source_url")?,
         snapshot_attachment_id: row.get("snapshot_attachment_id")?,
+        pdf_attachment_id: row.get("pdf_attachment_id")?,
+        pdf_page_count: row.get("pdf_page_count")?,
         sort_order: row.get("sort_order")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,

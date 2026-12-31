@@ -59,6 +59,12 @@ pub fn run() {
             storage::reply_comment,
             storage::resolve_thread,
             storage::delete_comment,
+            storage::put_attachment,
+            storage::get_attachment,
+            storage::list_annotations,
+            storage::create_annotation,
+            storage::update_annotation,
+            storage::delete_annotation,
             mcp_client::mcp_stdio,
         ])
         .run(tauri::generate_context!())

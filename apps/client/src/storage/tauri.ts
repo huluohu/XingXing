@@ -15,6 +15,8 @@ import type {
   PageTemplate,
   PageVersion,
   PageVersionMeta,
+  PdfAnnotation,
+  CreateAnnotationInput,
   SearchHit,
   Storage,
   Workspace,
@@ -81,6 +83,8 @@ export class TauriStorage implements Storage {
       tags: Array.isArray(p.tags) ? p.tags : [],
       sourceUrl: p.sourceUrl ?? null,
       snapshotAttachmentId: p.snapshotAttachmentId ?? null,
+      pdfAttachmentId: p.pdfAttachmentId ?? null,
+      pdfPageCount: p.pdfPageCount ?? null,
       kind: p.kind ?? "page",
       databaseId: p.databaseId ?? null,
     }));
@@ -238,6 +242,39 @@ export class TauriStorage implements Storage {
     // 等增量索引/关系刷新落盘再查（save_page_doc 在 Rust 侧同步提取出链）
     await Promise.all([...this.pendingWork]);
     return invoke("get_backlinks", { pageId });
+  }
+
+
+  /* ---------- PDF 阅读批注（P3b） ---------- */
+  async putAttachment(bytes: ArrayBuffer, mime: string): Promise<string> {
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const id = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    let binary = "";
+    const view = new Uint8Array(bytes);
+    for (let i = 0; i < view.length; i += 0x8000) {
+      binary += String.fromCharCode(...view.subarray(i, i + 0x8000));
+    }
+    return invoke<string>("put_attachment", { id, mime, base64: btoa(binary) });
+  }
+  async getAttachment(id: string): Promise<ArrayBuffer | null> {
+    const base64 = await invoke<string | null>("get_attachment", { id });
+    if (!base64) return null;
+    const binary = atob(base64);
+    const view = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) view[i] = binary.charCodeAt(i);
+    return view.buffer;
+  }
+  async listAnnotations(pageId: string): Promise<PdfAnnotation[]> {
+    return invoke("list_annotations", { pageId });
+  }
+  async createAnnotation(input: CreateAnnotationInput): Promise<PdfAnnotation> {
+    return invoke("create_annotation", { input });
+  }
+  async updateAnnotation(pageId: string, id: string, patch: { color?: string; note?: string }): Promise<void> {
+    await invoke("update_annotation", { pageId, id, patch });
+  }
+  async deleteAnnotation(pageId: string, id: string): Promise<void> {
+    await invoke("delete_annotation", { pageId, id });
   }
 
   async searchPages(query: string, limit = 20): Promise<SearchHit[]> {

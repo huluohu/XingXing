@@ -17,6 +17,8 @@ import type {
   PageTemplate,
   PageVersion,
   PageVersionMeta,
+  PdfAnnotation,
+  CreateAnnotationInput,
   SearchHit,
   Storage,
   Workspace,
@@ -540,5 +542,40 @@ export class ApiStorage implements Storage {
   }
   async deleteComment(pageId: string, commentId: string): Promise<void> {
     await this.request("DELETE", `/api/pages/${pageId}/comments/${commentId}`);
+  }
+
+  /* ---------- PDF 阅读批注（P3b） ---------- */
+
+  async putAttachment(bytes: ArrayBuffer, mime: string): Promise<string> {
+    const url = await this.uploadAttachment(new Blob([bytes], { type: mime }));
+    const m = url.match(/\/api\/attachments\/([^?]+)/);
+    if (!m) throw new Error("附件上传失败：未返回附件 id");
+    return m[1];
+  }
+  async getAttachment(id: string): Promise<ArrayBuffer | null> {
+    const url = await this.resolveAttachment(id);
+    if (!url) return null;
+    const r = await fetch(url);
+    if (!r.ok) return null;
+    return r.arrayBuffer();
+  }
+  async listAnnotations(pageId: string): Promise<PdfAnnotation[]> {
+    const { annotations } = await this.request<{ annotations: PdfAnnotation[] }>(
+      "GET", `/api/pages/${pageId}/annotations`,
+    );
+    return annotations;
+  }
+  async createAnnotation(input: CreateAnnotationInput): Promise<PdfAnnotation> {
+    const { annotation } = await this.request<{ annotation: PdfAnnotation }>(
+      "POST", `/api/pages/${input.pageId}/annotations`,
+      { pdfPage: input.pdfPage, color: input.color, quote: input.quote, note: input.note ?? "", rects: input.rects },
+    );
+    return annotation;
+  }
+  async updateAnnotation(pageId: string, id: string, patch: { color?: string; note?: string }): Promise<void> {
+    await this.request("PATCH", `/api/pages/${pageId}/annotations/${id}`, patch);
+  }
+  async deleteAnnotation(pageId: string, id: string): Promise<void> {
+    await this.request("DELETE", `/api/pages/${pageId}/annotations/${id}`);
   }
 }

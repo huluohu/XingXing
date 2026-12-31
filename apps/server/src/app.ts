@@ -29,6 +29,7 @@ import type {
   PageTemplate,
   PageVersion,
   PageVersionMeta,
+  PdfAnnotation,
   SearchHit,
   Workspace,
 } from "@xingxing/core";
@@ -148,6 +149,8 @@ function mapPage(r: Row): PageMeta {
     tags: asJson<string[]>(r.tags, []),
     sourceUrl: (r.source_url as string | null) ?? null,
     snapshotAttachmentId: (r.snapshot_attachment_id as string | null) ?? null,
+    pdfAttachmentId: (r.pdf_attachment_id as string | null) ?? null,
+    pdfPageCount: r.pdf_page_count == null ? null : Number(r.pdf_page_count),
     sortOrder: Number(r.sort_order),
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
@@ -1368,7 +1371,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const parentId = optStr(b, "parentId", 100) ?? null;
     const title = (optStr(b, "title", 1000) ?? "") as string;
     const kind = (b.kind as string) ?? "page";
-    if (kind !== "page" && kind !== "database" && kind !== "skill") {
+    if (kind !== "page" && kind !== "database" && kind !== "skill" && kind !== "pdf") {
       throw bad("页面种类不合法");
     }
     if (parentId) {
@@ -1431,6 +1434,14 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const snapshotAttachmentId = optStr(b, "snapshotAttachmentId", 100);
     if (snapshotAttachmentId !== undefined) {
       push("snapshot_attachment_id", snapshotAttachmentId);
+    }
+    const pdfAttachmentId = optStr(b, "pdfAttachmentId", 200);
+    if (pdfAttachmentId !== undefined) push("pdf_attachment_id", pdfAttachmentId);
+    if (b.pdfPageCount !== undefined) {
+      if (b.pdfPageCount !== null && (typeof b.pdfPageCount !== "number" || b.pdfPageCount < 0)) {
+        throw bad("pdfPageCount 不合法");
+      }
+      push("pdf_page_count", b.pdfPageCount);
     }
     const parentId = optStr(b, "parentId", 100);
     if (parentId !== undefined) {
@@ -1943,6 +1954,89 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     { parseAs: "buffer", bodyLimit: 20 * 1024 * 1024 },
     (_req, payload, done) => done(null, payload),
   );
+  /* ---------- PDF 批注（P3b）：权限与页面一致，能看可读、能编辑可写 ---------- */
+  const ANN_COLORS = new Set(["yellow", "green", "blue", "pink"]);
+  function mapAnnotation(r: Row): PdfAnnotation {
+    return {
+      id: r.id as string,
+      pageId: r.page_id as string,
+      pdfPage: Number(r.pdf_page),
+      color: r.color as PdfAnnotation["color"],
+      quote: r.quote as string,
+      note: r.note as string,
+      rects: asJson(r.rects, []),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+  app.get("/api/pages/:id/annotations", async (req) => {
+    const { id } = req.params as { id: string };
+    await requirePageRole(req, id, "viewer");
+    const rows = await db.query<Row>(
+      "SELECT * FROM pdf_annotations WHERE page_id=$1 ORDER BY pdf_page, created_at",
+      [id],
+    );
+    return { annotations: rows.map(mapAnnotation) };
+  });
+  app.post("/api/pages/:id/annotations", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const page = await requirePageRole(req, id, "member");
+    const b = body(req);
+    const pdfPage = Number(b.pdfPage);
+    if (!Number.isInteger(pdfPage) || pdfPage < 1 || pdfPage > 100000) throw bad("pdfPage 不合法");
+    const color = typeof b.color === "string" && ANN_COLORS.has(b.color) ? b.color : "yellow";
+    const quote = (optStr(b, "quote", 20000) ?? "") as string;
+    const note = (optStr(b, "note", 20000) ?? "") as string;
+    const rects = Array.isArray(b.rects) ? b.rects.slice(0, 200) : [];
+    for (const r of rects) {
+      const o = r as Record<string, unknown>;
+      if (!o || ["x", "y", "w", "h"].some((k) => typeof o[k] !== "number" || !Number.isFinite(o[k] as number))) {
+        throw bad("rects 不合法");
+      }
+    }
+    const annId = optStr(b, "id", 100) ?? randomUUID();
+    const t = now();
+    const rows = await db.query<Row>(
+      `INSERT INTO pdf_annotations(id,page_id,pdf_page,color,quote,note,rects,created_by,created_at,updated_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$9)
+       ON CONFLICT(id) DO UPDATE SET color=EXCLUDED.color, note=EXCLUDED.note, updated_at=EXCLUDED.updated_at
+       RETURNING *`,
+      [annId, id, pdfPage, color, quote, note, JSON.stringify(rects), me(req).id, t],
+    );
+    emit(req, page.workspace_id as string, "page", id);
+    return reply.code(201).send({ annotation: mapAnnotation(rows[0]) });
+  });
+  app.patch("/api/pages/:id/annotations/:annId", async (req) => {
+    const { id, annId } = req.params as { id: string; annId: string };
+    const page = await requirePageRole(req, id, "member");
+    const b = body(req);
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    if (typeof b.color === "string" && ANN_COLORS.has(b.color)) {
+      params.push(b.color); sets.push(`color=$${params.length}`);
+    }
+    const note = optStr(b, "note", 20000);
+    if (note !== undefined && note !== null) {
+      params.push(note); sets.push(`note=$${params.length}`);
+    }
+    if (!sets.length) return { ok: true };
+    params.push(now(), annId, id);
+    await db.query(
+      `UPDATE pdf_annotations SET ${sets.join(",")}, updated_at=$${params.length - 2}
+       WHERE id=$${params.length - 1} AND page_id=$${params.length}`,
+      params,
+    );
+    emit(req, page.workspace_id as string, "page", id);
+    return { ok: true };
+  });
+  app.delete("/api/pages/:id/annotations/:annId", async (req) => {
+    const { id, annId } = req.params as { id: string; annId: string };
+    const page = await requirePageRole(req, id, "member");
+    await db.query("DELETE FROM pdf_annotations WHERE id=$1 AND page_id=$2", [annId, id]);
+    emit(req, page.workspace_id as string, "page", id);
+    return { ok: true };
+  });
+
   app.post("/api/workspaces/:id/attachments", async (req, reply) => {
     const { id } = req.params as { id: string };
     await requireRole(req, id, "member");

@@ -17,6 +17,8 @@ import type {
   PageTemplate,
   PageVersion,
   PageVersionMeta,
+  PdfAnnotation,
+  CreateAnnotationInput,
   SearchHit,
   Storage,
   Workspace,
@@ -51,6 +53,15 @@ export class LinkedStorage implements Storage {
         try {
           await this.local.mirrorComments(page.id, await this.api.listComments(page.id));
         } catch { /* 无权/离线跳过 */ }
+        if (page.kind === "pdf") {
+          try {
+            await this.local.mirrorAnnotations(page.id, await this.api.listAnnotations(page.id));
+            if (page.pdfAttachmentId && !(await this.local.getAttachment(page.pdfAttachmentId))) {
+              const bytes = await this.api.getAttachment(page.pdfAttachmentId);
+              if (bytes) await this.local.mirrorAttachment(page.pdfAttachmentId, bytes, "application/pdf");
+            }
+          } catch { /* 无权/离线跳过 */ }
+        }
       }
     } catch {
       /* 离线时镜像失败不阻塞联机使用 */
@@ -198,5 +209,37 @@ export class LinkedStorage implements Storage {
   async deleteComment(pageId: string, commentId: string): Promise<void> {
     await this.api.deleteComment(pageId, commentId);
     void this.mirrorComments(pageId);
+  }
+
+  /* ---------- PDF 阅读批注（P3b）：联机走服务端 + 本地镜像 ---------- */
+  async putAttachment(bytes: ArrayBuffer, mime: string): Promise<string> {
+    const id = await this.api.putAttachment(bytes, mime);
+    await this.local.mirrorAttachment(id, bytes, mime);
+    return id;
+  }
+  async getAttachment(id: string): Promise<ArrayBuffer | null> {
+    const localBytes = await this.local.getAttachment(id);
+    if (localBytes) return localBytes;
+    const bytes = await this.api.getAttachment(id);
+    if (bytes) await this.local.mirrorAttachment(id, bytes, "application/pdf");
+    return bytes;
+  }
+  async listAnnotations(pageId: string): Promise<PdfAnnotation[]> {
+    const anns = await this.api.listAnnotations(pageId);
+    void this.local.mirrorAnnotations(pageId, anns);
+    return anns;
+  }
+  async createAnnotation(input: CreateAnnotationInput): Promise<PdfAnnotation> {
+    const ann = await this.api.createAnnotation(input);
+    void this.listAnnotations(input.pageId).catch(() => {});
+    return ann;
+  }
+  async updateAnnotation(pageId: string, id: string, patch: { color?: string; note?: string }): Promise<void> {
+    await this.api.updateAnnotation(pageId, id, patch);
+    void this.listAnnotations(pageId).catch(() => {});
+  }
+  async deleteAnnotation(pageId: string, id: string): Promise<void> {
+    await this.api.deleteAnnotation(pageId, id);
+    void this.listAnnotations(pageId).catch(() => {});
   }
 }

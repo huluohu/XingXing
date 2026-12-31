@@ -15,6 +15,8 @@ import {
   type PageMeta,
   type PagePatch,
   type PageTemplate,
+  type PdfAnnotation,
+  type CreateAnnotationInput,
   type PageVersion,
   type PageVersionMeta,
   type SearchHit,
@@ -41,6 +43,8 @@ function normalizePage(page: PageMeta): PageMeta {
     tags: Array.isArray(page.tags) ? page.tags : [],
     sourceUrl: page.sourceUrl ?? null,
     snapshotAttachmentId: page.snapshotAttachmentId ?? null,
+    pdfAttachmentId: page.pdfAttachmentId ?? null,
+    pdfPageCount: page.pdfPageCount ?? null,
     kind: page.kind ?? "page",
     databaseId: page.databaseId ?? null,
   };
@@ -91,7 +95,7 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  * - 首次建索引走 Web Worker 全量算，主线程只写库；之后保存/改名/删除增量更新单页。
  */
 const DB_NAME = "xingxing";
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 
 interface TermRecord {
   term: string;
@@ -145,6 +149,12 @@ export class IdbStorage implements Storage {
           const comments = db.createObjectStore("comments", { keyPath: "id" });
           comments.createIndex("by-page", "pageId");
           comments.createIndex("by-thread", "threadId");
+        }
+        if (oldVersion < 7) {
+          // PDF（P3b）：原文件内容寻址附件（sha256 去重）+ 批注独立增量存储
+          db.createObjectStore("attachments", { keyPath: "id" });
+          const anns = db.createObjectStore("pdf_annotations", { keyPath: "id" });
+          anns.createIndex("by-page", "pageId");
         }
         if (oldVersion < 3) {
           // 双链关系表：source 页正文引用 target 页（保存时提取维护）
@@ -915,6 +925,74 @@ export class IdbStorage implements Storage {
     const c = (await this.store.get("comments", commentId)) as Comment | undefined;
     if (!c) return;
     await this.store.put("comments", { ...c, deletedAt: Date.now(), updatedAt: Date.now() });
+  }
+
+
+  /* ---------- PDF 阅读批注（P3b） ---------- */
+
+  async putAttachment(bytes: ArrayBuffer, mime: string): Promise<string> {
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const id = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const existing = await this.store.get("attachments", id);
+    if (!existing) {
+      await this.store.put("attachments", { id, mime, size: bytes.byteLength, bytes, createdAt: Date.now() });
+    }
+    return id;
+  }
+
+  async getAttachment(id: string): Promise<ArrayBuffer | null> {
+    const rec = (await this.store.get("attachments", id)) as
+      | { bytes: ArrayBuffer } | undefined;
+    return rec?.bytes ?? null;
+  }
+
+  /** 联机镜像附件字节（解绑后 PDF 原文件不丢）；同 id 跳过。 */
+  async mirrorAttachment(id: string, bytes: ArrayBuffer, mime: string): Promise<void> {
+    const existing = await this.store.get("attachments", id);
+    if (!existing) {
+      await this.store.put("attachments", { id, mime, size: bytes.byteLength, bytes, createdAt: Date.now() });
+    }
+  }
+
+  async listAnnotations(pageId: string): Promise<PdfAnnotation[]> {
+    const rows = (await this.store.getAllFromIndex("pdf_annotations", "by-page", pageId)) as PdfAnnotation[];
+    return rows.sort((a, b) => a.pdfPage - b.pdfPage || a.createdAt - b.createdAt);
+  }
+
+  async createAnnotation(input: CreateAnnotationInput): Promise<PdfAnnotation> {
+    const now = Date.now();
+    const ann: PdfAnnotation = {
+      id: newId(), pageId: input.pageId, pdfPage: input.pdfPage,
+      color: input.color, quote: input.quote, note: input.note ?? "",
+      rects: input.rects, createdAt: now, updatedAt: now,
+    };
+    await this.store.put("pdf_annotations", ann);
+    return ann;
+  }
+
+  async updateAnnotation(_pageId: string, id: string, patch: { color?: string; note?: string }): Promise<void> {
+    const ann = (await this.store.get("pdf_annotations", id)) as PdfAnnotation | undefined;
+    if (!ann) return;
+    await this.store.put("pdf_annotations", {
+      ...ann,
+      ...(patch.color ? { color: patch.color as PdfAnnotation["color"] } : {}),
+      ...(patch.note !== undefined ? { note: patch.note } : {}),
+      updatedAt: Date.now(),
+    });
+  }
+
+  async deleteAnnotation(_pageId: string, id: string): Promise<void> {
+    await this.store.delete("pdf_annotations", id);
+  }
+
+  /** 联机镜像批注（整页覆盖，解绑不丢）。 */
+  async mirrorAnnotations(pageId: string, anns: PdfAnnotation[]): Promise<void> {
+    const tx = this.store.transaction("pdf_annotations", "readwrite");
+    const store = tx.objectStore("pdf_annotations");
+    const keys = await store.index("by-page").getAllKeys(pageId);
+    for (const k of keys) void store.delete(k);
+    for (const a of anns) void store.put(a);
+    await tx.done;
   }
 
   /* ---------- 数据库（M1b） ---------- */

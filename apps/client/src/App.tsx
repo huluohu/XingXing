@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   Bookmark,
@@ -51,6 +51,7 @@ import type {
   PageTemplate,
   PageVersion,
   PageVersionMeta,
+  PdfAnnotation,
   Storage,
   Workspace,
 } from "@xingxing/core";
@@ -96,6 +97,8 @@ import DiaryPanel, {
   diaryTitle,
 } from "./components/DiaryPanel";
 import DatabaseView from "./components/DatabaseView";
+// PDF 阅读器懒加载：pdf.js 分包不进首屏，打开 PDF 页才载
+const PdfViewer = lazy(() => import("./components/PdfViewer"));
 import { contentToHtml } from "./io/markdown";
 import { BUILTIN_TEMPLATES, skillPageBlocks } from "./io/templates";
 import {
@@ -934,6 +937,59 @@ function MainApp() {
     setDrawerOpen(false);
   };
 
+  /* ---------- P3b PDF 导入 / 批注转笔记 ---------- */
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const importPdf = async (file: File) => {
+    if (!workspace) return;
+    if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf") {
+      showToast("只支持导入 PDF 文件");
+      return;
+    }
+    try {
+      const bytes = await file.arrayBuffer();
+      const attachmentId = await storage.putAttachment(bytes, "application/pdf");
+      const title = file.name.replace(/\.pdf$/i, "");
+      const page = await storage.createPage({
+        workspaceId: workspace.id, parentId: null, kind: "pdf", title,
+      });
+      await storage.updatePage(page.id, { pdfAttachmentId: attachmentId, icon: "📕" });
+      setPages((prev) => [...prev, { ...page, pdfAttachmentId: attachmentId, icon: "📕" }]);
+      setSelectedId(page.id);
+      setDrawerOpen(false);
+      showToast(`已导入 PDF《${title}》`);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "PDF 导入失败");
+    }
+  };
+
+  /** 批注一键转笔记页：引用原文 + 笔记 + 回链 PDF 页（双链）。 */
+  const createNoteFromAnnotation = async (pdfPageMeta: PageMeta, ann: PdfAnnotation) => {
+    if (!workspace) return;
+    const note = await storage.createPage({
+      workspaceId: workspace.id, parentId: null,
+      title: `《${pdfPageMeta.title || "PDF"}》第 ${ann.pdfPage} 页批注`,
+    });
+    const text = (t: string) => [{ type: "text", text: t, styles: {} }];
+    const blocks: unknown[] = [
+      { id: crypto.randomUUID(), type: "quote", props: {}, content: text(ann.quote), children: [] },
+    ];
+    if (ann.note.trim()) {
+      blocks.push({ id: crypto.randomUUID(), type: "paragraph", props: {}, content: text(ann.note.trim()), children: [] });
+    }
+    blocks.push({
+      id: crypto.randomUUID(), type: "paragraph", props: {},
+      content: [
+        { type: "text", text: `出处：第 ${ann.pdfPage} 页 · `, styles: {} },
+        { type: "pageLink", props: { pageId: pdfPageMeta.id } },
+      ],
+      children: [],
+    });
+    await storage.savePageDoc({ pageId: note.id, content: blocks, yjsState: null, updatedAt: Date.now() });
+    setPages((prev) => [...prev, note]);
+    setSelectedId(note.id);
+    showToast("已转成笔记页");
+  };
+
   /* ---------- P2b 剪藏 / 收件箱 / 快速记录 ---------- */
 
   const inboxPage = useMemo(
@@ -1540,6 +1596,18 @@ function MainApp() {
       className={appClass + (isMobile ? " is-mobile" : "")}
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
+      onDragOver={(e) => {
+        if ([...e.dataTransfer.types].includes("Files")) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        const pdf = [...e.dataTransfer.files].find(
+          (f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name),
+        );
+        if (pdf) {
+          e.preventDefault();
+          void importPdf(pdf);
+        }
+      }}
     >
       {drawerOpen && <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)} />}
 
@@ -1736,6 +1804,18 @@ function MainApp() {
           <button className="foot-row" onClick={() => void createSkillPage()}>
             <Sparkles size={16} strokeWidth={1.8} /> 新建技能页
           </button>
+          <button className="foot-row" data-testid="nav-import-pdf" onClick={() => pdfInputRef.current?.click()}>
+            <FileText size={16} strokeWidth={1.8} /> 导入 PDF
+          </button>
+          <input
+            ref={pdfInputRef} type="file" accept="application/pdf,.pdf" hidden
+            aria-label="选择 PDF 文件"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void importPdf(f);
+              e.target.value = "";
+            }}
+          />
           <button className="foot-row" onClick={() => void openTemplates()}>
             <LayoutTemplate size={16} strokeWidth={1.8} /> 模板
           </button>
@@ -1984,7 +2064,7 @@ function MainApp() {
                 "editor-wrap" +
                 (selected.cover ? " has-cover" : "") +
                 (selected.icon ? " has-icon" : "") +
-                (selected.kind === "database" ? " db-wrap" : "")
+                (selected.kind === "database" || selected.kind === "pdf" ? " db-wrap" : "")
               }
             >
               <div className="title-controls">
@@ -2054,7 +2134,18 @@ function MainApp() {
                   }
                 }}
               />
-              {selected.kind === "database" ? (
+              {selected.kind === "pdf" ? (
+                <Suspense fallback={<div className="pdf-loading">正在载入阅读器…</div>}>
+                  <PdfViewer
+                    key={selected.id}
+                    page={selected}
+                    storage={storage}
+                    editable={selected.access !== "view"}
+                    onCreateNote={(ann) => createNoteFromAnnotation(selected, ann)}
+                    showToast={showToast}
+                  />
+                </Suspense>
+              ) : selected.kind === "database" ? (
                 <DatabaseView
                   key={selected.id}
                   pageId={selected.id}
