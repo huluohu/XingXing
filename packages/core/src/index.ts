@@ -380,6 +380,16 @@ export interface Storage {
 
   /** 读数据库定义 + 全部未删除行（行页元数据+属性值，按 sortOrder）。非数据库页返回 null。 */
   getDatabase(pageId: string): Promise<DatabaseData | null>;
+  /**
+   * 窗口增量加载（性能三期 §1.3）：首窗 500 行先回调渲染、后台
+   * 逐窗补齐，每窗回调累计数据与已载/总数；最终返回全量。
+   * 筛选/排序/汇总在补齐前只覆盖已载行，调用方须明示载入中。
+   * 未实现的实现（桌面 SQLite 本地直读）调用方退 getDatabase。
+   */
+  getDatabaseWindowed?(
+    pageId: string,
+    onWindow: (data: DatabaseData, loaded: number, total: number | null) => void,
+  ): Promise<DatabaseData | null>;
   /** 保存数据库定义（列/选项/视图状态整体覆盖）。 */
   saveDatabaseDef(def: DatabaseDef): Promise<void>;
   /** 在数据库里新建一行（行页 kind=row，parentId=null 不进侧栏树），标题进搜索索引。 */

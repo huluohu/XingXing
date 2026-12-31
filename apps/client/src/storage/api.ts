@@ -514,21 +514,37 @@ export class ApiStorage implements Storage {
     return backlinks;
   }
   async getDatabase(pageId: string): Promise<DatabaseData | null> {
-    // 分页拉行（def 只在第一页取）；旧服务端无 nextOffset 时一页即全量。
+    return this.getDatabaseWindowed(pageId, () => {});
+  }
+  async getDatabaseWindowed(
+    pageId: string,
+    onWindow: (data: DatabaseData, loaded: number, total: number | null) => void,
+  ): Promise<DatabaseData | null> {
+    // 首窗 500 行先渲染、后台 1000/窗补齐（def 只在第一窗取）；
+    // 旧服务端无 nextOffset 时一窗即全量。
     let database: DatabaseData | null = null;
     let offset: number | null = 0;
+    let first = true;
     while (offset !== null) {
+      const limit = first ? 500 : 1000;
+      first = false;
       const r: {
         database: DatabaseData | null;
         nextOffset?: number | null;
+        total?: number;
       } = await this.request(
         "GET",
-        `/api/pages/${pageId}/database?limit=1000&offset=${offset}`,
+        `/api/pages/${pageId}/database?limit=${limit}&offset=${offset}`,
       );
       if (!r.database) return null;
       if (!database) database = r.database;
       else database.rows.push(...r.database.rows);
       offset = r.nextOffset ?? null;
+      onWindow(
+        { def: database.def, rows: [...database.rows] },
+        database.rows.length,
+        r.total ?? null,
+      );
     }
     return database;
   }

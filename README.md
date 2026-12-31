@@ -84,7 +84,15 @@ docker compose pull && docker compose up -d   # 升级，数据在 ./data 里不
 
 - **备份**：停服后拷走整个 `./data` 目录即可，恢复时放回原处再启动。
 - **公网访问**：请套 HTTPS 反向代理（Nginx/Caddy/Cloudflare Tunnel 均可），把 `PUBLIC_URL` 填成你的域名，并设 `TRUST_PROXY=1`（默认不信任 `X-Forwarded-*` 头，直连暴露时伪造头可污染分享/邀请链接与限速判定；只在反代确实会覆写这些头时开启）。
-- 多实例/大并发才需要外部 PostgreSQL，属可选升级，见仓库 `docker-compose.yml` 的 scale profile 说明。
+- 多实例/大并发才需要外部 PostgreSQL，属可选升级，见仓库 `docker-compose.yml` 的 scale profile 说明。触发条件：并发编辑 >5 人、工作区 >5 万页、或需要多实例共用一库；个人/小团队单机用默认内嵌库即可。连接池默认 10（`PG_POOL_MAX` 可调）。
+- **内嵌库迁外部 PostgreSQL**：先停服，再一条命令迁移（先备份源目录、附件逐个 sha 对账、全表单事务复制失败整体回滚、自动重建搜索索引并出对账报告；目标库须为空）：
+
+  ```bash
+  node apps/server/dist/migrate-to-pg.js --to postgres://用户:密码@主机:5432/xingxing \
+    --from-pglite ./data/pglite --attachments ./data/attachments
+  ```
+
+  成功后把 `DATABASE_URL` 指向目标库再启动；源目录与备份（`./data/backup-before-pg-migration-*`）确认无误后再自行清理。
 
 **附件存 S3 兼容对象存储（可选，默认本地）**：服务端附件默认存 `./data/attachments`。想把附件字节放进 R2 / OSS / COS / MinIO / AWS S3，在 compose 的 app 环境变量里配置（桶须预先建好，凭据只走环境变量、不进数据库）：
 

@@ -12,8 +12,9 @@
 #   1. 取消 app.environment 里 DATABASE_URL 一行的注释，并改密码；
 #   2. 同步改 postgres 服务的 POSTGRES_PASSWORD；
 #   3. docker compose --profile scale up -d --build
-# 注意：内嵌库与外部库数据不自动互通，切换前先按 README「部署」
-# 章节做逻辑导出/导入迁移。minio 为自建 S3 兼容附件存储（可选），
+# 注意：内嵌库与外部库数据不自动互通，切换前先停服跑迁移工具
+# （node apps/server/dist/migrate-to-pg.js --to postgres://…，
+# 先备份+附件对账+单事务复制+索引重建，见 README）。minio 为自建 S3 兼容附件存储（可选），
 # 同在 scale profile 下；不配 S3_* 时附件存 ./data/attachments，
 # 行为与纯本地完全一致（默认本地、显式开启）。
 services:

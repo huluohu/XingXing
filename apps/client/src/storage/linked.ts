@@ -133,6 +133,17 @@ export class LinkedStorage implements Storage {
   getBacklinks(pageId: string): Promise<Backlink[]> {
     return this.api.getBacklinks(pageId);
   }
+  async getDatabaseWindowed(
+    pageId: string,
+    onWindow: (data: DatabaseData, loaded: number, total: number | null) => void,
+  ): Promise<DatabaseData | null> {
+    const data = await this.api.getDatabaseWindowed(pageId, onWindow);
+    if (data) {
+      this.bg(this.local.mirrorDatabase(data));
+      this.bg(this.local.mirrorPages(data.rows.map((r) => r.page)));
+    }
+    return data;
+  }
   async getDatabase(pageId: string): Promise<DatabaseData | null> {
     const data = await this.api.getDatabase(pageId);
     if (data) {

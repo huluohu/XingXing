@@ -22,7 +22,8 @@ class PgDb implements Db {
   kind = "postgres" as const;
   private pool: pg.Pool;
   constructor(url: string) {
-    this.pool = new pg.Pool({ connectionString: url, max: 10 });
+    const max = Math.max(1, Math.floor(Number(process.env.PG_POOL_MAX)) || 10);
+    this.pool = new pg.Pool({ connectionString: url, max });
     // bigint 时间戳按 number 返回（epoch ms 在安全整数内）
     pg.types.setTypeParser(20, (v: string) => Number(v));
   }
@@ -123,9 +124,18 @@ class PgliteDb implements Db {
 
 export async function openDb(): Promise<Db> {
   const url = process.env.DATABASE_URL;
-  const db = url
-    ? new PgDb(url)
-    : await PgliteDb.open(process.env.PGLITE_DATA_DIR ?? "./data/pglite");
+  return openDbAt(
+    url ? { databaseUrl: url } : { pgliteDir: process.env.PGLITE_DATA_DIR ?? "./data/pglite" },
+  );
+}
+
+/** 按显式目标开库并跑迁移（迁移工具/测试用，不读环境变量）。 */
+export async function openDbAt(
+  target: { databaseUrl: string } | { pgliteDir: string },
+): Promise<Db> {
+  const db = "databaseUrl" in target
+    ? new PgDb(target.databaseUrl)
+    : await PgliteDb.open(target.pgliteDir);
   await migrate(db);
   return db;
 }

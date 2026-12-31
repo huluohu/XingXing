@@ -2551,17 +2551,22 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
 
   /* ---------- 页面 ---------- */
   /**
-   * 分页参数解析：不带 limit = 全量（兼容旧客户端）；
-   * 带 limit 时 limit/offset 是 SQL 扫描窗口（权限过滤在窗口内做，
-   * 受限页会让本页返回数少于 limit），nextOffset 按窗口推进，
-   * 客户端循环到 nextOffset 为 null 即拿全。total 为窗口口径总数
-   * （含无权页，仅作分页终止判断，不泄露具体页面）。
+   * 分页参数解析（性能三期 §4.2 全量接口退场）：默认分页
+   * limit=1000，响应有界；全量须显式 ?full=1。limit/offset 是
+   * SQL 扫描窗口（权限过滤在窗口内做，受限页会让本页返回数
+   * 少于 limit），nextOffset 按窗口推进，客户端循环到
+   * nextOffset 为 null 即拿全。total 为窗口口径总数（含无权
+   * 页，仅作分页终止判断，不泄露具体页面）。
    */
   const parsePageWindow = (
     req: FastifyRequest,
   ): { limit: number | null; offset: number } => {
     const q = (req.query ?? {}) as Row;
-    if (q.limit === undefined) return { limit: null, offset: 0 };
+    if (q.full === "1" || q.full === "true") return { limit: null, offset: 0 };
+    if (q.limit === undefined) {
+      const offset = Math.max(0, Math.floor(Number(q.offset ?? 0)) || 0);
+      return { limit: 1000, offset };
+    }
     const limit = Math.min(5000, Math.max(1, Math.floor(Number(q.limit)) || 0));
     if (!limit) throw bad("limit 不合法");
     const offset = Math.max(0, Math.floor(Number(q.offset ?? 0)) || 0);

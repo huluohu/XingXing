@@ -10,8 +10,9 @@
 // 拼音字段留空），并删 kv 的 search_index_version 标记，重启时由服务端
 // 启动重建（ensureSearchIndex）生成全部 postings——同时量测旧库升级
 // 全量重建耗时（R.indexRebuildMs，含进程启动）。
-// 外部 PostgreSQL：本机无环境，未测（DATABASE_URL 路径与 PGlite 同 SQL，
-// 但连接池/并发行为不同，数字不可外推）。
+// 外部 PostgreSQL 档：PERF_DATABASE_URL=postgres://… 时服务端走
+// DATABASE_URL（连接池默认 10），直灌/量表走 pg 同 SQL；目标库须
+// 为空库（脚本不清空，防误伤）。与 PGlite 档同种子同量测对照。
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -38,9 +39,33 @@ const dataDir = mkdtempSync(path.join(perfTmpBase, "xx-perf-server-"));
 const pgliteDir = path.join(dataDir, "pglite");
 const attachDir = path.join(dataDir, "attachments");
 
-const R = { scale, pages: PAGES, rows: ROWS, bigBlocks: BIG, dbKind: "pglite", externalPostgres: "未测（本机无环境）" };
+const EXT_PG = process.env.PERF_DATABASE_URL || null;
+const R = {
+  scale, pages: PAGES, rows: ROWS, bigBlocks: BIG,
+  dbKind: EXT_PG ? "postgres" : "pglite",
+  externalPostgres: EXT_PG ? "本轮实测（PERF_DATABASE_URL）" : "未测（未设 PERF_DATABASE_URL）",
+};
 const log = (s) => console.log(s);
 log(`[perf-server] scale=${scale} pages=${PAGES} rows=${ROWS} dataDir=${dataDir}`);
+
+
+/** 直灌/量表用直连：PGlite 或外部 PG，同 query/exec/close 形。 */
+async function openDirectDb() {
+  if (EXT_PG) {
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: EXT_PG });
+    await client.connect();
+    return {
+      query: async (sql, params) => client.query(sql, params),
+      exec: async (sql) => { await client.query(sql); },
+      close: async () => { await client.end(); },
+    };
+  }
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite(pgliteDir);
+  await db.waitReady;
+  return db;
+}
 
 let server = null;
 let serverLog = "";
@@ -52,7 +77,10 @@ function startServer() {
     cwd: root,
     env: {
       ...process.env, PORT: String(PORT), HOST: "127.0.0.1",
-      PGLITE_DATA_DIR: pgliteDir, ATTACHMENT_DIR: attachDir,
+      ...(EXT_PG
+        ? { DATABASE_URL: EXT_PG }
+        : { PGLITE_DATA_DIR: pgliteDir }),
+      ATTACHMENT_DIR: attachDir,
       ALLOW_REGISTRATION: "true", LOG_LEVEL: "silent",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -168,10 +196,8 @@ try {
 
   /* ---------- 停服直灌其余种子 ---------- */
   await stopServer();
-  await stage("bulk-seed-pglite", async () => {
-    const { PGlite } = await import("@electric-sql/pglite");
-    const db = new PGlite(pgliteDir);
-    await db.waitReady;
+  await stage("bulk-seed-direct", async () => {
+    const db = await openDirectDb();
     const t0 = Date.now();
 
     const insertChunk = async (table, cols, rows, chunkSize = 500) => {
@@ -263,13 +289,15 @@ try {
     const ini = SEARCH_QUERIES.initials[round % SEARCH_QUERIES.initials.length];
     const pageId = lay.pageId((round * 37 + userIdx * 101) % PAGES);
     return [
-      ["pages-list", () => api("GET", `/api/workspaces/${wsId}/pages`, users[userIdx].token)],
+      ["pages-list", () => api("GET", `/api/workspaces/${wsId}/pages?full=1`, users[userIdx].token)],
+      ["pages-list-default", () => api("GET", `/api/workspaces/${wsId}/pages`, users[userIdx].token)],
       ["pages-list-page1", () => api("GET", `/api/workspaces/${wsId}/pages?limit=100&offset=0`, users[userIdx].token)],
       ["search-zh", () => api("GET", `/api/workspaces/${wsId}/search?q=${encodeURIComponent(zh)}`, users[userIdx].token)],
       ["search-pinyin", () => api("GET", `/api/workspaces/${wsId}/search?q=${py}`, users[userIdx].token)],
       ["search-initials", () => api("GET", `/api/workspaces/${wsId}/search?q=${ini}`, users[userIdx].token)],
       ["doc-get", () => api("GET", `/api/pages/${pageId}/doc`, users[userIdx].token)],
-      ["database-get", () => api("GET", `/api/pages/${lay.dbPageId}/database`, users[userIdx].token)],
+      ["database-get", () => api("GET", `/api/pages/${lay.dbPageId}/database?full=1`, users[userIdx].token)],
+      ["database-default", () => api("GET", `/api/pages/${lay.dbPageId}/database`, users[userIdx].token)],
       ["database-page1", () => api("GET", `/api/pages/${lay.dbPageId}/database?limit=100&offset=0`, users[userIdx].token)],
       ["backlinks", () => api("GET", `/api/pages/${pageId}/backlinks`, users[userIdx].token)],
       ["doc-put", () => api("PUT", `/api/pages/${scratchPages[userIdx]}/doc`, users[userIdx].token, {
@@ -421,9 +449,7 @@ try {
   /* ---------- 停服量表大小 ---------- */
   await stopServer();
   await stage("table-sizes", async () => {
-    const { PGlite } = await import("@electric-sql/pglite");
-    const db = new PGlite(pgliteDir);
-    await db.waitReady;
+    const db = await openDirectDb();
     const res = await db.query(`
       SELECT relname AS table_name,
              pg_total_relation_size(c.oid)::bigint AS total_bytes,

@@ -49,6 +49,7 @@ export default function StoragePane(props: {
   const [snapRetDays, setSnapRetDays] = useState(90);
 
   const [loadSeconds, setLoadSeconds] = useState(0);
+  const [persistNote, setPersistNote] = useState("");
   const load = useCallback(async (force = false) => {
     setError("");
     setLoadSeconds(0);
@@ -302,10 +303,38 @@ export default function StoragePane(props: {
         </p>
       )}
       {stats.mode === "local" && stats.estimateUsage != null && (
-        <p className="share-hint">
+        <p className="share-hint" data-testid="storage-quota">
           浏览器存储估算：已用 {formatBytes(stats.estimateUsage)}
-          {stats.estimateQuota ? ` / 配额 ${formatBytes(stats.estimateQuota)}` : ""}
+          {stats.estimateQuota
+            ? ` / 配额 ${formatBytes(stats.estimateQuota)}（${Math.min(100, (stats.estimateUsage / stats.estimateQuota) * 100).toFixed(1)}%）`
+            : ""}
           （含索引与浏览器内部开销，与上方分类估算口径不同）
+          {stats.estimateQuota && stats.estimateUsage / stats.estimateQuota > 0.8
+            ? "。配额接近上限：建议导出备份、转桌面版或绑定服务端。"
+            : ""}
+        </p>
+      )}
+      {stats.mode === "local" && stats.persisted != null && (
+        <p className="share-hint" data-testid="storage-persist">
+          {stats.persisted
+            ? "持久化存储已授权：浏览器不会自动回收本机数据。"
+            : "持久化存储未授权：浏览器在空间紧张时可能回收本机数据。"}
+          {!stats.persisted && (
+            <button
+              className="ghost-btn small"
+              data-testid="storage-persist-request"
+              onClick={async () => {
+                const ok = await navigator.storage?.persist?.().catch(() => false);
+                setPersistNote(
+                  ok ? "已授权持久化存储。" : "浏览器未批准持久化（可能需要先收藏/安装本站或多使用一段时间），数据仍在本机，建议定期导出备份。",
+                );
+                if (ok) void load(true);
+              }}
+            >
+              申请持久化
+            </button>
+          )}
+          {persistNote && <span> {persistNote}</span>}
         </p>
       )}
       <div className="storage-categories">

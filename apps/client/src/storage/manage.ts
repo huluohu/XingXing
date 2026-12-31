@@ -27,6 +27,8 @@ export interface StorageStats {
   /** 单机：navigator.storage.estimate() 的浏览器估算（注明口径）。 */
   estimateUsage?: number | null;
   estimateQuota?: number | null;
+  /** 单机 Web：navigator.storage.persisted()，null=浏览器不支持。 */
+  persisted?: boolean | null;
   /** 联机：全库各表物理大小（pg_total_relation_size）。 */
   tables?: { name: string; totalBytes: number }[];
   dbTotalBytes?: number;

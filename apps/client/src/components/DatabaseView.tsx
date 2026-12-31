@@ -227,6 +227,11 @@ export default function DatabaseView({
 }: Props) {
   const [def, setDef] = useState<DatabaseDef | null>(null);
   const [rows, setRows] = useState<DatabaseRow[]>([]);
+  /** 窗口增量加载进度（性能三期 §1.3）：null=已全量。 */
+  const [loadProgress, setLoadProgress] = useState<{
+    loaded: number; total: number | null;
+  } | null>(null);
+  const loadSeq = useRef(0);
   const [pop, setPop] = useState<Pop>(null);
   const [editing, setEditing] = useState<{ rowId: string; propId: string } | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -289,10 +294,26 @@ export default function DatabaseView({
   }, [storage, workspaceId, showToast]);
 
   const load = useCallback(async () => {
-    const data = await storage.getDatabase(pageId);
-    if (data) {
+    const seq = ++loadSeq.current;
+    const apply = (data: DatabaseData) => {
+      if (seq !== loadSeq.current) return; // 过期载入不覆盖新页/刷新
       setDef(normalizeDatabaseDef(data.def));
       setRows(data.rows);
+    };
+    if (storage.getDatabaseWindowed) {
+      const data = await storage.getDatabaseWindowed(pageId, (win, loaded, total) => {
+        apply(win);
+        if (seq === loadSeq.current) {
+          setLoadProgress(
+            total !== null && loaded >= total ? null : { loaded, total },
+          );
+        }
+      });
+      if (data) apply(data);
+      if (seq === loadSeq.current) setLoadProgress(null);
+    } else {
+      const data = await storage.getDatabase(pageId);
+      if (data) apply(data);
     }
     // 关联库数据不阻塞表格首屏：延后一拍再拉（大库打开时先出表）
     window.setTimeout(() => void loadAllDbs(), 60);
@@ -1787,6 +1808,13 @@ export default function DatabaseView({
           </button>
         </div>
         <span className="db-toolbar-spacer" />
+        {loadProgress && (
+          <span className="db-load-progress" data-testid="db-load-progress">
+            载入中 {loadProgress.loaded}
+            {loadProgress.total !== null ? ` / ${loadProgress.total}` : ""} 行
+            （筛选/汇总随补齐更新）
+          </span>
+        )}
         {toolbarBtn("filter", <Filter size={16} strokeWidth={1.8} />, "筛选", def.filters.length > 0)}
         {toolbarBtn("sort", <ArrowUpDown size={16} strokeWidth={1.8} />, "排序", def.sorts.length > 0)}
         {(view?.type === "table" || view?.type === "kanban") &&

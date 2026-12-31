@@ -505,9 +505,13 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     }
 
     const cores = navigator.hardwareConcurrency || 2;
-    const workerCount = alive.length < 2048
-      ? 1
-      : Math.max(1, Math.min(cores - 1, 4));
+    // 空库不建 Worker：建了又立刻 terminate 会让 Worker 脚本
+    // 请求悬挂（networkidle 永不达成，verify-m0 实锤）
+    const workerCount = alive.length === 0
+      ? 0
+      : alive.length < 2048
+        ? 1
+        : Math.max(1, Math.min(cores - 1, 4));
     const workers: Worker[] = [];
     for (let i = 0; i < workerCount; i++) {
       try {
@@ -2092,6 +2096,13 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
   /* ---------- 数据库（M1b） ---------- */
 
   async getDatabase(pageId: string): Promise<DatabaseData | null> {
+    return this.getDatabaseWindowed(pageId, () => {});
+  }
+
+  async getDatabaseWindowed(
+    pageId: string,
+    onWindow: (data: DatabaseData, loaded: number, total: number | null) => void,
+  ): Promise<DatabaseData | null> {
     const def = (await this.store.get("databases", pageId)) as
       | DatabaseDef
       | undefined;
@@ -2101,26 +2112,41 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       "by-database",
       pageId,
     )) as RowValuesRecord[];
-    // 批量取行页：单事务内并行 get，消 5000 次串行 IDB 往返（N+1）
-    const pageTx = this.store.transaction("pages", "readonly");
-    const pageStore = pageTx.objectStore("pages");
-    const pages = (await Promise.all(
-      records.map((rec) => pageStore.get(rec.rowPageId)),
-    )) as (PageMeta | undefined)[];
-    await pageTx.done;
+    records.sort((a, b) => a.sortOrder - b.sortOrder);
+    // 首窗 500 行先回调渲染，后台逐窗补齐；行页批量取（单事务
+    // 并行 get，消串行 IDB 往返）。删除行在窗内过滤，最终序与
+    // 全量版一致（sortOrder、createdAt）。
     const rows: DatabaseData["rows"] = [];
-    records.forEach((rec, i) => {
-      const page = pages[i];
-      if (!page || page.deletedAt !== null) return;
-      rows.push({
-        page: normalizePage(page),
-        values: rec.values ?? {},
-        sortOrder: rec.sortOrder,
-      });
-    });
-    rows.sort(
-      (a, b) => a.sortOrder - b.sortOrder || a.page.createdAt - b.page.createdAt,
-    );
+    const WINDOW = 500;
+    for (let start = 0; start < records.length || start === 0; start += WINDOW) {
+      const slice = records.slice(start, start + WINDOW);
+      if (slice.length) {
+        const pageTx = this.store.transaction("pages", "readonly");
+        const pageStore = pageTx.objectStore("pages");
+        const pages = (await Promise.all(
+          slice.map((rec) => pageStore.get(rec.rowPageId)),
+        )) as (PageMeta | undefined)[];
+        await pageTx.done;
+        slice.forEach((rec, i) => {
+          const page = pages[i];
+          if (!page || page.deletedAt !== null) return;
+          rows.push({
+            page: normalizePage(page),
+            values: rec.values ?? {},
+            sortOrder: rec.sortOrder,
+          });
+        });
+        rows.sort(
+          (a, b) => a.sortOrder - b.sortOrder || a.page.createdAt - b.page.createdAt,
+        );
+      }
+      onWindow({ def, rows: [...rows] }, rows.length, records.length);
+      if (start + WINDOW < records.length) {
+        // 让出一帧给首窗渲染，补齐不抢主线程
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      if (records.length === 0) break;
+    }
     return { def, rows };
   }
 
@@ -2481,6 +2507,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       trashRetentionDays: getTrashRetentionDays(),
       estimateUsage: estimate?.usage ?? null,
       estimateQuota: estimate?.quota ?? null,
+      persisted: await navigator.storage?.persisted?.().catch(() => null) ?? null,
     };
   }
 

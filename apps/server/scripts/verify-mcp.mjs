@@ -535,7 +535,7 @@ try {
   const srcDir = path.join(root, "apps/client/src-tauri/src");
   writeFileSync(
     path.join(harnessDir, "Cargo.toml"),
-    `[package]\nname = "xingxing-mcp-harness"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nrusqlite = { version = "=0.44.0", features = ["bundled"] }\nserde = { version = "=1.0.230", features = ["derive"] }\nserde_json = "=1.0.157"\nuuid = { version = "=1.30.0", features = ["v4"] }\n`,
+    `[package]\nname = "xingxing-mcp-harness"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nrusqlite = { version = "=0.44.0", features = ["bundled"] }\nserde = { version = "=1.0.230", features = ["derive"] }\nserde_json = "=1.0.157"\nuuid = { version = "=1.30.0", features = ["v4"] }\nflate2 = { version = "=1.2.0", default-features = false, features = ["rust_backend"] }\n`,
   );
   writeFileSync(
     path.join(harnessDir, "src/main.rs"),
