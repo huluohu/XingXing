@@ -88,6 +88,8 @@ jobs:
           path: docs/m0-screenshots/
           retention-days: 7
       - name: 服务端 API 测试（PGlite 嵌入式）
+        env:
+          PLAYWRIGHT_ANCHOR: ${{ github.workspace }}/anchor.js
         run: |
           node apps/server/scripts/verify-m2a.mjs
           node apps/server/scripts/verify-m2c.mjs
