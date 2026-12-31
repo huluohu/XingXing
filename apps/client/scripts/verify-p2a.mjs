@@ -97,6 +97,12 @@ try {
   /* ---- 建项目库 ---- */
   await page.click(".sidebar-foot .foot-row:has-text('新建数据库')");
   await page.waitForSelector("[data-testid='database-view']");
+  // 等新库页真正选中（默认标题）再命名，防 fill 改到上一个库的标题
+  await page.waitForFunction(
+    () => document.querySelector(".page-title")?.value === "未命名数据库",
+    null,
+    { timeout: 10000 },
+  );
   await page.fill(".page-title", "项目跟踪");
   await page.waitForTimeout(700);
   for (const t of ["官网改版", "移动端适配", "搜索优化", "用户访谈"]) await addRowNamed(t);
@@ -199,6 +205,12 @@ try {
   /* ---- 建客户库（关联目标） ---- */
   await page.click(".sidebar-foot .foot-row:has-text('新建数据库')");
   await page.waitForSelector("[data-testid='database-view']");
+  // 等新库页真正选中（默认标题）再命名，防 fill 改到上一个库的标题
+  await page.waitForFunction(
+    () => document.querySelector(".page-title")?.value === "未命名数据库",
+    null,
+    { timeout: 10000 },
+  );
   await page.fill(".page-title", "客户");
   await page.waitForTimeout(1400);
   await addRowNamed("星辰科技");
