@@ -110,7 +110,9 @@ const PdfViewer = lazy(() => import("./components/PdfViewer"));
 // 白板懒加载：打开白板页才载
 const Whiteboard = lazy(() => import("./components/Whiteboard"));
 import { contentToHtml } from "./io/markdown";
-import { loadImgHostSettings } from "./imghost/config";
+import { loadImgHostSettings, type HostProfile } from "./imghost/config";
+import { testProfileConnection } from "./imghost/clients";
+import { picgoAvailability } from "./imghost/transport";
 import {
   asRecordStore,
   clearAttachmentCache,
@@ -139,6 +141,8 @@ const localRecordStore = linkedStorage ? null : asRecordStore(storage);
 (window as unknown as { __xxImgHost?: unknown }).__xxImgHost = {
   store: localRecordStore,
   loadSettings: loadImgHostSettings,
+  testConnection: (profile: HostProfile) => testProfileConnection(profile),
+  picgoAvailability,
   upload: (
     workspaceId: string,
     file: Blob,

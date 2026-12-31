@@ -1,4 +1,4 @@
-// 设置页图床面板（图床二期）：多套配置（S3/兰空/自定义）、工作区默认、
+// 设置页图床面板（图床二/三期）：多套配置（S3/兰空/自定义/PicGo）、
 // 双写留底、测试连接、待同步重试、缓存清理、批量迁移。
 // 凭据只存本机 localStorage、掩码显示，永不上传服务端（方案 §4.6）。
 import { useCallback, useEffect, useState } from "react";
@@ -8,6 +8,7 @@ import {
   Cloud,
   HardDrive,
   Image as ImageIcon,
+  Laptop,
   Link2,
   Plus,
   RefreshCw,
@@ -31,6 +32,7 @@ import {
   type ImgHostSettings,
 } from "../imghost/config";
 import { testProfileConnection } from "../imghost/clients";
+import { currentPicgoAvailability } from "../imghost/transport";
 import {
   asRecordStore,
   clearAttachmentCache,
@@ -47,6 +49,7 @@ const KIND_ICON = {
   s3: <Cloud size={16} strokeWidth={1.8} />,
   lsky: <ImageIcon size={16} strokeWidth={1.8} />,
   custom: <Link2 size={16} strokeWidth={1.8} />,
+  picgo: <Laptop size={16} strokeWidth={1.8} />,
 } as const;
 
 export default function ImgHostPane(props: {
@@ -96,8 +99,14 @@ export default function ImgHostPane(props: {
   }, [loadStats]);
 
   const currentDefault = defaultProfile(settings, props.workspaceId);
+  // PicGo 只在桌面/本机形态可用；Web 联机/移动端明示原因（三期）
+  const picgoAvailability = currentPicgoAvailability();
 
   const setDefault = (profile: HostProfile | null) => {
+    if (profile?.kind === "picgo" && !picgoAvailability.available) {
+      props.toast(picgoAvailability.reason);
+      return;
+    }
     // 外链启用强提示：图片即公开，确认后才设为默认（方案 §4.3/§5）
     if (
       profile &&
@@ -232,6 +241,10 @@ export default function ImgHostPane(props: {
       props.toast("先选迁移目标图床");
       return;
     }
+    if (target?.kind === "picgo" && !picgoAvailability.available) {
+      props.toast(picgoAvailability.reason);
+      return;
+    }
     if (
       target &&
       target.kind !== "s3" &&
@@ -304,19 +317,29 @@ export default function ImgHostPane(props: {
     <div data-testid="imghost-pane" className="imghost-pane">
       <p className="share-hint">
         单机模式的图片/附件可以存到你自己的 S3 兼容对象存储（R2、OSS、
-        COS、MinIO）或图床外链（兰空、自定义接口）。正文永远只写附件引用，
+        COS、MinIO）、图床外链（兰空、自定义接口），或经本机 PicGo/
+        PicList 转传到它已配置的图床（凭据由 PicGo 自管，这里零保管）。
+        正文永远只写附件引用，
         换图床、迁回本地都不用改文。出厂默认存本地，不配置行为不变。
       </p>
       <p className="share-hint imghost-cred-note">
         <ShieldCheck size={14} />
         密钥与 Token 只存这台设备，永不上传服务端，绑定服务端也不会随同步带走。
-        建议用只能写指定桶/前缀的受限子账号。
+        建议用只能写指定桶/前缀的受限子账号。PicGo 配置只存本地服务地址，
+        不保管任何图床凭据。
       </p>
       {props.linked && (
         <p className="share-hint imghost-warn">
           <AlertTriangle size={14} />
           当前已连接服务端：附件走服务端存储后端（管理员在服务端环境变量
           配置 S3），这里的本机图床配置不生效、也不会上传。解绑回单机后恢复。
+        </p>
+      )}
+
+      {!picgoAvailability.available && (
+        <p className="share-hint imghost-warn" data-testid="imghost-picgo-unavailable">
+          <AlertTriangle size={14} />
+          {picgoAvailability.reason}
         </p>
       )}
 
@@ -431,7 +454,7 @@ export default function ImgHostPane(props: {
       <div className="share-label-row">
         <span className="share-label">图床配置</span>
         <span className="imghost-add-row">
-          {(["s3", "lsky", "custom"] as HostKind[]).map((kind) => (
+          {(["s3", "lsky", "custom", "picgo"] as HostKind[]).map((kind) => (
             <button
               key={kind}
               className="ghost-btn small"
@@ -443,7 +466,13 @@ export default function ImgHostPane(props: {
               }}
             >
               <Plus size={13} />
-              {kind === "s3" ? "S3" : kind === "lsky" ? "兰空" : "自定义"}
+              {kind === "s3"
+                ? "S3"
+                : kind === "lsky"
+                  ? "兰空"
+                  : kind === "picgo"
+                    ? "PicGo"
+                    : "自定义"}
             </button>
           ))}
         </span>
@@ -477,6 +506,10 @@ export default function ImgHostPane(props: {
                   <em className="imghost-badge subtle">
                     {hostLabel(profile.kind)}
                   </em>
+                  {profile.kind === "picgo" &&
+                    !picgoAvailability.available && (
+                      <em className="imghost-badge subtle">当前形态不可用</em>
+                    )}
                 </span>
                 <span className="imghost-card-sub">
                   {profileSummary(profile)}
@@ -661,6 +694,27 @@ export default function ImgHostPane(props: {
                 )}
               </>
             )}
+            {draft.kind === "picgo" && (
+              <>
+                {field(
+                  "PicGo 本地服务地址",
+                  draft.picgoUrl,
+                  (v) => patchDraft({ picgoUrl: v }),
+                  {
+                    placeholder: "http://127.0.0.1:36677",
+                    hint: "PicGo/PicList 默认 127.0.0.1:36677，在 PicGo 设置里改过端口/地址才需要改这里。上传走 POST /upload（multipart），用 PicGo 当前默认图床，凭据由 PicGo 自管。",
+                    testId: "imghost-field-picgourl",
+                  },
+                )}
+                {!picgoAvailability.available && (
+                  <p className="share-hint imghost-warn">
+                    <AlertTriangle size={14} />
+                    {picgoAvailability.reason}
+                    配置可以先保存，回桌面端即可使用。
+                  </p>
+                )}
+              </>
+            )}
             {draft.kind === "custom" && (
               <>
                 {field(
@@ -719,8 +773,11 @@ export default function ImgHostPane(props: {
           {draft.kind !== "s3" && (
             <p className="share-hint imghost-warn">
               <AlertTriangle size={14} />
-              外链图床的图片是公开链接。测试连接会真上传一张小图，
-              测试图会留在图床上（无标准删除接口）。
+              外链图床的图片是公开链接。测试连接会
+              {draft.kind === "picgo"
+                ? "先探活 PicGo 本地服务，再真上传一张小图"
+                : "真上传一张小图"}
+              ，测试图会留在图床上（无标准删除接口）。
             </p>
           )}
           <div className="imghost-actions">

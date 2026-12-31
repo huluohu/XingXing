@@ -1,4 +1,5 @@
-// 图床上传客户端（图床二期）：S3 直连 / 兰空 Lsky Pro / 通用自定义接口。
+// 图床上传客户端（图床二/三期）：S3 直连 / 兰空 Lsky Pro / 通用自定义
+// 接口 / PicGo·PicList 本地服务。
 // 三者统一返回附件记录要落的 backend + objectKey/externalUrl；
 // 正文永远只写 attachment:<id>，换图床只改记录映射（方案 §4.1）。
 import type { HostProfile } from "./config";
@@ -9,7 +10,12 @@ import {
   extForMime,
   s3TargetFromProfile,
 } from "./s3client";
-import { errorSummary, hostFetch, sha256Hex } from "./transport";
+import {
+  currentPicgoAvailability,
+  errorSummary,
+  hostFetch,
+  sha256Hex,
+} from "./transport";
 
 export interface UploadOutcome {
   backend: "s3" | "external";
@@ -193,6 +199,87 @@ async function uploadToCustom(
   return { backend: "external", objectKey: null, externalUrl: url, deduped: false };
 }
 
+
+const picgoBase = (profile: HostProfile) =>
+  profile.picgoUrl.trim().replace(/\/+$/, "");
+
+const PICGO_DOWN_HINT =
+  "连不上 PicGo 本地服务：请确认 PicGo/PicList 已启动、已开启本地服务（PicGo-Server，默认 127.0.0.1:36677），且地址/端口与设置一致";
+
+/**
+ * PicGo/PicList 本地服务上传（三期，官方接口）：
+ * POST <picgoUrl>/upload，multipart 字段名 files（2.4.0+；JSON 路径
+ * 方式 {list:[本地路径]} 要求文件已在 PicGo 所在机器磁盘上，附件
+ * 字节在我们手里，故走 multipart），响应 {success, result:[url]}。
+ * 图床凭据全由 PicGo 自管，我们零保管；用其当前默认图床。
+ */
+async function uploadToPicgo(
+  profile: HostProfile,
+  sha256: string,
+  bytes: Uint8Array,
+  mime: string,
+): Promise<UploadOutcome> {
+  const availability = currentPicgoAvailability();
+  if (!availability.available) {
+    throw new HostUploadError(availability.reason);
+  }
+  const form = new FormData();
+  form.append(
+    "files",
+    new Blob([bytes as BlobPart], { type: mime || "application/octet-stream" }),
+    `${sha256}.${extForMime(mime)}`,
+  );
+  let res: Response;
+  try {
+    // PicGo 还要再转传到它配置的图床，给足超时
+    res = await hostFetch(
+      `${picgoBase(profile)}/upload`,
+      { method: "POST", headers: { accept: "application/json" }, body: form },
+      60_000,
+    );
+  } catch (e) {
+    throw new HostUploadError(`${PICGO_DOWN_HINT}（${errorSummary(e)}）`);
+  }
+  const data = await readJsonOrThrow(res, "PicGo 上传");
+  if (data.success === false) {
+    const message =
+      typeof data.message === "string" && data.message
+        ? data.message.slice(0, 160)
+        : "PicGo 返回 success=false，请看 PicGo 里的图床配置与日志";
+    throw new HostUploadError(`PicGo 上传失败：${message}`);
+  }
+  const result = Array.isArray(data.result) ? data.result : [];
+  const url = result.find(
+    (u): u is string => typeof u === "string" && /^https?:\/\//i.test(u),
+  );
+  if (!url) {
+    throw new HostUploadError("PicGo 上传成功但响应 result 里没有图片 URL");
+  }
+  return { backend: "external", objectKey: null, externalUrl: url, deduped: false };
+}
+
+/**
+ * PicGo 探活：POST /heartbeat（新版 PicGo-Core 支持；旧版 GUI 无此
+ * 路由会回 404，但只要有 HTTP 响应就说明服务在听）。网络层失败
+ * （连接被拒/超时）才判未启动。
+ */
+async function probePicgo(profile: HostProfile): Promise<boolean> {
+  try {
+    await hostFetch(
+      `${picgoBase(profile)}/heartbeat`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      },
+      5_000,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 上传一份字节到指定图床（调用方负责去重记录/回退/双写）。 */
 export async function uploadToProfile(
   profile: HostProfile,
@@ -203,6 +290,7 @@ export async function uploadToProfile(
   assertValid(profile);
   if (profile.kind === "s3") return uploadToS3(profile, sha256, bytes, mime);
   if (profile.kind === "lsky") return uploadToLsky(profile, sha256, bytes, mime);
+  if (profile.kind === "picgo") return uploadToPicgo(profile, sha256, bytes, mime);
   return uploadToCustom(profile, sha256, bytes, mime);
 }
 
@@ -242,6 +330,7 @@ function imageLoadsWithReferer(url: string): Promise<boolean> {
 /**
  * 测试连接：真实上传小文件。
  * S3：PUT 测试对象 → HEAD 核对 → DELETE 清理；
+ * PicGo：先探活本地服务，再真上传小文件并带 Referer 实测加载；
  * 外链：上传后拿到 URL 并带 Referer 实测加载（测试图留在图床，无标准删除）。
  */
 export async function testProfileConnection(
@@ -279,6 +368,42 @@ export async function testProfileConnection(
       detail: target.publicUrl
         ? "S3 上传/核对/删除与公开直链加载都正常。"
         : "S3 上传/核对/删除正常，读取将走预签名短时链接。",
+    };
+  }
+  if (profile.kind === "picgo") {
+    // 先探活再真上传小文件，两步分别明示（服务没起 vs 图床配置错）
+    const availability = currentPicgoAvailability();
+    if (!availability.available) {
+      return { ok: false, detail: availability.reason };
+    }
+    if (!(await probePicgo(profile))) {
+      return { ok: false, detail: `${PICGO_DOWN_HINT}。` };
+    }
+    let outcome: UploadOutcome;
+    try {
+      const sha = await sha256Hex(TEST_PNG.buffer as ArrayBuffer);
+      outcome = await uploadToProfile(profile, sha, TEST_PNG, "image/png");
+    } catch (e) {
+      return {
+        ok: false,
+        detail: `PicGo 本地服务可达，但真上传小文件失败：${errorSummary(e)}`,
+      };
+    }
+    const url = outcome.externalUrl!;
+    const loads = await imageLoadsWithReferer(url);
+    if (!loads) {
+      return {
+        ok: false,
+        detail:
+          "PicGo 服务可达、上传成功拿到外链，但带本站 Referer 加载失败：多半是 PicGo 所用图床的防盗链拦截，把本站域名加入白名单后再测。测试图已留在图床上。",
+        testUrl: url,
+      };
+    }
+    return {
+      ok: true,
+      detail:
+        "PicGo 本地服务可达，真上传小文件与外链加载都正常（测试图会留在 PicGo 所用图床上，可到 PicGo 相册/图床后台删除）。",
+      testUrl: url,
     };
   }
   const sha = await sha256Hex(TEST_PNG.buffer as ArrayBuffer);

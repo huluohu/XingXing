@@ -1,4 +1,4 @@
-// 单机图床服务（图床二期）：上传分流/去重/失败回退/待同步重试、
+// 单机图床服务（图床二/三期）：上传分流/去重/失败回退/待同步重试、
 // 读取解析（预签名/公开直链/外链/本地缓存）、批量迁移、缓存清理。
 // 只在单机模式用；联机附件走服务端后端（一期），本机图床配置不上传、
 // 不随绑定同步。凭据只经 clients 直达用户自己的图床。
@@ -22,7 +22,11 @@ import {
   type AttachmentRecord,
   type AttachmentRecordStore,
 } from "./records";
-import { errorSummary, sha256Hex } from "./transport";
+import {
+  currentPicgoAvailability,
+  errorSummary,
+  sha256Hex,
+} from "./transport";
 
 export type LocalStorageWithRecords = Storage & AttachmentRecordStore;
 
@@ -50,7 +54,9 @@ export interface UploadResult {
  * - 工作区默认未设 → 本地；
  * - 外链模式只收图片，非图片分流本地；
  * - 私有/受限页面强制不走外链（图片即公开）：有 S3 配置分流 S3，
- *   否则本地（方案 §4.3）。
+ *   否则本地（方案 §4.3）；
+ * - PicGo 在当前形态不可用（Web 联机/移动端）时同理分流，不留
+ *   永远补传不上的 pending。
  */
 export function pickTargetProfile(
   settings: ImgHostSettings,
@@ -63,8 +69,12 @@ export function pickTargetProfile(
   if (fallback.kind === "s3") return { profile: fallback, diverted: false };
   const isImage = mime.startsWith("image/");
   const restricted = visibility !== "workspace";
-  if (isImage && !restricted) return { profile: fallback, diverted: false };
-  if (restricted) {
+  const picgoUnavailable =
+    fallback.kind === "picgo" && !currentPicgoAvailability().available;
+  if (isImage && !restricted && !picgoUnavailable) {
+    return { profile: fallback, diverted: false };
+  }
+  if (restricted || picgoUnavailable) {
     const s3 = settings.profiles.find((p) => p.kind === "s3");
     if (s3) return { profile: s3, diverted: true };
   }

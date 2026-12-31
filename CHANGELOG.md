@@ -5,6 +5,19 @@ Cargo.toml 与 tauri.conf.json、前端 `src/version.ts`），发版时一起改
 
 ## 未发布
 
+- 图床三期：PicGo/PicList 本地服务对接。设置页「图床」新增 PicGo
+  类型（本地服务地址默认 http://127.0.0.1:36677、可改端口/地址，
+  出厂不开启、选为工作区默认才生效）：上传走官方 HTTP API
+  POST /upload（multipart files 字段，响应 result URL 数组），复用
+  PicGo 当前默认图床的全部驱动，图床凭据由 PicGo 自管、本应用零
+  保管；附件记录 backend=external，正文 attachment:<id> 不变，
+  双写留底默认开、私有/受限页与非图片不走外链分流、失败回退本地
+  待同步重试，导出/迁移沿二期 external 路径。测试连接先探活
+  （/heartbeat）再真上传小文件，两步分别明示。仅桌面/本机形态
+  可用；Web 联机形态明示不可用原因（浏览器访问不了用户电脑的
+  localhost），移动端同理，PicGo 为默认时自动分流本地/S3。
+  verify-imghost 扩 mock PicGo 全流程断言（已在 CI）。真实 PicGo/
+  PicList 未实测。
 - 图床二期：单机客户端 S3 + 图床外链模式。设置页新增「图床」面板：
   多套配置（S3 兼容/兰空 Lsky Pro/自定义上传接口）+ 工作区默认，
   客户端直连 S3（手写 SigV4、内容寻址去重、预签名/公开直链读取、

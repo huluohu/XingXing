@@ -1,11 +1,14 @@
-// 图床二期配置（单机客户端 S3 + 外链模式）。
+// 图床二/三期配置（单机客户端 S3 + 外链模式 + PicGo 本地服务）。
 // 红线（方案 docs/image-hosting-plan.md §4.6）：
 // - 配置与凭据只存本机 localStorage，永不上传服务端，绑定服务端不随同步
 //   （绑定上行载荷 collectLocalWorkspace 不含本配置，验收脚本断言）；
 // - 设置页只显示掩码；错误摘要不带凭据。
 import { logDegraded } from "../errors";
 
-export type HostKind = "s3" | "lsky" | "custom";
+export type HostKind = "s3" | "lsky" | "custom" | "picgo";
+
+/** PicGo/PicList 本地服务默认地址（官方默认 127.0.0.1:36677）。 */
+export const PICGO_DEFAULT_URL = "http://127.0.0.1:36677";
 
 export interface HostProfile {
   id: string;
@@ -36,6 +39,9 @@ export interface HostProfile {
   jsonPath: string;
   /** 额外表单字段，每行一条 key=value。 */
   extraFieldsText: string;
+  /* PicGo/PicList 本地服务（三期）：凭据由 PicGo 自管，这里零保管，
+     只存本机服务地址；上传走其当前默认图床。 */
+  picgoUrl: string;
 }
 
 export interface ImgHostSettings {
@@ -57,7 +63,13 @@ export function emptyProfile(kind: HostKind): HostProfile {
   return {
     id: crypto.randomUUID(),
     name:
-      kind === "s3" ? "我的 S3" : kind === "lsky" ? "我的兰空图床" : "自定义图床",
+      kind === "s3"
+        ? "我的 S3"
+        : kind === "lsky"
+          ? "我的兰空图床"
+          : kind === "picgo"
+            ? "我的 PicGo"
+            : "自定义图床",
     kind,
     endpoint: "",
     bucket: "",
@@ -75,6 +87,7 @@ export function emptyProfile(kind: HostKind): HostProfile {
     headersText: "",
     jsonPath: "data.url",
     extraFieldsText: "",
+    picgoUrl: PICGO_DEFAULT_URL,
   };
 }
 
@@ -89,7 +102,9 @@ export const DEFAULT_IMGHOST_SETTINGS: ImgHostSettings = {
 function normalizeProfile(raw: Partial<HostProfile>): HostProfile | null {
   if (!raw || typeof raw !== "object" || !raw.id) return null;
   const kind: HostKind =
-    raw.kind === "lsky" || raw.kind === "custom" ? raw.kind : "s3";
+    raw.kind === "lsky" || raw.kind === "custom" || raw.kind === "picgo"
+      ? raw.kind
+      : "s3";
   const base = emptyProfile(kind);
   const str = (v: unknown, fallback = "") =>
     typeof v === "string" ? v : fallback;
@@ -117,6 +132,7 @@ function normalizeProfile(raw: Partial<HostProfile>): HostProfile | null {
     headersText: str(raw.headersText),
     jsonPath: str(raw.jsonPath, "data.url") || "data.url",
     extraFieldsText: str(raw.extraFieldsText),
+    picgoUrl: str(raw.picgoUrl, PICGO_DEFAULT_URL) || PICGO_DEFAULT_URL,
   };
 }
 
@@ -224,6 +240,8 @@ export function validateProfile(p: HostProfile): string[] {
   } else if (p.kind === "lsky") {
     checkUrl("兰空站点地址", p.baseUrl, true);
     if (!p.token.trim()) problems.push("API Token 不能为空");
+  } else if (p.kind === "picgo") {
+    checkUrl("PicGo 本地服务地址", p.picgoUrl, true);
   } else {
     checkUrl("上传接口 URL", p.uploadUrl, true);
     if (!p.fieldName.trim()) problems.push("文件字段名不能为空");
@@ -249,6 +267,7 @@ export function normalizeProfileForSave(p: HostProfile): HostProfile {
     uploadUrl: p.uploadUrl.trim(),
     fieldName: p.fieldName.trim() || "file",
     jsonPath: p.jsonPath.trim() || "data.url",
+    picgoUrl: trimSlash(p.picgoUrl) || PICGO_DEFAULT_URL,
   };
 }
 
@@ -257,7 +276,9 @@ export function hostLabel(kind: HostKind): string {
     ? "S3 兼容对象存储"
     : kind === "lsky"
       ? "兰空 Lsky Pro"
-      : "自定义上传接口";
+      : kind === "picgo"
+        ? "PicGo / PicList 本地服务"
+        : "自定义上传接口";
 }
 
 /** 卡片副标题：只露 host/桶名，不露凭据。 */
@@ -274,5 +295,7 @@ export function profileSummary(p: HostProfile): string {
     return `${ep} · 桶 ${p.bucket || "未填"}${p.publicUrl ? " · 公开直链" : " · 私有签名"}`;
   }
   if (p.kind === "lsky") return `${host(p.baseUrl) || "未填地址"} · 外链公开`;
+  if (p.kind === "picgo")
+    return `${host(p.picgoUrl) || "未填地址"} · 外链公开 · 凭据由 PicGo 自管`;
   return `${host(p.uploadUrl) || "未填地址"} · 外链公开`;
 }

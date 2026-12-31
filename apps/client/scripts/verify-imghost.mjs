@@ -1,12 +1,17 @@
-// 图床二期验收：单机客户端 S3 + 外链模式（兰空/自定义接口）。
-// 内存 mock 三件套：S3（独立复算 SigV4，含预签名）、兰空 Lsky Pro
-// （Bearer + multipart + data.links.url）、自定义接口（字段名/Header/
-// JSON 路径）。覆盖：设置 UI 建配置/测试连接/掩码/外链强提示、S3 上传
-// 内容寻址去重/预签名与公开直链读取/本地缓存离线/清缓存、失败回退
-// 本地待同步+重试、兰空与自定义外链双写、私有页分流、导出默认打包
-// （含外链下载、失败逐项报告）/保留外链展开、本地↔图床迁移（哈希
-// 校验/失败续跑/旧内嵌图转换）、凭据不进绑定上行载荷与页面请求。
-// 真实图床（R2/OSS/COS/MinIO/真实兰空）不在本脚本范围，需另行实测。
+// 图床二/三期验收：单机客户端 S3 + 外链模式（兰空/自定义接口）+
+// PicGo/PicList 本地服务。内存 mock 四件套：S3（独立复算 SigV4，含
+// 预签名）、兰空 Lsky Pro（multipart + data.links.url）、自定义接口
+// （字段名/Header/JSON 路径）、PicGo（POST /heartbeat 探活 +
+// POST /upload multipart files 字段 + {success,result:[url]}）。
+// 覆盖：设置 UI 建配置/测试连接/掩码/外链强提示、S3 上传内容寻址
+// 去重/预签名与公开直链读取/本地缓存离线/清缓存、失败回退本地待
+// 同步+重试、兰空与自定义外链双写、私有页分流、导出默认打包（含
+// 外链下载、失败逐项报告）/保留外链展开、本地↔图床迁移（哈希校验/
+// 失败续跑/旧内嵌图转换）、凭据不进绑定上行载荷与页面请求；PicGo
+// 上传落 external/双写/私有与非图片分流/失败（success=false 与服务
+// 未启动）回退重试/探活+真上传测试连接/Web 联机形态不可用判定/导出
+// 与迁移沿 external 路径。真实图床（R2/OSS/COS/MinIO/真实兰空/真实
+// PicGo）不在本脚本范围，需另行实测。
 // 用法：先 npm run build，再 node apps/client/scripts/verify-imghost.mjs
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
@@ -49,6 +54,8 @@ const s3Log = [];
 const externalImages = new Map(); // path -> {bytes, contentType}
 let failS3Put = false;
 let failLsky = false;
+let failPicgo = false; // true=HTTP 200 success=false（图床配置错形态）
+const picgoLog = [];
 let externalGone = false;
 const hmac = (key, data) =>
   createHmac("sha256", key).update(data, "utf8").digest();
@@ -150,8 +157,31 @@ const mock = http.createServer((req, res) => {
         data: { url: `http://${req.headers.host}${imgPath}` },
       });
     }
+    /* PicGo/PicList 本地服务：探活 + multipart files 上传 */
+    if (pathname === "/picgo/heartbeat" && req.method === "POST") {
+      picgoLog.push("heartbeat");
+      return sendJson(200, { success: true, result: "ok" });
+    }
+    if (pathname === "/picgo/upload" && req.method === "POST") {
+      picgoLog.push("upload");
+      if (failPicgo) {
+        return sendJson(200, { success: false, message: "mock uploader boom" });
+      }
+      const file = multipartFile(body, req.headers["content-type"] ?? "", "files");
+      if (!file) return sendJson(400, { success: false, message: "no files field" });
+      const imgPath = `/picgo/img/${file.filename}`;
+      externalImages.set(imgPath, { bytes: file.bytes, contentType: "image/png" });
+      return sendJson(200, {
+        success: true,
+        result: [`http://${req.headers.host}${imgPath}`],
+      });
+    }
     /* 外链图片直读 */
-    if (pathname.startsWith("/lsky/img/") || pathname.startsWith("/custom/img/")) {
+    if (
+      pathname.startsWith("/lsky/img/") ||
+      pathname.startsWith("/custom/img/") ||
+      pathname.startsWith("/picgo/img/")
+    ) {
       if (externalGone) {
         res.writeHead(404);
         return res.end("gone");
@@ -583,6 +613,7 @@ try {
         headersText: `x-api-key: ${key}`,
         jsonPath: "data.url",
         extraFieldsText: "",
+        picgoUrl: "http://127.0.0.1:36677",
       });
       const wsId = Object.keys(settings.defaultByWorkspace)[0];
       settings.defaultByWorkspace[wsId] = "custom-test-profile";
@@ -597,6 +628,140 @@ try {
     recCustom.backend === "external" &&
       recCustom.externalUrl.includes("/custom/img/"),
     recCustom.externalUrl,
+  );
+
+  /* ---------- PicGo 本地服务（三期） ---------- */
+  const availability = await page.evaluate(() => ({
+    desktop: window.__xxImgHost.picgoAvailability({
+      tauri: true, hostname: "tauri.localhost", userAgent: "Mozilla/5.0",
+    }),
+    loopback: window.__xxImgHost.picgoAvailability({
+      tauri: false, hostname: "127.0.0.1", userAgent: "Mozilla/5.0",
+    }),
+    webLinked: window.__xxImgHost.picgoAvailability({
+      tauri: false, hostname: "notes.example.com", userAgent: "Mozilla/5.0",
+    }),
+    mobile: window.__xxImgHost.picgoAvailability({
+      tauri: true, hostname: "tauri.localhost", userAgent: "Mozilla/5.0 (iPhone)",
+    }),
+  }));
+  check(
+    "PicGo 仅桌面/本机可用，Web 联机明示 localhost 限制",
+    availability.desktop.available &&
+      availability.loopback.available &&
+      !availability.webLinked.available &&
+      availability.webLinked.reason.includes("localhost") &&
+      !availability.mobile.available,
+    availability.webLinked.reason.slice(0, 40),
+  );
+  await page.waitForSelector(".foot-row:has-text('设置')"); await page.click(".foot-row:has-text('设置')");
+  await page.click("[data-testid='settings-tab-imghost']");
+  await page.click("[data-testid='imghost-add-picgo']");
+  const picgoDefaultUrl = await page.inputValue(
+    "[data-testid='imghost-field-picgourl']",
+  );
+  check(
+    "PicGo 配置默认地址 127.0.0.1:36677",
+    picgoDefaultUrl === "http://127.0.0.1:36677",
+    picgoDefaultUrl,
+  );
+  await page.fill("[data-testid='imghost-field-name']", "测试 PicGo");
+  await page.fill("[data-testid='imghost-field-picgourl']", `${MOCK}/picgo`);
+  const picgoLogBefore = picgoLog.length;
+  await page.click("[data-testid='imghost-test-draft']");
+  await page.waitForSelector("[data-testid='imghost-test-result'].ok", {
+    timeout: 15000,
+  });
+  const picgoTestText = await page.textContent(
+    "[data-testid='imghost-test-result']",
+  );
+  check(
+    "PicGo 测试连接：探活+真上传小文件明示",
+    picgoLog.slice(picgoLogBefore).join(",") === "heartbeat,upload" &&
+      picgoTestText.includes("可达") &&
+      picgoTestText.includes("真上传"),
+    picgoTestText.trim().slice(0, 60),
+  );
+  const picgoDown = await page.evaluate(async () => {
+    const settings = window.__xxImgHost.loadSettings();
+    const base = settings.profiles[0];
+    return window.__xxImgHost.testConnection({
+      ...base,
+      id: "picgo-down",
+      kind: "picgo",
+      picgoUrl: "http://127.0.0.1:9",
+    });
+  });
+  check(
+    "PicGo 未启动时测试连接明示先启动本地服务",
+    picgoDown.ok === false && picgoDown.detail.includes("PicGo"),
+    picgoDown.detail.slice(0, 60),
+  );
+  await page.click("[data-testid='imghost-save']");
+  await page.waitForSelector("[data-testid='imghost-card-picgo']");
+  const picgoCardText = await page.textContent("[data-testid='imghost-card-picgo']");
+  check(
+    "PicGo 卡片明示凭据由 PicGo 自管（零保管）",
+    picgoCardText.includes("凭据由 PicGo 自管"),
+    picgoCardText.trim().slice(0, 80),
+  );
+  await page.selectOption("[data-testid='imghost-default-select']", {
+    label: "测试 PicGo（PicGo / PicList 本地服务）",
+  });
+  await page.waitForSelector("[data-testid='imghost-external-warn']");
+  check("PicGo 设为工作区默认（外链警告常驻）", true);
+  await page.screenshot({ path: path.join(shots, "imghost-picgo.png") });
+  await page.keyboard.press("Escape");
+
+  const upPicgo = await upload(88, "workspace");
+  const recPicgo = await recordOf(upPicgo.id);
+  check(
+    "PicGo 上传落 external 记录+双写留底",
+    recPicgo.backend === "external" &&
+      recPicgo.externalUrl.includes("/picgo/img/") &&
+      recPicgo.hasLocalBytes === true &&
+      upPicgo.ref === `attachment:${upPicgo.id}`,
+    recPicgo.externalUrl,
+  );
+  const picgoDisplay = await page.evaluate(
+    async (id) => window.__xxImgHost.resolveDisplayUrl(id),
+    upPicgo.id,
+  );
+  check("PicGo 外链读取原样输出 URL", picgoDisplay === recPicgo.externalUrl);
+  const upPicgoPrivate = await upload(89, "private");
+  check(
+    "私有页图片不走 PicGo 外链（分流 S3）",
+    upPicgoPrivate.diverted === true &&
+      (await recordOf(upPicgoPrivate.id)).backend === "s3",
+  );
+  const upNonImage = await page.evaluate(async (wsId) => {
+    const file = new Blob([new Uint8Array(512).fill(7)], {
+      type: "application/pdf",
+    });
+    return window.__xxImgHost.upload(wsId, file, "workspace");
+  }, seed.wsId);
+  check(
+    "非图片不走 PicGo 外链（分流本地）",
+    upNonImage.diverted === true &&
+      (await recordOf(upNonImage.id)).backend === "local",
+  );
+  failPicgo = true;
+  const upPicgoFail = await upload(90, "workspace");
+  const recPicgoFail = await recordOf(upPicgoFail.id);
+  check(
+    "PicGo 上传失败回退本地待同步（错误摘要带 PicGo 消息）",
+    upPicgoFail.pending === true &&
+      recPicgoFail.backend === "local" &&
+      recPicgoFail.syncState === "pending" &&
+      recPicgoFail.hasLocalBytes === true &&
+      (recPicgoFail.lastError ?? "").includes("mock uploader boom"),
+    recPicgoFail.lastError ?? "",
+  );
+  failPicgo = false;
+  await page.evaluate(async () => window.__xxImgHost.retryPending());
+  check(
+    "PicGo 待同步补传后变 external",
+    (await recordOf(upPicgoFail.id)).backend === "external",
   );
 
   /* 把外链图放进正文，供导出验证 */
@@ -616,7 +781,10 @@ try {
         updatedAt: Date.now(),
       });
     },
-    { pageId: seed.normalId, refs: [up1.ref, upLsky.ref, upCustom.ref] },
+    {
+      pageId: seed.normalId,
+      refs: [up1.ref, upLsky.ref, upCustom.ref, upPicgo.ref],
+    },
   );
 
   /* ---------- 导出：默认打包 / 保留外链 / 失败报告 ---------- */
@@ -642,9 +810,10 @@ try {
   const zipText = unzipText(expDefault.zipBase64);
   check(
     "导出默认打包附件（含外链下载）",
-    expDefault.attachmentsPackaged >= 3 &&
+    expDefault.attachmentsPackaged >= 4 &&
       zipText.includes("assets/image-") &&
-      !zipText.includes("/lsky/img/"),
+      !zipText.includes("/lsky/img/") &&
+      !zipText.includes("/picgo/img/"),
     `packaged=${expDefault.attachmentsPackaged}`,
   );
   const expKeep = await page.evaluate(
@@ -653,7 +822,9 @@ try {
   const zipKeepText = unzipText(expKeep.zipBase64);
   check(
     "导出保留外链展开 URL",
-    zipKeepText.includes("/lsky/img/") && zipKeepText.includes("/custom/img/"),
+    zipKeepText.includes("/lsky/img/") &&
+      zipKeepText.includes("/custom/img/") &&
+      zipKeepText.includes("/picgo/img/"),
   );
   // 外链失效 + 清本地副本 → 打包失败逐项报告
   await page.evaluate(async () => window.__xxImgHost.clearCache());
@@ -664,7 +835,7 @@ try {
   externalGone = false;
   check(
     "导出外链失效逐项报告不静默缺图",
-    expFail.attachmentFailures.length >= 2 &&
+    expFail.attachmentFailures.length >= 3 &&
       unzipText(expFail.zipBase64).includes("导出失败报告"),
     JSON.stringify(expFail.attachmentFailures.map((f) => f.id.slice(0, 8))),
   );
@@ -768,6 +939,26 @@ try {
   check(
     "私有页引用图迁移时不走外链",
     (await recordOf(upPrivate.id)).backend !== "external",
+  );
+
+  /* 迁移往 PicGo：沿 external 路径，私有页引用图仍不走外链 */
+  const picgoProfileId = await page.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem("xx-imghost-config"));
+    return settings.profiles.find((p) => p.kind === "picgo").id;
+  });
+  const migPicgo = await page.evaluate(
+    async (id) => window.__xxImgHost.migrate(id),
+    picgoProfileId,
+  );
+  const recMigPicgo = await recordOf(upLsky.id);
+  check(
+    "迁移往 PicGo（external 路径，哈希校验后切换）",
+    migPicgo.migrated >= 1 &&
+      recMigPicgo.backend === "external" &&
+      recMigPicgo.profileId === picgoProfileId &&
+      recMigPicgo.externalUrl.includes("/picgo/img/") &&
+      (await recordOf(upPrivate.id)).backend !== "external",
+    JSON.stringify(migPicgo),
   );
 
   /* ---------- 凭据不上传断言 ---------- */
