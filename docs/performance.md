@@ -826,3 +826,26 @@ p50 6ms / p95 69ms / 最差 130ms，总墙钟 15.68s；
   desktop-check）、Tauri 真机、verify-m2b 本机端口被并行
   任务占用未跑（靠 CI）、剪藏真抓取快照（gzip 存取已验）、
   外部 PostgreSQL。
+
+### 二期合并收尾复测（2026-12-31，perf-opt-2 合入 main）
+
+- 合并：perf-opt-2 rebase 基线 1888e4a 后 main 有真机三问题
+  （196c9a2/d876c53），merge 解 StoragePane 冲突（保留盘点
+  超时计时 + force 强制刷新双方），verify-perf2/verify-large
+  抽验过后推 main。
+- 未达标项安静时段同脚本（perf-client 全量 15002 页）复测：
+  合并前口径全量构建 87.4s / 首搜 2.81s（load≈1.4）。分段
+  计时（新增 buildBreakdown）定位：主线程落库 apply 占墙钟
+  九成——search_terms 逐 term put 共 112816 条记录；Worker
+  计算合计约 50s/3 线程、读 docs 约 11s/3 线程。
+- 优化一轮：①落库串行队列与 Worker 计算重叠（lane 不再等
+  本片落库）；②索引构建事务 durability=relaxed（可重建、
+  meta 最后默认耐久度写）；③search_terms 按 term 哈希
+  64 桶/shard 打包（INDEXER_VERSION 4，桶编码在 Worker 内
+  并行、postings 不再逐条克隆回主线程，词表记录供拉丁
+  前缀枚举，增量改桶）；④首片 128→64 页、片 1024→2048 页。
+- 数字：全量构建 31.6s（load≈1.4；另一轮 load≈3.1 时
+  36.0s）——**仍未达 15–25s 目标，不调口径**；首搜 1.16s
+  ✓ <2s。剩余瓶颈：apply 约 20–24s（search_pages 15002 条
+  正文记录 put 为主）+ Worker 分词/拼音计算。verify-perf2
+  新增桶词表前缀/增量新建/删除三断言，25/25。

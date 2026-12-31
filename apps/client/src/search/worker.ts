@@ -5,8 +5,7 @@
 // 顺序落库——多 Worker 并发写 IDB 会被事务串行化反拖慢（实测）。
 // Worker 失败时主线程同分片兜底重算。
 import {
-  encodePostings,
-  postingShard,
+  packPostings,
   type PageIndexRecord,
 } from "./core";
 import { buildPageIndex } from "./pinyin";
@@ -25,11 +24,14 @@ export interface BuildChunkInput {
 
 export interface BuildChunkOutput {
   records: PageIndexRecord[];
-  /** 主线程兜底路径才回 postings/links 由主线程落库；Worker 路径已落库。 */
-  postings: [string, number, Uint8Array][];
+  /** 桶打包好的 postings 记录 + 词表（Worker 内编码，主线程只落库）。 */
+  buckets: [string, number, Uint8Array][];
+  termsLists: [number, Uint8Array][];
   links: { id: string; sourceId: string; targetId: string; context: string }[];
   termCount: number;
   wroteDb: boolean;
+  /** 分段耗时（瓶颈定位：读 docs / 分词拼音计算）。 */
+  timing?: { readMs: number; computeMs: number };
 }
 
 interface DocRecordLike {
@@ -95,9 +97,12 @@ self.onmessage = async (e: MessageEvent<BuildChunkInput>) => {
   try {
     const db = await openDb();
     try {
+      const tRead = performance.now();
       const docs = await readDocs(db, input.pages.map((p) => p.id));
+      const readMs = performance.now() - tRead;
+      const tCompute = performance.now();
       const records: PageIndexRecord[] = [];
-      const byTermShard = new Map<string, Map<number, [number, number][]>>();
+      const entries: [string, number, number][] = [];
       const links: BuildChunkOutput["links"] = [];
       input.pages.forEach((p, i) => {
         const idx = input.startIdx + i;
@@ -105,12 +110,7 @@ self.onmessage = async (e: MessageEvent<BuildChunkInput>) => {
         const record = buildPageIndex(p, content);
         record.idx = idx;
         for (const [term, score] of Object.entries(record.terms ?? {})) {
-          let shards = byTermShard.get(term);
-          if (!shards) byTermShard.set(term, (shards = new Map()));
-          const shard = postingShard(idx);
-          let list = shards.get(shard);
-          if (!list) shards.set(shard, (list = []));
-          list.push([idx, score]);
+          entries.push([term, idx, score]);
         }
         delete record.terms;
         records.push(record);
@@ -125,22 +125,16 @@ self.onmessage = async (e: MessageEvent<BuildChunkInput>) => {
           }
         }
       });
-      const postings: BuildChunkOutput["postings"] = [];
-      for (const [term, shards] of byTermShard) {
-        for (const [shard, entries] of shards) {
-          postings.push([term, shard, encodePostings(shard, entries)]);
-        }
-      }
-      // 不在 Worker 里写 IDB：多 Worker 并发写同一 store 的事务被
-      // IndexedDB 串行化且互相堵（实测全量 108–166s 反慢于单 Worker），
-      // 改为回传 postings（blob 可转移）由主线程顺序落库，Worker 只
-      // 并行做分词/拼音计算，计算与主线程落库重叠。
+      const packed = packPostings(entries);
       const out: BuildChunkOutput = {
-        records, postings, links,
-        termCount: byTermShard.size, wroteDb: false,
+        records, buckets: packed.buckets, termsLists: packed.termsLists,
+        links, termCount: packed.termCount, wroteDb: false,
+        timing: { readMs, computeMs: performance.now() - tCompute },
       };
-      (self as unknown as Worker).postMessage(
-        out, postings.map(([, , blob]) => blob.buffer as ArrayBuffer));
+      (self as unknown as Worker).postMessage(out, [
+        ...packed.buckets.map(([, , blob]) => blob.buffer as ArrayBuffer),
+        ...packed.termsLists.map(([, blob]) => blob.buffer as ArrayBuffer),
+      ]);
     } finally {
       db.close();
     }

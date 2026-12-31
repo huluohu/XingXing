@@ -246,7 +246,7 @@ try {
         pageId: id, yjsState: null, updatedAt: now,
         content: [{
           id: uid(830000 + i), type: "paragraph", props: {},
-          content: [{ type: "text", text: `正文内容编号${i} 性能优化索引验收文本`, styles: {} }],
+          content: [{ type: "text", text: `正文内容编号${i} 性能优化索引验收文本 bucketprefixword`, styles: {} }],
           children: [],
         }],
       });
@@ -260,11 +260,30 @@ try {
     const recentHit = await s.searchPages("索引页2499", 5);
     const oldHit = await s.searchPages("索引页0", 5);
     const pyHit = await s.searchPages("suoyinye", 5);
+    // 桶打包回归：拉丁前缀枚举（词表记录）+ 增量改桶（新建/删除）
+    const prefixHit = await s.searchPages("bucketpref", 5);
+    const incPage = await s.createPage({
+      workspaceId: wsId, parentId: null, title: "增量桶页",
+    });
+    await s.savePageDoc({
+      pageId: incPage.id, yjsState: null, updatedAt: Date.now(),
+      content: [{
+        id: uid(840001), type: "paragraph", props: {},
+        content: [{ type: "text", text: "zebraunique 增量词", styles: {} }],
+        children: [],
+      }],
+    });
+    const incHit = await s.searchPages("zebrauniq", 5);
+    await s.updatePage(incPage.id, { deletedAt: Date.now() });
+    const goneHit = await s.searchPages("zebraunique", 5);
     return {
       rebuilt, buildMs, workerCount: stats?.workerCount,
       recentOk: recentHit.some((h) => h.title === "索引页2499"),
       oldOk: oldHit.some((h) => h.title === "索引页0"),
       pyOk: pyHit.length > 0,
+      prefixOk: prefixHit.length > 0,
+      incOk: incHit.some((h) => h.title === "增量桶页"),
+      goneOk: !goneHit.some((h) => h.title === "增量桶页"),
     };
   }, { wsId: local.wsId });
   check("索引全量重建完成", indexRes.rebuilt.pages >= 2500,
@@ -272,6 +291,9 @@ try {
   check("索引最近页可搜", indexRes.recentOk);
   check("索引旧页可搜", indexRes.oldOk);
   check("索引拼音可搜", indexRes.pyOk);
+  check("索引拉丁前缀可搜（桶词表）", indexRes.prefixOk);
+  check("索引增量新建可搜（改桶）", indexRes.incOk);
+  check("索引删除后不可搜（改桶）", indexRes.goneOk);
 
   /* ---------- 盘点缓存 + 孤儿清理不误删 ---------- */
   const statsRes = await page.evaluate(async ({ wsId, pageId }) => {

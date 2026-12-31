@@ -28,15 +28,21 @@ import {
 } from "@xingxing/core";
 import {
   INDEXER_VERSION,
+  TERMS_LIST_TERM,
   bonusScore,
+  bucketRecordTerm,
+  decodeBucket,
   decodePostings,
+  encodeBucket,
   encodePostings,
   indexTerms,
   makeSnippet,
   packInitials,
+  packPostings,
   parseQuery,
   pinyinQueryTerms,
   postingShard,
+  termBucket,
   titleHighlights,
   unpackInitials,
   type PageIndexRecord,
@@ -256,6 +262,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
   private initialPages: PageMeta[] | null = null;
   /** 热 term 的解包 postings 缓存；增量更新/构建时失效对应 term。 */
   private postingsCache = new Map<string, [number, number][]>();
+  private termsListCache: string[] | null = null;
   private pendingIds = new Set<string>();
   /** 最近读/写的文档基线（增量 diff + 字数缓存）；上限 8 页防大页常驻多份。 */
   private docCache = new Map<string, {
@@ -437,6 +444,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       indexedPages: indexed,
       totalPages: total,
       buildMs: done ? this.indexBuildMs : undefined,
+      buildBreakdown: done ? this.indexBreakdown : undefined,
       termCount: done ? this.indexTermCount : undefined,
       workerCount: this.indexWorkerCount,
     };
@@ -446,6 +454,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     );
   }
   private indexBuildMs = 0;
+  private indexBreakdown: Record<string, number> | undefined;
   private indexTermCount = 0;
 
   /**
@@ -463,16 +472,21 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     onFirstChunk: () => void,
   ): Promise<void> {
     const started = performance.now();
-    const CHUNK = 1024; // 与 postings shard 对齐
+    const CHUNK = 2048; // 两 shard 一片：事务数减半，桶编码在 Worker 内
     // 最近修改优先：idx 按此序分配，首 shard 即最近修改的 1024 页
     const alive = [...aliveInput].sort((a, b) => b.updatedAt - a.updatedAt);
     this.postingsCache.clear();
+    this.termsListCache = null;
     this.pageCache.clear();
     this.cacheByIdx.clear();
     const clearStores = includeLinks
       ? ["search_terms", "search_pages", "page_links"]
       : ["search_terms", "search_pages"];
-    const clearTx = this.store.transaction(clearStores, "readwrite");
+    // 索引可重建、meta 最后以默认耐久度写：构建事务用 relaxed
+    // 免逐事务 fsync（崩溃至多整表重建，不丢正文数据）。
+    const clearTx = this.store.transaction(clearStores, "readwrite", {
+      durability: "relaxed",
+    });
     for (const name of clearStores) {
       await clearTx.objectStore(name).clear();
     }
@@ -484,7 +498,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     // （片再大则单次写事务太长，构建中搜索读 postings 被堵）
     const boundaries: [number, number][] = [];
     for (let start = 0; start < alive.length;) {
-      const size = start === 0 ? 128 : start < CHUNK ? CHUNK - start : CHUNK;
+      const size = start === 0 ? 64 : start < CHUNK ? CHUNK - start : CHUNK;
       const end = Math.min(start + size, alive.length);
       boundaries.push([start, end]);
       start = end;
@@ -508,10 +522,16 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
 
     let termCount = 0;
     let donePages = 0;
+    const breakdown = { workerReadMs: 0, workerComputeMs: 0, applyMs: 0, firstChunkMs: 0 };
     const applyOutput = async (
       start: number,
       out: BuildChunkOutput,
     ): Promise<void> => {
+      const tApply = performance.now();
+      if (out.timing) {
+        breakdown.workerReadMs += out.timing.readMs;
+        breakdown.workerComputeMs += out.timing.computeMs;
+      }
       if (!out.wroteDb) {
         // 主线程兜底产物：主线程落库（合并片 Map 去重，重复执行幂等）
         const tx = this.store.transaction(
@@ -519,30 +539,14 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
             ? ["search_pages", "search_terms", "page_links"]
             : ["search_pages", "search_terms"],
           "readwrite",
+          { durability: "relaxed" },
         );
         const pageStore = tx.objectStore("search_pages");
         for (const r of out.records) void pageStore.put(persisted(r));
         const termStore = tx.objectStore("search_terms");
-        if (start % CHUNK !== 0) {
-          const existing = (await Promise.all(
-            out.postings.map(([term, shard]) => termStore.get([term, shard])),
-          )) as (TermRecord | undefined)[];
-          out.postings.forEach(([term, shard, blob], j) => {
-            const entries = new Map<number, number>(
-              existing[j] ? decodePostings(shard, existing[j].blob) : [],
-            );
-            for (const [idx, score] of decodePostings(shard, blob)) {
-              entries.set(idx, score);
-            }
-            void termStore.put({
-              term, shard, blob: encodePostings(shard, entries),
-            } satisfies TermRecord);
-          });
-        } else {
-          for (const [term, shard, blob] of out.postings) {
-            void termStore.put({ term, shard, blob } satisfies TermRecord);
-          }
-        }
+        await this.putPackedChunk(
+          termStore as never, out, start % CHUNK !== 0,
+        );
         if (includeLinks) {
           const linkStore = tx.objectStore("page_links");
           for (const l of out.links) void linkStore.put(l);
@@ -553,17 +557,36 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
         this.pageCache.set(r.pageId, r);
         if (r.idx !== undefined) this.cacheByIdx.set(r.idx, r);
       }
+      breakdown.applyMs += performance.now() - tApply;
+      if (start === 0) breakdown.firstChunkMs = performance.now() - started;
       termCount += out.termCount;
       donePages += out.records.length;
       this.reportIndexProgress(donePages, alive.length, false);
       if (start === 0) onFirstChunk();
     };
 
+    // 落库串行队列：Worker 算完即领下一片，计算与主线程落库重叠
+    // （旧版 lane 等本片落库完才续派，Worker 空转）。在途落库
+    // 上限 2 片控内存（单片 records+postings 数 MB）。
+    let applyChain: Promise<void> = Promise.resolve();
+    let applyError: unknown = null;
+    const pendingApplies: Promise<void>[] = [];
+    const enqueueApply = (start: number, out: BuildChunkOutput) => {
+      const job = applyChain.then(() => applyOutput(start, out));
+      applyChain = job.catch((e) => { applyError ??= e; });
+      pendingApplies.push(job);
+      void job.finally(() => {
+        const at = pendingApplies.indexOf(job);
+        if (at >= 0) pendingApplies.splice(at, 1);
+      });
+      return job;
+    };
+
     const runChunk = async (
       worker: Worker | null,
       start: number,
       end: number,
-    ): Promise<void> => {
+    ): Promise<BuildChunkOutput> => {
       const slice = alive.slice(start, end);
       const input: BuildChunkInput = {
         pages: slice.map((p) => ({
@@ -584,8 +607,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
             worker.onerror = (e) => reject(new Error(e.message));
             worker.postMessage(input);
           });
-          await applyOutput(start, out);
-          return;
+          return out;
         } catch (e) {
           // Worker 中途失败：降级主线程同分片续建，不留半成品
           logDegraded("搜索索引 Worker 失败，降级主线程构建", e);
@@ -597,14 +619,16 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       const contents = await this.readContents(slice.map((p) => p.id));
       const docs: Record<string, unknown> = {};
       slice.forEach((p, i) => { docs[p.id] = contents[i] ?? null; });
-      const out = await this.buildChunkOnMainThread({ ...input, docs });
-      await applyOutput(start, out);
+      return this.buildChunkOnMainThread({ ...input, docs });
     };
 
     try {
       if (boundaries.length > 0) {
-        // 首片单独先行：搜索尽快可用（最近修改的 128 页）
-        await runChunk(workers[0] ?? null, boundaries[0][0], boundaries[0][1]);
+        // 首片单独先行：搜索尽快可用（最近修改的 64 页）
+        const first = await runChunk(
+          workers[0] ?? null, boundaries[0][0], boundaries[0][1],
+        );
+        await enqueueApply(boundaries[0][0], first);
         let next = 1;
         const lanes = Math.max(1, workers.length);
         await Promise.all(
@@ -612,14 +636,18 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
             for (;;) {
               const i = next++;
               if (i >= boundaries.length) return;
-              await runChunk(
+              const out = await runChunk(
                 workers[lane] ?? null, boundaries[i][0], boundaries[i][1],
               );
+              enqueueApply(boundaries[i][0], out);
+              if (pendingApplies.length >= 2) await pendingApplies[0];
               // 让出主线程一帧：缓存更新/进度不连占，首屏交互不被饿死
               await new Promise((r) => setTimeout(r, 0));
             }
           }),
         );
+        await applyChain;
+        if (applyError) throw applyError;
       }
     } finally {
       for (const w of workers) w.terminate();
@@ -633,6 +661,9 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     }
     this.nextIdx = alive.length;
     this.indexBuildMs = Math.round(performance.now() - started);
+    this.indexBreakdown = Object.fromEntries(
+      Object.entries(breakdown).map(([k, v]) => [k, Math.round(v)]),
+    );
     this.indexTermCount = termCount;
     this.reportIndexProgress(alive.length, alive.length, true);
     onFirstChunk();
@@ -674,18 +705,17 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
         }
       }
     }
+    const entries: [string, number, number][] = [];
+    for (const [term, list] of byTerm) {
+      for (const [idx, score] of list) entries.push([term, idx, score]);
+    }
+    const packed = packPostings(entries);
     return {
       records,
-      termCount: byTerm.size,
+      termCount: packed.termCount,
       wroteDb: false,
-      postings: [...byTerm.entries()].map(
-        ([term, entries]) =>
-          [
-            term,
-            postingShard(input.startIdx),
-            encodePostings(postingShard(input.startIdx), entries),
-          ] as [string, number, Uint8Array],
-      ),
+      buckets: packed.buckets,
+      termsLists: packed.termsLists,
       links,
     };
   }
@@ -765,23 +795,25 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       ["search_terms", "search_pages"], "readwrite");
     const termStore = tx.objectStore("search_terms");
     for (const [shard, terms] of byShard) {
-      const termList = [...terms.keys()];
+      // 先读相关桶算新 blob，再统一改桶（applyBucketChanges 内再读
+      // 一次桶是同事务内重复读，量小换简单与一致）
+      const buckets = [...new Set([...terms.keys()].map(termBucket))];
       const existing = (await Promise.all(
-        termList.map((t) => termStore.get([t, shard])),
+        buckets.map((b) => termStore.get([bucketRecordTerm(b), shard])),
       )) as (TermRecord | undefined)[];
-      termList.forEach((term, i) => {
-        if (!existing[i]) return;
-        const entries = new Map<number, number>(
-          decodePostings(shard, existing[i].blob));
-        for (const idx of terms.get(term)!) entries.delete(idx);
-        if (entries.size === 0) void termStore.delete([term, shard]);
-        else {
-          void termStore.put({
-            term, shard, blob: encodePostings(shard, entries),
-          } satisfies TermRecord);
-        }
-        this.postingsCache.delete(term);
-      });
+      const bucketMaps = new Map<number, Map<string, Uint8Array>>();
+      buckets.forEach((b, i) => bucketMaps.set(
+        b, existing[i] ? decodeBucket(existing[i].blob) : new Map(),
+      ));
+      const changes = new Map<string, Uint8Array | null>();
+      for (const [term, idxSet] of terms) {
+        const blob = bucketMaps.get(termBucket(term))?.get(term);
+        if (!blob) continue;
+        const entries = new Map<number, number>(decodePostings(shard, blob));
+        for (const idx of idxSet) entries.delete(idx);
+        changes.set(term, entries.size === 0 ? null : encodePostings(shard, entries));
+      }
+      await this.applyBucketChanges(termStore as never, shard, changes);
     }
     for (const id of ids) void tx.objectStore("search_pages").delete(id);
     await tx.done;
@@ -798,32 +830,32 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     pageId: string,
   ): Promise<void> {
     const shard = postingShard(idx);
-    const terms = [...changes.keys()];
     const tx = this.store.transaction(
       ["search_terms", "search_pages"],
       "readwrite",
     );
     const termStore = tx.objectStore("search_terms");
+    const buckets = [...new Set([...changes.keys()].map(termBucket))];
     const existing = (await Promise.all(
-      terms.map((t) => termStore.get([t, shard])),
+      buckets.map((b) => termStore.get([bucketRecordTerm(b), shard])),
     )) as (TermRecord | undefined)[];
-    terms.forEach((term, i) => {
+    const bucketMaps = new Map<number, Map<string, Uint8Array>>();
+    buckets.forEach((b, i) => bucketMaps.set(
+      b, existing[i] ? decodeBucket(existing[i].blob) : new Map(),
+    ));
+    const blobChanges = new Map<string, Uint8Array | null>();
+    for (const [term, score] of changes) {
+      const blob = bucketMaps.get(termBucket(term))?.get(term);
       const entries = new Map<number, number>(
-        existing[i] ? decodePostings(shard, existing[i].blob) : [],
+        blob ? decodePostings(shard, blob) : [],
       );
-      const score = changes.get(term);
       if (score === null || score === undefined) entries.delete(idx);
       else entries.set(idx, score);
-      if (entries.size === 0) void termStore.delete([term, shard]);
-      else {
-        void termStore.put({
-          term,
-          shard,
-          blob: encodePostings(shard, entries),
-        } satisfies TermRecord);
-      }
-      this.postingsCache.delete(term);
-    });
+      blobChanges.set(
+        term, entries.size === 0 ? null : encodePostings(shard, entries),
+      );
+    }
+    await this.applyBucketChanges(termStore as never, shard, blobChanges);
     if (pageRecord) {
       void tx.objectStore("search_pages").put(persisted(pageRecord));
     } else {
@@ -962,19 +994,150 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
   }
 
   /** 取 term 的全部 postings（跨 shard 合并，热 term 走内存缓存）。 */
+
+  /** 桶记录落库：Worker 已编码，主线程直接 put；merge 时（首片
+   * 补齐 shard）与已有桶/词表合并。同一事务内 gets 后同步 puts。 */
+  private async putPackedChunk(
+    termStore: {
+      get: (k: [string, number]) => Promise<unknown>;
+      put: (v: TermRecord) => Promise<unknown>;
+      delete: (k: [string, number]) => Promise<unknown>;
+    },
+    out: BuildChunkOutput,
+    merge: boolean,
+  ): Promise<void> {
+    if (!merge) {
+      for (const [term, shard, blob] of out.buckets) {
+        void termStore.put({ term, shard, blob } satisfies TermRecord);
+      }
+      for (const [shard, blob] of out.termsLists) {
+        void termStore.put({ term: TERMS_LIST_TERM, shard, blob } satisfies TermRecord);
+      }
+    } else {
+      const existing = (await Promise.all([
+        ...out.buckets.map(([term, shard]) => termStore.get([term, shard])),
+        ...out.termsLists.map(([shard]) => termStore.get([TERMS_LIST_TERM, shard])),
+      ])) as (TermRecord | undefined)[];
+      out.buckets.forEach(([term, shard, blob], i) => {
+        const prev = existing[i] ? decodeBucket(existing[i].blob) : new Map<string, Uint8Array>();
+        for (const [t, b] of decodeBucket(blob)) {
+          if (prev.has(t)) {
+            const entries = new Map<number, number>(decodePostings(shard, prev.get(t)!));
+            for (const [idx, score] of decodePostings(shard, b)) entries.set(idx, score);
+            prev.set(t, encodePostings(shard, entries));
+          } else prev.set(t, b);
+        }
+        void termStore.put({ term, shard, blob: encodeBucket(prev) } satisfies TermRecord);
+      });
+      out.termsLists.forEach(([shard, blob], j) => {
+        const prevRec = existing[out.buckets.length + j];
+        const prevTerms: string[] = prevRec
+          ? (JSON.parse(new TextDecoder().decode(prevRec.blob)) as string[])
+          : [];
+        const all = new Set([
+          ...prevTerms,
+          ...(JSON.parse(new TextDecoder().decode(blob)) as string[]),
+        ]);
+        void termStore.put({
+          term: TERMS_LIST_TERM, shard,
+          blob: new TextEncoder().encode(JSON.stringify([...all])),
+        } satisfies TermRecord);
+      });
+    }
+    this.termsListCache = null;
+  }
+
+  /** 增量改桶：changes 按桶分组读改写；词表成员变化时同步更新。
+   * changes: term → 新 postings blob（null=删 term）。 */
+  private async applyBucketChanges(
+    termStore: {
+      get: (k: [string, number]) => Promise<unknown>;
+      put: (v: TermRecord) => Promise<unknown>;
+      delete: (k: [string, number]) => Promise<unknown>;
+    },
+    shard: number,
+    changes: Map<string, Uint8Array | null>,
+  ): Promise<void> {
+    if (changes.size === 0) return;
+    const byBucket = new Map<number, [string, Uint8Array | null][]>();
+    for (const [term, blob] of changes) {
+      const b = termBucket(term);
+      let list = byBucket.get(b);
+      if (!list) byBucket.set(b, (list = []));
+      list.push([term, blob]);
+      this.postingsCache.delete(term);
+    }
+    const buckets = [...byBucket.keys()];
+    const existing = (await Promise.all([
+      ...buckets.map((b) => termStore.get([bucketRecordTerm(b), shard])),
+      termStore.get([TERMS_LIST_TERM, shard]),
+    ])) as (TermRecord | undefined)[];
+    const listRec = existing[buckets.length];
+    const termSet = new Set<string>(
+      listRec ? (JSON.parse(new TextDecoder().decode(listRec.blob)) as string[]) : [],
+    );
+    let listChanged = false;
+    buckets.forEach((bucket, i) => {
+      const map = existing[i] ? decodeBucket(existing[i].blob) : new Map<string, Uint8Array>();
+      for (const [term, blob] of byBucket.get(bucket)!) {
+        if (blob === null) {
+          if (map.delete(term) && termSet.delete(term)) listChanged = true;
+        } else {
+          if (!map.has(term) && !termSet.has(term)) { termSet.add(term); listChanged = true; }
+          map.set(term, blob);
+        }
+      }
+      if (map.size === 0) void termStore.delete([bucketRecordTerm(bucket), shard]);
+      else void termStore.put({
+        term: bucketRecordTerm(bucket), shard, blob: encodeBucket(map),
+      } satisfies TermRecord);
+    });
+    if (listChanged) {
+      void termStore.put({
+        term: TERMS_LIST_TERM, shard,
+        blob: new TextEncoder().encode(JSON.stringify([...termSet])),
+      } satisfies TermRecord);
+      this.termsListCache = null;
+    }
+  }
+
   private async termPostings(term: string): Promise<[number, number][]> {
     const cached = this.postingsCache.get(term);
     if (cached) return cached;
-    const range = IDBKeyRange.bound([term, 0], [term, Number.MAX_SAFE_INTEGER]);
+    const key = bucketRecordTerm(termBucket(term));
+    const range = IDBKeyRange.bound([key, 0], [key, Number.MAX_SAFE_INTEGER]);
     const recs = (await this.store.getAll(
       "search_terms",
       range,
     )) as TermRecord[];
     const out: [number, number][] = [];
-    for (const rec of recs) out.push(...decodePostings(rec.shard, rec.blob));
+    for (const rec of recs) {
+      const blob = decodeBucket(rec.blob).get(term);
+      if (blob) out.push(...decodePostings(rec.shard, blob));
+    }
     if (this.postingsCache.size > 4000) this.postingsCache.clear();
     this.postingsCache.set(term, out);
     return out;
+  }
+
+  /** 全词表（拉丁前缀扫描枚举）：词表记录合并，内存缓存，
+   * 词成员变化时失效（applyBucketChanges/全量构建）。 */
+  private async allTerms(): Promise<string[]> {
+    if (this.termsListCache) return this.termsListCache;
+    const range = IDBKeyRange.bound(
+      [TERMS_LIST_TERM, 0], [TERMS_LIST_TERM, Number.MAX_SAFE_INTEGER],
+    );
+    const recs = (await this.store.getAll(
+      "search_terms", range,
+    )) as TermRecord[];
+    const set = new Set<string>();
+    for (const rec of recs) {
+      for (const t of JSON.parse(new TextDecoder().decode(rec.blob)) as string[]) {
+        set.add(t);
+      }
+    }
+    this.termsListCache = [...set];
+    return this.termsListCache;
   }
 
   async searchPages(query: string, limit = 20): Promise<SearchHit[]> {
@@ -1003,25 +1166,14 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
           }
         }
       }
-      // 拉丁前缀（英文词未打完也能搜）：范围扫至多 60 个 term
+      // 拉丁前缀（英文词未打完也能搜）：词表枚举至多 60 个 term
       for (const prefix of q.prefixTerms) {
-        const range = IDBKeyRange.bound(
-          [prefix, 0],
-          [prefix + "\uffff", Number.MAX_SAFE_INTEGER],
-        );
-        const recs = (await this.store.getAll(
-          "search_terms",
-          range,
-          300,
-        )) as TermRecord[];
-        const seen = new Set<string>();
-        for (const rec of recs) {
-          if (rec.term === prefix) continue;
-          if (!seen.has(rec.term)) {
-            if (seen.size >= 60) break;
-            seen.add(rec.term);
-          }
-          for (const [idx, score] of decodePostings(rec.shard, rec.blob)) {
+        const matched = (await this.allTerms())
+          .filter((t) => t !== prefix && t.startsWith(prefix))
+          .sort()
+          .slice(0, 60);
+        for (const term of matched) {
+          for (const [idx, score] of await this.termPostings(term)) {
             add(idx, score * 0.6);
           }
         }

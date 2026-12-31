@@ -9,7 +9,9 @@
 // v3：postings 改 (term, shard) 打包 blob（varint delta + 分值字节，
 // 与服务端 search_postings 同格式）+ 拼音 bigram 并入倒排作候选生成，
 // 查询不再逐页全扫打分；触发全量重建。
-export const INDEXER_VERSION = 3;
+// v4：search_terms 按哈希桶打包（逐 term put 是全量构建落库瓶颈），
+// 触发全量重建；postings blob 格式不变。
+export const INDEXER_VERSION = 4;
 
 /** 单页索引记录：倒排 postings 之外，摘要与拼音扫描靠它。 */
 export interface PageIndexRecord {
@@ -408,4 +410,135 @@ export function unpackInitials(blob: Uint8Array): string {
     bitPos += 5;
   }
   return chars.join("");
+}
+
+/* ---------- term 桶打包（v4） ----------
+ * 全量构建落库瓶颈是 search_terms 逐 term put（15002 页实测
+ * 112816 条记录、apply 占构建墙钟九成）。改按 term 哈希分
+ * 64 桶/shard 打包成一条记录：put 降到 ~64×shard 数。
+ * 记录键仍用 (term, shard)：桶记录 term="\u0001b<桶号>"，
+ * 词表记录 term="\u0001terms"（JSON 数组，供拉丁前缀扫描枚举）。
+ * 真实 term 不含 \u0001 前缀（分词只产汉字/拉丁/拼音 \u0002P），不撞键。
+ * 桶 blob：varint 条数；每条 varint term 字节长 + term UTF-8 +
+ * varint postings 长 + postings blob（同 encodePostings 格式）。 */
+export const TERM_BUCKETS = 64;
+export const bucketRecordTerm = (bucket: number): string => `\u0001b${bucket}`;
+export const TERMS_LIST_TERM = "\u0001terms";
+
+export function termBucket(term: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < term.length; i++) {
+    h ^= term.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0) % TERM_BUCKETS;
+}
+
+function pushVarint(bytes: number[], n: number): void {
+  let v = n;
+  for (;;) {
+    const b = v & 0x7f;
+    v >>>= 7;
+    if (v === 0) { bytes.push(b); return; }
+    bytes.push(b | 0x80);
+  }
+}
+
+export function encodeBucket(map: Map<string, Uint8Array>): Uint8Array {
+  const enc = new TextEncoder();
+  const parts: Uint8Array[] = [];
+  const head: number[] = [];
+  pushVarint(head, map.size);
+  parts.push(new Uint8Array(head));
+  let total = head.length;
+  for (const [term, blob] of map) {
+    const tb = enc.encode(term);
+    const meta: number[] = [];
+    pushVarint(meta, tb.length);
+    parts.push(new Uint8Array(meta), tb);
+    const meta2: number[] = [];
+    pushVarint(meta2, blob.length);
+    parts.push(new Uint8Array(meta2), blob);
+    total += meta.length + tb.length + meta2.length + blob.length;
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.length; }
+  return out;
+}
+
+/** 解桶为 term → postings blob。blob 损坏抛错，不静默吞。 */
+export function decodeBucket(blob: Uint8Array): Map<string, Uint8Array> {
+  const dec = new TextDecoder();
+  let i = 0;
+  const readVarint = (): number => {
+    let v = 0, shift = 0;
+    for (;;) {
+      if (i >= blob.length) throw new Error("bucket blob 截断");
+      const b = blob[i++];
+      v |= (b & 0x7f) << shift;
+      if ((b & 0x80) === 0) return v >>> 0;
+      shift += 7;
+      if (shift > 28) throw new Error("bucket blob varint 过长");
+    }
+  };
+  const count = readVarint();
+  const out = new Map<string, Uint8Array>();
+  for (let n = 0; n < count; n++) {
+    const tl = readVarint();
+    if (i + tl > blob.length) throw new Error("bucket blob 截断");
+    const term = dec.decode(blob.subarray(i, i + tl));
+    i += tl;
+    const bl = readVarint();
+    if (i + bl > blob.length) throw new Error("bucket blob 截断");
+    out.set(term, blob.subarray(i, i + bl));
+    i += bl;
+  }
+  return out;
+}
+
+export interface PackedChunk {
+  /** [桶记录键, shard, 桶 blob]，可转移回主线程直接落库。 */
+  buckets: [string, number, Uint8Array][];
+  /** [shard, 词表 JSON blob]。 */
+  termsLists: [number, Uint8Array][];
+  termCount: number;
+}
+
+/** 一片页的 (term, idx, score) 流打包成桶记录+词表（Worker 内并行做，
+ * 主线程只落库，不再逐 term 结构化克隆/编码）。 */
+export function packPostings(
+  entries: Iterable<readonly [string, number, number]>,
+): PackedChunk {
+  const byBucket = new Map<string, {
+    shard: number; bucket: number;
+    terms: Map<string, [number, number][]>;
+  }>();
+  const termsByShard = new Map<number, Set<string>>();
+  let termCount = 0;
+  for (const [term, idx, score] of entries) {
+    const shard = postingShard(idx);
+    const bucket = termBucket(term);
+    const key = `${shard}:${bucket}`;
+    let g = byBucket.get(key);
+    if (!g) byBucket.set(key, (g = { shard, bucket, terms: new Map() }));
+    let list = g.terms.get(term);
+    if (!list) { g.terms.set(term, (list = [])); termCount++; }
+    list.push([idx, score]);
+    let ts = termsByShard.get(shard);
+    if (!ts) termsByShard.set(shard, (ts = new Set()));
+    ts.add(term);
+  }
+  const buckets: PackedChunk["buckets"] = [];
+  for (const g of byBucket.values()) {
+    const map = new Map<string, Uint8Array>();
+    for (const [term, list] of g.terms) {
+      map.set(term, encodePostings(g.shard, list));
+    }
+    buckets.push([bucketRecordTerm(g.bucket), g.shard, encodeBucket(map)]);
+  }
+  const enc = new TextEncoder();
+  const termsLists: PackedChunk["termsLists"] = [...termsByShard.entries()]
+    .map(([shard, ts]) => [shard, enc.encode(JSON.stringify([...ts]))]);
+  return { buckets, termsLists, termCount };
 }
