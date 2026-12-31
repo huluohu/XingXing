@@ -14,7 +14,7 @@ const require = createRequire(
 );
 const { chromium } = require("playwright");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const PORT = 4179;
+const PORT = Number(process.env.PREVIEW_PORT || 4173);
 const BASE = `http://127.0.0.1:${PORT}`;
 const CURRENT = readFileSync(
   path.join(root, "apps/client/src/version.ts"),
