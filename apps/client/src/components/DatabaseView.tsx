@@ -201,6 +201,8 @@ interface Props {
   showToast: (msg: string) => void;
   /** 元数据事件到达时递增，触发重拉（他人改了数据库/行值）。 */
   refreshKey?: number;
+  /** attachment:<id> 封面解析（单机图床/本地缓存）；联机不传走原逻辑。 */
+  resolveCover?: (id: string) => Promise<string | null>;
 }
 
 type Pop =
@@ -221,6 +223,7 @@ export default function DatabaseView({
   onMutate,
   showToast,
   refreshKey = 0,
+  resolveCover,
 }: Props) {
   const [def, setDef] = useState<DatabaseDef | null>(null);
   const [rows, setRows] = useState<DatabaseRow[]>([]);
@@ -241,6 +244,30 @@ export default function DatabaseView({
   const [dragCardId, setDragCardId] = useState<string | null>(null);
   const [dropCol, setDropCol] = useState<string | null>(null);
   const [renamingView, setRenamingView] = useState<string | null>(null);
+  const [resolvedCovers, setResolvedCovers] = useState<Map<string, string>>(
+    new Map(),
+  );
+  useEffect(() => {
+    if (!resolveCover) return;
+    let cancelled = false;
+    const ids = rows
+      .map((r) => r.page.cover)
+      .filter((c): c is string => Boolean(c?.startsWith("attachment:")))
+      .map((c) => c.slice("attachment:".length));
+    void Promise.all(
+      [...new Set(ids)].map(async (id) => [id, await resolveCover(id)] as const),
+    ).then((entries) => {
+      if (cancelled) return;
+      setResolvedCovers(
+        new Map(
+          entries.filter((e): e is [string, string] => Boolean(e[1])),
+        ),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rows, resolveCover]);
   const saveDefTimer = useRef<number | null>(null);
 
   const loadAllDbs = useCallback(async () => {
@@ -1597,7 +1624,14 @@ export default function DatabaseView({
                   ? { background: coverCss }
                   : cover && cover.startsWith("data:")
                     ? { backgroundImage: `url(${cover})`, backgroundSize: "cover", backgroundPosition: "center" }
-                    : undefined
+                    : cover?.startsWith("attachment:") &&
+                        resolvedCovers.get(cover.slice("attachment:".length))
+                      ? {
+                          backgroundImage: `url(${resolvedCovers.get(cover.slice("attachment:".length))})`,
+                          backgroundSize: "cover",
+                          backgroundPosition: "center",
+                        }
+                      : undefined
               }
             >
               {!cover && (

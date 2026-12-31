@@ -44,6 +44,11 @@ import {
 import type { BuildChunkInput, BuildChunkOutput } from "../search/worker";
 import { LINK_PLACEHOLDER, extractLinks } from "../links";
 import {
+  normalizeAttachmentRecord,
+  type AttachmentRecord,
+  type AttachmentRecordStore,
+} from "../imghost/records";
+import {
   estimateRecordBytes,
   loadLocalStorageSettings,
   localVectorStats,
@@ -138,7 +143,7 @@ interface TermRecord {
   blob: Uint8Array;
 }
 
-export class IdbStorage implements Storage, LocalStorageOps {
+export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordStore {
   private db: IDBPDatabase | null = null;
   private pageCache = new Map<string, PageIndexRecord>();
   private cacheByIdx = new Map<number, PageIndexRecord>();
@@ -1340,16 +1345,7 @@ export class IdbStorage implements Storage, LocalStorageOps {
   async putAttachment(bytes: ArrayBuffer, mime: string): Promise<string> {
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     const id = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-    const existing = await this.store.get("attachment_meta", id);
-    if (!existing) {
-      const createdAt = Date.now();
-      const tx = this.store.transaction(["attachments", "attachment_meta"], "readwrite");
-      void tx.objectStore("attachments").put(
-        { id, mime, size: bytes.byteLength, bytes, createdAt });
-      void tx.objectStore("attachment_meta").put(
-        { id, mime, size: bytes.byteLength, createdAt });
-      await tx.done;
-    }
+    await this.putAttachmentBytes(id, bytes, mime);
     return id;
   }
 
@@ -1361,16 +1357,75 @@ export class IdbStorage implements Storage, LocalStorageOps {
 
   /** 联机镜像附件字节（解绑后 PDF 原文件不丢）；同 id 跳过。 */
   async mirrorAttachment(id: string, bytes: ArrayBuffer, mime: string): Promise<void> {
-    const existing = await this.store.get("attachment_meta", id);
-    if (!existing) {
-      const createdAt = Date.now();
-      const tx = this.store.transaction(["attachments", "attachment_meta"], "readwrite");
-      void tx.objectStore("attachments").put(
-        { id, mime, size: bytes.byteLength, bytes, createdAt });
-      void tx.objectStore("attachment_meta").put(
-        { id, mime, size: bytes.byteLength, createdAt });
-      await tx.done;
+    const existing = await this.getAttachmentRecord(id);
+    if (!existing || !existing.hasLocalBytes) {
+      await this.putAttachmentBytes(id, bytes, mime);
     }
+  }
+
+  /* ---------- 附件记录（图床二期）：attachment_meta 扩展后端字段，
+     旧记录缺字段按 local 归一（normalizeAttachmentRecord）。 ---------- */
+
+  async getAttachmentRecord(id: string): Promise<AttachmentRecord | null> {
+    const raw = (await this.store.get("attachment_meta", id)) as
+      | (Partial<AttachmentRecord> & { id: string })
+      | undefined;
+    return raw ? normalizeAttachmentRecord(raw) : null;
+  }
+
+  async listAttachmentRecords(): Promise<AttachmentRecord[]> {
+    const rows = (await this.store.getAll("attachment_meta")) as
+      (Partial<AttachmentRecord> & { id: string })[];
+    return rows.map(normalizeAttachmentRecord);
+  }
+
+  async putAttachmentRecord(record: AttachmentRecord): Promise<void> {
+    await this.store.put("attachment_meta", { ...record });
+  }
+
+  /** 写本机字节副本并标 hasLocalBytes；后端字段保留（双写/缓存回填）。 */
+  async putAttachmentBytes(
+    id: string,
+    bytes: ArrayBuffer,
+    mime: string,
+  ): Promise<void> {
+    const existing = await this.getAttachmentRecord(id);
+    const createdAt = existing?.createdAt ?? Date.now();
+    const tx = this.store.transaction(
+      ["attachments", "attachment_meta"],
+      "readwrite",
+    );
+    void tx.objectStore("attachments").put({
+      id, mime, size: bytes.byteLength, bytes, createdAt,
+    });
+    void tx.objectStore("attachment_meta").put(
+      normalizeAttachmentRecord({
+        ...(existing ?? { id }),
+        id,
+        mime: existing?.mime ?? mime,
+        size: existing?.size ?? bytes.byteLength,
+        createdAt,
+        hasLocalBytes: true,
+      }),
+    );
+    await tx.done;
+  }
+
+  /** 删本机字节副本（清缓存）；记录保留，hasLocalBytes 置 false。 */
+  async deleteAttachmentBytes(id: string): Promise<void> {
+    const existing = await this.getAttachmentRecord(id);
+    const tx = this.store.transaction(
+      ["attachments", "attachment_meta"],
+      "readwrite",
+    );
+    void tx.objectStore("attachments").delete(id);
+    if (existing) {
+      void tx.objectStore("attachment_meta").put({
+        ...existing,
+        hasLocalBytes: false,
+      });
+    }
+    await tx.done;
   }
 
   async listAnnotations(pageId: string): Promise<PdfAnnotation[]> {
@@ -1593,7 +1648,7 @@ export class IdbStorage implements Storage, LocalStorageOps {
         preloaded?.rowValues ??
           (this.store.getAll("row_values") as Promise<RowValuesRecord[]>),
         this.store.getAll("attachment_meta") as Promise<
-          { id: string; size: number; createdAt: number }[]
+          (Partial<AttachmentRecord> & { id: string })[]
         >,
       ]);
     const texts = [
@@ -1613,8 +1668,10 @@ export class IdbStorage implements Storage, LocalStorageOps {
       orphans: { count: 0, bytes: 0, oldestAt: null as number | null },
       orphanRows: [] as { id: string; size: number; createdAt: number }[],
     };
-    for (const a of attachments) {
-      const size = a.size ?? 0;
+    for (const raw of attachments) {
+      const a = normalizeAttachmentRecord(raw);
+      // 纯外置附件本机无字节，不占本机空间；双写/缓存副本才计数
+      const size = a.hasLocalBytes ? a.size : 0;
       if (snapshotIds.has(a.id)) {
         inv.snapshots.count += 1;
         inv.snapshots.bytes += size;

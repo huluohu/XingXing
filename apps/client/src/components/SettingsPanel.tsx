@@ -1,7 +1,7 @@
 // 设置面板（M2c API Key/管理员 + M3a 关于/安装 + AI 集成 B 集成/MCP）。
 import { humanizeError } from "../errors";
 import { useCallback, useEffect, useState } from "react";
-import { Bookmark, Copy, Download, HardDrive, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X, Zap } from "lucide-react";
+import { Bookmark, Cloud, Copy, Download, HardDrive, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X, Zap } from "lucide-react";
 import { useRef } from "react";
 import { bookmarkletCode, clipSnapshotDefault } from "./Clipper";
 import AiSettingsPane from "./AiSettingsPane";
@@ -10,6 +10,7 @@ import AutomationPane from "./AutomationPane";
 import { UpdateSettingsPane } from "./UpdateCheck";
 import { getTrashRetentionDays, setTrashRetentionDays } from "../trash";
 import StoragePane from "./StoragePane";
+import ImgHostPane from "./ImgHostPane";
 import type { ApiStorage } from "../storage/api";
 import { APP_NAME, APP_VERSION } from "../version";
 import {
@@ -33,7 +34,7 @@ interface AdminUser {
   disabled: boolean; createdAt: number; workspaces: number;
 }
 
-export type SettingsTab = "about" | "ai" | "clip" | "mcp" | "automation" | "storage" | "keys" | "account" | "admin";
+export type SettingsTab = "about" | "ai" | "clip" | "mcp" | "automation" | "storage" | "imghost" | "keys" | "account" | "admin";
 
 export default function SettingsPanel(props: {
   /** 单机模式为 null：显示「关于」与「AI」页签（AI 纯客户端，单机可用）。 */
@@ -211,7 +212,7 @@ export default function SettingsPanel(props: {
 
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
-      <div className="modal settings-modal" onClick={(e) => e.stopPropagation()}>
+      <div className={"modal settings-modal" + (tab === "imghost" ? " settings-modal-wide" : "")} onClick={(e) => e.stopPropagation()}>
         <div className="share-head">
           <span>设置</span>
           <button className="icon-btn" aria-label="关闭" onClick={props.onClose}><X size={16} /></button>
@@ -234,6 +235,9 @@ export default function SettingsPanel(props: {
           </button>
           <button className={tab === "storage" ? "active" : ""} data-testid="settings-tab-storage" onClick={() => setTab("storage")}>
             <HardDrive size={14} /> 存储
+          </button>
+          <button className={tab === "imghost" ? "active" : ""} data-testid="settings-tab-imghost" onClick={() => setTab("imghost")}>
+            <Cloud size={14} /> 图床
           </button>
           {api && (
             <button className={tab === "keys" ? "active" : ""} onClick={() => setTab("keys")}>
@@ -524,6 +528,14 @@ export default function SettingsPanel(props: {
               修改密码
             </button>
           </div>
+        )}
+        {tab === "imghost" && (
+          <ImgHostPane
+            linked={Boolean(api)}
+            storage={props.storage}
+            workspaceId={props.workspaceId}
+            toast={props.toast}
+          />
         )}
         {tab === "storage" && (
           <StoragePane

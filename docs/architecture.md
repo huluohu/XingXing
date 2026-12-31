@@ -36,9 +36,10 @@
 - Block：`id / type / props / children / created_at / updated_at`。
 - 页面内容以 Yjs 文档为同步单元（一页一 doc），本地与服务端同构存储；
   元数据（标题、树结构、权限）走关系表。
-- 附件内容寻址（SHA-256）：默认存本地/服务端目录；服务端可经
-  环境变量启用 S3 兼容附件后端（R2/OSS/COS/MinIO，预签名读取、
-  本地↔S3 迁移，见 docs/image-hosting-plan.md 一期）。
+- 附件内容寻址（SHA-256）：默认存本地/服务端目录，正文只认
+  attachment:<id>；服务端可经环境变量启用 S3 兼容附件后端（一期），
+  单机客户端可配置 S3 直连与兰空/自定义外链图床（二期，凭据只存
+  本机、双写留底、私有页分流，见 docs/image-hosting-plan.md）。
 
 ## 同步
 

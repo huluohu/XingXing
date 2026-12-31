@@ -122,6 +122,7 @@ jobs:
           node apps/client/scripts/verify-p2b.mjs
           node apps/client/scripts/verify-p2c.mjs
           node apps/client/scripts/verify-storage-web.mjs
+          node apps/client/scripts/verify-imghost.mjs
 
   desktop-check:
     name: 桌面 cargo check (${{ matrix.os }})

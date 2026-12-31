@@ -56,8 +56,13 @@ interface Props {
     onPresence: (users: PresenceUser[]) => void;
     onStatus: (status: "connected" | "disconnected" | "connecting") => void;
   } | null;
-  /** 图片/文件上传（联机走服务端附件接口；单机不传，保持本地 data URL）。 */
+  /** 图片/文件上传：联机走服务端附件接口；单机走本地附件记录/图床，
+   * 返回 attachment:<id>（正文只认附件引用，方案 §4.1）。 */
   uploadFile?: (file: File) => Promise<string>;
+  /** attachment:<id> → 可显示 URL（外链/预签名/本地缓存 blob）。 */
+  resolveAttachment?: (id: string) => Promise<string | null>;
+  /** 外链加载失败时退本地副本。 */
+  resolveAttachmentLocal?: (id: string) => Promise<string | null>;
   /** 移动端键盘工具栏拿编辑器实例（切页重建时重新回调，卸载回调 null）。 */
   onEditorReady?: (editor: MobileEditorApi | null) => void;
   /** AI 未配置引导：打开设置页 AI 页签。 */
@@ -141,6 +146,8 @@ function EditorPaneInner({
   dark,
   collab,
   uploadFile,
+  resolveAttachment,
+  resolveAttachmentLocal,
   onEditorReady,
   onOpenAiSettings,
   onBlockComment,
@@ -312,6 +319,80 @@ function EditorPaneInner({
       wrap.removeEventListener("compositionend", onEnd);
     };
   }, []);
+
+  /* 附件引用渲染（图床二期）：正文存 attachment:<id>，DOM 里换成
+     外链/预签名/本地缓存 URL；文档模型不变，换图床不改文。
+     BlockNote 重渲染会把 src 写回 attachment:，MutationObserver 持续纠正；
+     图片加载失败（外链防盗链/失效）退本地副本。 */
+  const resolveRef = useRef(resolveAttachment);
+  resolveRef.current = resolveAttachment;
+  const resolveLocalRef = useRef(resolveAttachmentLocal);
+  resolveLocalRef.current = resolveAttachmentLocal;
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap || !resolveRef.current) return;
+    let cancelled = false;
+    const cache = new Map<string, Promise<string | null>>();
+    const resolve = (id: string) => {
+      let hit = cache.get(id);
+      if (!hit) {
+        hit = resolveRef.current!(id).catch(() => null);
+        cache.set(id, hit);
+      }
+      return hit;
+    };
+    const apply = (el: HTMLElement, attr: "src" | "href") => {
+      const raw = el.getAttribute(attr);
+      if (!raw?.startsWith("attachment:")) return;
+      const id = raw.slice("attachment:".length);
+      if (!/^[0-9a-fA-F-]{36,64}$/.test(id)) return;
+      if (el.dataset.xxAttPending === id) return;
+      el.dataset.xxAttPending = id;
+      el.dataset.xxAtt = id;
+      void resolve(id).then((url) => {
+        delete el.dataset.xxAttPending;
+        if (cancelled || !url || !el.isConnected) return;
+        if (el.getAttribute(attr)?.startsWith("attachment:")) {
+          el.setAttribute(attr, url);
+        }
+      });
+      if (el instanceof HTMLImageElement && !el.dataset.xxAttFallback) {
+        el.dataset.xxAttFallback = "1";
+        el.addEventListener("error", () => {
+          const attId = el.dataset.xxAtt;
+          // attachment: 占位 src 本身会触发 error，那不是外链失败
+          if (!/^https?:\/\//.test(el.getAttribute("src") ?? "")) return;
+          if (!attId || el.dataset.xxAttLocalTried) return;
+          el.dataset.xxAttLocalTried = "1";
+          void resolveLocalRef.current?.(attId).then((url) => {
+            if (url && el.isConnected) el.setAttribute("src", url);
+          });
+        });
+      }
+    };
+    const scan = () => {
+      wrap
+        .querySelectorAll<HTMLElement>(
+          'img[src^="attachment:"], video[src^="attachment:"], audio[src^="attachment:"]',
+        )
+        .forEach((el) => apply(el, "src"));
+      wrap
+        .querySelectorAll<HTMLElement>('a[href^="attachment:"]')
+        .forEach((el) => apply(el, "href"));
+    };
+    scan();
+    const observer = new MutationObserver(scan);
+    observer.observe(wrap, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["src", "href"],
+    });
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [pageId]);
 
   useEffect(() => {
     // 挂载后先报一次大纲（不触发保存）

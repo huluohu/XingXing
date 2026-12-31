@@ -25,6 +25,11 @@ import type {
   Workspace,
 } from "@xingxing/core";
 import {
+  normalizeAttachmentRecord,
+  type AttachmentRecord,
+  type AttachmentRecordStore,
+} from "../imghost/records";
+import {
   loadLocalStorageSettings,
   localVectorStats,
   type LocalStorageOps,
@@ -55,7 +60,7 @@ interface SearchRow {
   bodyText: string;
 }
 
-export class TauriStorage implements Storage, LocalStorageOps {
+export class TauriStorage implements Storage, LocalStorageOps, AttachmentRecordStore {
   private metaCache = new Map<string, PageMeta>();
   private pendingTimers = new Map<string, number>();
   private pendingWork = new Set<Promise<void>>();
@@ -275,6 +280,33 @@ export class TauriStorage implements Storage, LocalStorageOps {
     const view = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) view[i] = binary.charCodeAt(i);
     return view.buffer;
+  }
+  /* ---------- 附件记录（图床二期，Rust SQLite 镜像） ---------- */
+  async getAttachmentRecord(id: string): Promise<AttachmentRecord | null> {
+    const raw = await invoke<AttachmentRecord | null>("get_attachment_record", { id });
+    return raw ? normalizeAttachmentRecord(raw) : null;
+  }
+  async listAttachmentRecords(): Promise<AttachmentRecord[]> {
+    const rows = await invoke<AttachmentRecord[]>("list_attachment_records");
+    return rows.map(normalizeAttachmentRecord);
+  }
+  async putAttachmentRecord(record: AttachmentRecord): Promise<void> {
+    await invoke("put_attachment_record", { record });
+  }
+  async putAttachmentBytes(
+    id: string,
+    bytes: ArrayBuffer,
+    mime: string,
+  ): Promise<void> {
+    let binary = "";
+    const view = new Uint8Array(bytes);
+    for (let i = 0; i < view.length; i += 0x8000) {
+      binary += String.fromCharCode(...view.subarray(i, i + 0x8000));
+    }
+    await invoke<string>("put_attachment", { id, mime, base64: btoa(binary) });
+  }
+  async deleteAttachmentBytes(id: string): Promise<void> {
+    await invoke("delete_attachment_bytes", { id });
   }
   async listAnnotations(pageId: string): Promise<PdfAnnotation[]> {
     return invoke("list_annotations", { pageId });

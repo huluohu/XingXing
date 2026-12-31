@@ -47,18 +47,40 @@ const decoder = new TextDecoder();
 
 /* ---------- 单页导出 ---------- */
 
+export interface ExportPageOptions {
+  /** attachment:<id> → 可展开的外链/公开直链（图床二期）；无则保留引用。 */
+  expandExternalUrl?: (id: string) => Promise<string | null>;
+}
+
 export async function exportPage(
   storage: Storage,
   page: PageMeta,
   pages: PageMeta[],
   format: "md" | "html",
+  exportOpts: ExportPageOptions = {},
 ): Promise<void> {
   const doc = await storage.getPageDoc(page.id);
   const byId = new Map(pages.map((p) => [p.id, p]));
+  // 先把正文附件引用预解析成外链（imageUrl 回调是同步的）
+  const expanded = new Map<string, string>();
+  if (exportOpts.expandExternalUrl) {
+    const text = JSON.stringify(doc?.content ?? "");
+    const ids = new Set(
+      [...text.matchAll(/attachment:([0-9a-fA-F-]{36,64})/g)].map((m) => m[1]),
+    );
+    for (const id of ids) {
+      const url = await exportOpts.expandExternalUrl(id).catch(() => null);
+      if (url) expanded.set(id, url);
+    }
+  }
   const opts = {
     pageTitle: (id: string) => {
       const target = byId.get(id);
       return target && target.deletedAt === null ? target.title || "无标题" : null;
+    },
+    imageUrl: (url: string): string => {
+      const id = url.match(/^attachment:([0-9a-fA-F-]{36,64})$/)?.[1];
+      return (id && expanded.get(id)) || url;
     },
   };
   const text =
@@ -109,10 +131,20 @@ function sniffExt(bytes: Uint8Array): string {
  * 取不到的逐项记入 attachmentFailures 并在 ZIP 内附「导出失败报告.txt」，
  * MD 里保留原引用，不静默缺图。外链图片保持原链接。
  */
+export interface ExportWorkspaceOptions {
+  /** 保留外链不打包（默认 false：外置附件下载打包进 assets/）。 */
+  keepExternal?: boolean;
+  /** 附件取字节覆盖（单机图床回源下载）；缺省 storage.getAttachment。 */
+  attachmentBytes?: (id: string) => Promise<ArrayBuffer | null>;
+  /** attachment:<id> → 外链/公开直链（keepExternal 时展开）。 */
+  expandExternalUrl?: (id: string) => Promise<string | null>;
+}
+
 export async function exportWorkspace(
   storage: Storage,
   workspaceName: string,
   pages: PageMeta[],
+  exportOpts: ExportWorkspaceOptions = {},
 ): Promise<{
   blob: Blob;
   filename: string;
@@ -246,10 +278,20 @@ export async function exportWorkspace(
   let attachmentsPackaged = 0;
   const replacements = new Map<string, string>();
   for (const [attId, pending] of pendingAttachments) {
+    // 保留外链选项：有外链/公开直链就展开进 MD，不打包
+    if (exportOpts.keepExternal && exportOpts.expandExternalUrl) {
+      const url = await exportOpts.expandExternalUrl(attId).catch(() => null);
+      if (url) {
+        for (const p of pending.placeholders) replacements.set(p.token, url);
+        continue;
+      }
+    }
     let bytes: Uint8Array | null = null;
     let reason = "";
     try {
-      const buf = await storage.getAttachment(attId);
+      const buf = exportOpts.attachmentBytes
+        ? await exportOpts.attachmentBytes(attId)
+        : await storage.getAttachment(attId);
       if (buf && buf.byteLength > 0) bytes = new Uint8Array(buf);
       else reason = "附件字节取不到（已删除、后端不可达或无权限）";
     } catch (e) {

@@ -1308,12 +1308,15 @@ fn b64_encode(data: &[u8]) -> String {
 }
 
 /// id 由 TS 侧算 sha256（内容寻址去重），Rust 只落 blob。
+/// 已有记录时只补本机字节副本，不覆盖图床后端字段（双写/缓存回填）。
 #[tauri::command]
 pub fn put_attachment(state: State<'_, DbState>, id: String, mime: String, base64: String) -> CmdResult<String> {
     let conn = lock(&state)?;
     let bytes = b64_decode(&base64)?;
     conn.execute(
-        "INSERT OR IGNORE INTO attachments(id,mime,size,bytes,created_at) VALUES(?1,?2,?3,?4,?5)",
+        "INSERT INTO attachments(id,mime,size,bytes,created_at,has_local_bytes)
+         VALUES(?1,?2,?3,?4,?5,1)
+         ON CONFLICT(id) DO UPDATE SET bytes=excluded.bytes, has_local_bytes=1",
         params![id, mime, bytes.len() as i64, bytes, now_ms()],
     ).map_err(|e| e.to_string())?;
     Ok(id)
@@ -1323,9 +1326,119 @@ pub fn put_attachment(state: State<'_, DbState>, id: String, mime: String, base6
 pub fn get_attachment(state: State<'_, DbState>, id: String) -> CmdResult<Option<String>> {
     let conn = lock(&state)?;
     let row: Option<Vec<u8>> = conn
-        .query_row("SELECT bytes FROM attachments WHERE id=?1", params![id], |r| r.get(0))
+        .query_row(
+            "SELECT bytes FROM attachments WHERE id=?1 AND has_local_bytes=1",
+            params![id], |r| r.get(0))
         .optional().map_err(|e| e.to_string())?;
-    Ok(row.map(|b| b64_encode(&b)))
+    Ok(row.filter(|b| !b.is_empty()).map(|b| b64_encode(&b)))
+}
+
+/// 附件记录（图床二期）：后端字段与 TS AttachmentRecord 同形。
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentRecord {
+    pub id: String,
+    pub mime: String,
+    pub size: i64,
+    pub created_at: i64,
+    pub backend: String,
+    pub object_key: Option<String>,
+    pub external_url: Option<String>,
+    pub profile_id: Option<String>,
+    pub sync_state: String,
+    pub pending_profile_id: Option<String>,
+    pub last_error: Option<String>,
+    pub has_local_bytes: bool,
+}
+
+fn row_to_attachment_record(row: &rusqlite::Row) -> rusqlite::Result<AttachmentRecord> {
+    Ok(AttachmentRecord {
+        id: row.get("id")?,
+        mime: row.get("mime")?,
+        size: row.get("size")?,
+        created_at: row.get("created_at")?,
+        backend: row.get("backend")?,
+        object_key: row.get("object_key")?,
+        external_url: row.get("external_url")?,
+        profile_id: row.get("profile_id")?,
+        sync_state: row.get("sync_state")?,
+        pending_profile_id: row.get("pending_profile_id")?,
+        last_error: row.get("last_error")?,
+        has_local_bytes: row.get::<_, i64>("has_local_bytes")? != 0,
+    })
+}
+
+const ATTACHMENT_RECORD_COLS: &str =
+    "id,mime,size,created_at,backend,object_key,external_url,profile_id,\
+     sync_state,pending_profile_id,last_error,has_local_bytes";
+
+#[tauri::command]
+pub fn get_attachment_record(
+    state: State<'_, DbState>, id: String,
+) -> CmdResult<Option<AttachmentRecord>> {
+    let conn = lock(&state)?;
+    conn.query_row(
+        &format!("SELECT {ATTACHMENT_RECORD_COLS} FROM attachments WHERE id=?1"),
+        params![id],
+        row_to_attachment_record,
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_attachment_records(
+    state: State<'_, DbState>,
+) -> CmdResult<Vec<AttachmentRecord>> {
+    let conn = lock(&state)?;
+    let mut stmt = conn
+        .prepare(&format!("SELECT {ATTACHMENT_RECORD_COLS} FROM attachments"))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], row_to_attachment_record)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// 落附件记录：新记录字节占位空 blob（has_local_bytes 决定本机是否有副本），
+/// 已有记录只更新元数据字段，不动字节。
+#[tauri::command]
+pub fn put_attachment_record(
+    state: State<'_, DbState>, record: AttachmentRecord,
+) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    conn.execute(
+        "INSERT INTO attachments(id,mime,size,bytes,created_at,backend,object_key,
+            external_url,profile_id,sync_state,pending_profile_id,last_error,has_local_bytes)
+         VALUES(?1,?2,?3,X'',?4,?5,?6,?7,?8,?9,?10,?11,?12)
+         ON CONFLICT(id) DO UPDATE SET
+            mime=excluded.mime, size=excluded.size, backend=excluded.backend,
+            object_key=excluded.object_key, external_url=excluded.external_url,
+            profile_id=excluded.profile_id, sync_state=excluded.sync_state,
+            pending_profile_id=excluded.pending_profile_id,
+            last_error=excluded.last_error,
+            has_local_bytes=excluded.has_local_bytes",
+        params![
+            record.id, record.mime, record.size, record.created_at,
+            record.backend, record.object_key, record.external_url,
+            record.profile_id, record.sync_state, record.pending_profile_id,
+            record.last_error, record.has_local_bytes as i64,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 删本机字节副本（清缓存）；记录与图床原件不动。
+#[tauri::command]
+pub fn delete_attachment_bytes(state: State<'_, DbState>, id: String) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    conn.execute(
+        "UPDATE attachments SET bytes=X'', has_local_bytes=0 WHERE id=?1",
+        params![id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -1624,6 +1737,7 @@ struct AttachmentRow {
     id: String,
     size: i64,
     created_at: i64,
+    has_local_bytes: bool,
 }
 
 fn attachment_inventory(
@@ -1631,11 +1745,14 @@ fn attachment_inventory(
     workspace_id: &str,
 ) -> CmdResult<(Vec<AttachmentRow>, std::collections::HashSet<String>, std::collections::HashSet<String>)> {
     let mut stmt = conn
-        .prepare("SELECT id, size, created_at FROM attachments")
+        .prepare("SELECT id, size, created_at, has_local_bytes FROM attachments")
         .map_err(|e| e.to_string())?;
     let attachments: Vec<AttachmentRow> = stmt
         .query_map([], |r| {
-            Ok(AttachmentRow { id: r.get(0)?, size: r.get(1)?, created_at: r.get(2)? })
+            Ok(AttachmentRow {
+                id: r.get(0)?, size: r.get(1)?, created_at: r.get(2)?,
+                has_local_bytes: r.get::<_, i64>(3)? != 0,
+            })
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
@@ -1716,15 +1833,17 @@ pub fn storage_stats(
         (0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
     let mut orp_oldest: Option<i64> = None;
     for a in &attachments {
+        // 纯外置附件本机无字节，不占本机空间
+        let local_size = if a.has_local_bytes { a.size } else { 0 };
         if snapshot_ids.contains(&a.id) {
             snap_c += 1;
-            snap_b += a.size;
+            snap_b += local_size;
         } else if referenced.contains(&a.id) {
             ref_c += 1;
-            ref_b += a.size;
+            ref_b += local_size;
         } else {
             orp_c += 1;
-            orp_b += a.size;
+            orp_b += local_size;
             orp_oldest = Some(orp_oldest.map_or(a.created_at, |v| v.min(a.created_at)));
         }
     }

@@ -110,6 +110,20 @@ const PdfViewer = lazy(() => import("./components/PdfViewer"));
 // 白板懒加载：打开白板页才载
 const Whiteboard = lazy(() => import("./components/Whiteboard"));
 import { contentToHtml } from "./io/markdown";
+import { loadImgHostSettings } from "./imghost/config";
+import {
+  asRecordStore,
+  clearAttachmentCache,
+  imgHostStats,
+  migrateAttachments,
+  expandableUrl,
+  getAttachmentBytes,
+  resolveDisplayUrl,
+  resolveLocalUrl,
+  retryPendingUploads,
+  uploadLocalAttachment,
+  type PageVisibility,
+} from "./imghost/service";
 import { BUILTIN_TEMPLATES, skillPageBlocks } from "./io/templates";
 import type { ImportReport } from "./io/transfer";
 
@@ -119,6 +133,73 @@ const storage: Storage =
   linkedStorage ?? (isTauri() ? new TauriStorage() : new IdbStorage());
 // 测试/诊断钩子：脚本量测搜索性能与索引状态用
 (window as unknown as { __xxStorage?: Storage }).__xxStorage = storage;
+// 图床二期：单机附件记录存储（联机为 null，附件走服务端后端）
+const localRecordStore = linkedStorage ? null : asRecordStore(storage);
+// 测试/诊断钩子：图床验收脚本驱动上传/迁移/导出与凭据不上传断言
+(window as unknown as { __xxImgHost?: unknown }).__xxImgHost = {
+  store: localRecordStore,
+  loadSettings: loadImgHostSettings,
+  upload: (
+    workspaceId: string,
+    file: Blob,
+    visibility?: PageVisibility,
+  ) =>
+    localRecordStore
+      ? uploadLocalAttachment(localRecordStore, workspaceId, file, visibility)
+      : Promise.reject(new Error("联机模式无本地图床")),
+  retryPending: () =>
+    localRecordStore ? retryPendingUploads(localRecordStore) : null,
+  resolveDisplayUrl: (id: string) =>
+    localRecordStore ? resolveDisplayUrl(localRecordStore, id) : null,
+  getBytes: (id: string) =>
+    localRecordStore ? getAttachmentBytes(localRecordStore, id) : null,
+  migrate: async (targetId: string | null) => {
+    if (!localRecordStore) return null;
+    const ws = await localRecordStore.getWorkspace();
+    const pages = await localRecordStore.listPages(ws!.id);
+    const settings = loadImgHostSettings();
+    const target = targetId
+      ? (settings.profiles.find((p) => p.id === targetId) ?? null)
+      : null;
+    return migrateAttachments(localRecordStore, ws!.id, pages, target, settings);
+  },
+  clearCache: () =>
+    localRecordStore ? clearAttachmentCache(localRecordStore) : null,
+  stats: () => (localRecordStore ? imgHostStats(localRecordStore) : null),
+  exportWorkspace: async (keepExternal: boolean) => {
+    const { exportWorkspace } = await import("./io/transfer");
+    const ws = await storage.getWorkspace();
+    const pages = await storage.listPages(ws!.id);
+    const out = await exportWorkspace(storage, ws!.name, pages, {
+      keepExternal,
+      attachmentBytes: localRecordStore
+        ? (id) => getAttachmentBytes(localRecordStore, id)
+        : undefined,
+      expandExternalUrl: localRecordStore
+        ? (id) => expandableUrl(localRecordStore, id)
+        : undefined,
+    });
+    return {
+      filename: out.filename,
+      attachmentsPackaged: out.attachmentsPackaged,
+      attachmentFailures: out.attachmentFailures,
+      zipBase64: await out.blob
+        .arrayBuffer()
+        .then((buf) => {
+          let bin = "";
+          const view = new Uint8Array(buf);
+          for (let i = 0; i < view.length; i += 0x8000) {
+            bin += String.fromCharCode(...view.subarray(i, i + 0x8000));
+          }
+          return btoa(bin);
+        }),
+    };
+  },
+  collectBindPayload: async () => {
+    const { collectLocalWorkspace } = await import("./sync/bind");
+    return collectLocalWorkspace(storage as IdbStorage);
+  },
+};
 // 测试/诊断钩子：验收脚本量测向量余弦查询耗时用
 (window as unknown as { __xxRag?: unknown }).__xxRag = {
   cosineTopK: async (...args: Parameters<typeof import("./ai/rag").cosineTopK>) =>
@@ -576,6 +657,44 @@ function MainApp() {
     return () => window.removeEventListener("click", close);
   }, [iconPicker, topMenu, themePop, coverPop, footMore, newMenu]);
 
+  /* 图床二期：页面有效可见范围（祖先链任一私有/受限即受限，
+     外链分流判定用）；单机新附件统一落附件记录 attachment:<id>。 */
+  const effectiveVisibility = useCallback(
+    (pageId: string | null): PageVisibility => {
+      const byId = new Map(pagesRef.current.map((p) => [p.id, p]));
+      let cur = pageId ? byId.get(pageId) : undefined;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        if (cur.visibility === "private") return "private";
+        if (cur.visibility === "restricted") return "restricted";
+        cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+      }
+      return "workspace";
+    },
+    [],
+  );
+  const uploadLocalFile = useCallback(
+    async (file: Blob, pageId: string | null): Promise<string> => {
+      if (!localRecordStore || !workspace) {
+        throw new Error("本地存储未就绪");
+      }
+      const result = await uploadLocalAttachment(
+        localRecordStore,
+        workspace.id,
+        file,
+        effectiveVisibility(pageId),
+      );
+      if (result.pending) {
+        showToast("图床上传失败，图片已存本地待同步（设置→图床可重试）");
+      } else if (result.diverted) {
+        showToast("私有/受限页（或非图片）不走外链，已分流本地/S3");
+      }
+      return result.ref;
+    },
+    [workspace, effectiveVisibility], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
   const toggleFavorite = (id: string) => {
     setFavorites((prev) => {
       const next = new Set(prev);
@@ -629,7 +748,16 @@ function MainApp() {
           0.82,
         );
       } else {
-        void setPageCover(canvas.toDataURL("image/jpeg", 0.82));
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) return;
+            void uploadLocalFile(blob, selectedId)
+              .then((ref) => setPageCover(ref))
+              .catch(() => showToast("封面保存失败，换一张试试"));
+          },
+          "image/jpeg",
+          0.82,
+        );
       }
     };
     img.onerror = () => {
@@ -744,16 +872,20 @@ function MainApp() {
 
   useEffect(() => {
     const cover = pages.find((p) => p.id === selectedId)?.cover;
-    if (!cover?.startsWith("attachment:") || !linkedStorage) {
+    if (!cover?.startsWith("attachment:")) {
       setResolvedCover(null);
       return;
     }
     let cancelled = false;
-    void linkedStorage.api
-      .resolveAttachment(cover.slice("attachment:".length))
-      .then((url) => {
-        if (!cancelled) setResolvedCover(url);
-      });
+    const id = cover.slice("attachment:".length);
+    const resolve = linkedStorage
+      ? linkedStorage.api.resolveAttachment(id)
+      : localRecordStore
+        ? resolveDisplayUrl(localRecordStore, id)
+        : Promise.resolve(null);
+    void resolve.then((url) => {
+      if (!cancelled) setResolvedCover(url);
+    });
     return () => {
       cancelled = true;
     };
@@ -894,8 +1026,16 @@ function MainApp() {
         .filter((p) => p.deletedAt === null && p.parentId === null && p.kind !== "row")
         .sort((a, b) => a.sortOrder - b.sortOrder)[0];
       if (first) setSelectedId(first.id);
+      // 图床待同步补传（单机）：后台跑，不阻塞首屏
+      if (localRecordStore) {
+        void retryPendingUploads(localRecordStore)
+          .then((r) => {
+            if (r.done > 0) showToast(`图床待同步已补传 ${r.done} 张`);
+          })
+          .catch((e) => logDegraded("图床待同步补传失败", e));
+      }
     })();
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const reloadPagesRef = useRef<() => Promise<void>>(async () => {});
   /* M2b 元数据事件：他人改页面树/数据库 → 重拉；重连 → 重放离线队列+全量镜像 */
@@ -1576,7 +1716,11 @@ function MainApp() {
     if (!selected) return;
     await flushDoc();
     const { exportPage } = await import("./io/transfer");
-    await exportPage(storage, selected, pages, format);
+    await exportPage(storage, selected, pages, format, {
+      expandExternalUrl: localRecordStore
+        ? (id) => expandableUrl(localRecordStore, id)
+        : undefined,
+    });
     showToast(`已导出「${selected.title || "无标题"}.${format}」`);
   };
 
@@ -1603,7 +1747,15 @@ function MainApp() {
     await flushDoc();
     const { exportWorkspace, downloadBlob } = await import("./io/transfer");
     const { blob, filename, pageCount, attachmentsPackaged, attachmentFailures } =
-      await exportWorkspace(storage, workspace.name, pages);
+      await exportWorkspace(storage, workspace.name, pages, {
+        keepExternal: loadImgHostSettings().exportKeepExternal,
+        attachmentBytes: localRecordStore
+          ? (id) => getAttachmentBytes(localRecordStore, id)
+          : undefined,
+        expandExternalUrl: localRecordStore
+          ? (id) => expandableUrl(localRecordStore, id)
+          : undefined,
+      });
     downloadBlob(blob, filename);
     showToast(
       attachmentFailures.length
@@ -2501,6 +2653,13 @@ function MainApp() {
                   onMutate={() => void reloadPages()}
                   showToast={showToast}
                   refreshKey={dbRefreshKey}
+                  resolveCover={
+                    localRecordStore
+                      ? (id) => resolveDisplayUrl(localRecordStore, id)
+                      : linkedStorage
+                        ? (id) => linkedStorage.api.resolveAttachment(id)
+                        : undefined
+                  }
                 />
                 </Suspense>
               ) : (
@@ -2721,6 +2880,16 @@ function MainApp() {
                 uploadFile={
                   linkedStorage
                     ? (file) => linkedStorage.api.uploadAttachment(file)
+                    : (file) => uploadLocalFile(file, selected.id)
+                }
+                resolveAttachment={
+                  localRecordStore
+                    ? (id) => resolveDisplayUrl(localRecordStore, id)
+                    : undefined
+                }
+                resolveAttachmentLocal={
+                  localRecordStore
+                    ? (id) => resolveLocalUrl(localRecordStore, id)
                     : undefined
                 }
                 onEditorReady={setEditorApi}
@@ -3104,12 +3273,7 @@ function MainApp() {
           currentPageId={selected.id}
           uploadImage={async (file) => {
             if (linkedStorage) return linkedStorage.api.uploadAttachment(file);
-            return new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(reader.result as string);
-              reader.onerror = () => reject(new Error("read failed"));
-              reader.readAsDataURL(file);
-            });
+            return uploadLocalFile(file, selected.id);
           }}
           toast={showToast}
         />

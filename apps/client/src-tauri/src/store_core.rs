@@ -332,6 +332,24 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate v9: {e}"))?;
     }
+    if version < 10 {
+        conn.execute_batch(
+            "BEGIN;
+             -- 图床二期：单机附件后端字段（与服务端 013 同形）；
+             -- has_local_bytes=0 表示纯外置（字节只在 S3/图床，本机无副本）
+             ALTER TABLE attachments ADD COLUMN backend TEXT NOT NULL DEFAULT 'local';
+             ALTER TABLE attachments ADD COLUMN object_key TEXT;
+             ALTER TABLE attachments ADD COLUMN external_url TEXT;
+             ALTER TABLE attachments ADD COLUMN profile_id TEXT;
+             ALTER TABLE attachments ADD COLUMN sync_state TEXT NOT NULL DEFAULT 'synced';
+             ALTER TABLE attachments ADD COLUMN pending_profile_id TEXT;
+             ALTER TABLE attachments ADD COLUMN last_error TEXT;
+             ALTER TABLE attachments ADD COLUMN has_local_bytes INTEGER NOT NULL DEFAULT 1;
+             PRAGMA user_version = 10;
+             COMMIT;",
+        )
+        .map_err(|e| format!("migrate v10: {e}"))?;
+    }
     Ok(())
 }
 

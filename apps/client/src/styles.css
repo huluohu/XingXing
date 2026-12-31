@@ -6849,6 +6849,7 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   border: 1px solid var(--xx-border-strong);
   border-radius: var(--xx-radius);
   background: #fff;
+}
 
 /* ---------- 存储管理面板（性能专项第2段C） ---------- */
 .storage-total {
@@ -6884,4 +6885,99 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
 .primary-btn.danger { background: var(--xx-cinnabar); }
 @media (max-width: 560px) {
   .storage-cat { grid-template-columns: 92px 1fr 96px; gap: 7px; }
+}
+
+/* ---------- 图床面板（图床二期） ---------- */
+.modal.settings-modal-wide { max-width: 760px; width: min(760px, 100%); }
+.imghost-pane .share-label-row { margin-top: 16px; gap: 12px; min-height: 32px; }
+.imghost-cred-note, .imghost-warn {
+  display: flex; gap: 6px; align-items: flex-start;
+}
+.imghost-cred-note svg, .imghost-warn svg { flex: none; margin-top: 3px; }
+.imghost-warn { color: var(--xx-cinnabar); }
+.imghost-select {
+  height: 32px; padding: 0 8px; border-radius: 8px; font-size: 13px;
+  border: 1px solid var(--xx-border-strong); background: var(--xx-bg-input);
+  color: var(--xx-ink); max-width: 280px;
+}
+.imghost-ack {
+  border: 1px solid var(--xx-cinnabar); border-radius: var(--xx-radius-lg);
+  padding: 12px 14px; margin: 10px 0; background: var(--xx-hover);
+  font-size: 13.5px; line-height: 1.65; color: var(--xx-ink);
+}
+.imghost-ack p { margin: 0 0 10px; display: flex; gap: 7px; align-items: flex-start; }
+.imghost-ack p svg { flex: none; margin-top: 3px; color: var(--xx-cinnabar); }
+.imghost-add-row { display: inline-flex; gap: 6px; }
+.imghost-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.imghost-card {
+  display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap;
+  border: 1px solid var(--xx-border); border-radius: var(--xx-radius-lg);
+  padding: 12px 14px; background: var(--xx-bg-panel);
+}
+.imghost-card.is-default { border-color: var(--xx-cinnabar); }
+.imghost-card-icon {
+  width: 36px; height: 36px; border-radius: 10px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--xx-bg-tile); color: var(--xx-ink-soft);
+}
+.imghost-card-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.imghost-card-name {
+  font-size: 14px; font-weight: 600; color: var(--xx-ink);
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+}
+.imghost-badge {
+  font-style: normal; font-size: 11px; font-weight: 600;
+  color: #fff; background: var(--xx-cinnabar);
+  padding: 1px 7px; border-radius: 999px;
+}
+.imghost-badge.subtle {
+  color: var(--xx-ink-soft); background: var(--xx-bg-tile); font-weight: 500;
+}
+.imghost-card-sub {
+  font-size: 12.5px; color: var(--xx-ink-faint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.imghost-card-actions { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.imghost-test-result {
+  display: flex; gap: 5px; align-items: flex-start;
+  font-size: 12.5px; line-height: 1.55; margin-top: 2px;
+}
+.imghost-test-result svg { flex: none; margin-top: 2px; }
+.imghost-test-result.ok { color: #2e7d4f; }
+.imghost-test-result.bad { color: var(--xx-cinnabar); }
+.imghost-form {
+  border: 1px solid var(--xx-border-strong); border-radius: var(--xx-radius-lg);
+  padding: 14px; margin-top: 12px; background: var(--xx-bg-panel);
+}
+.imghost-form-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 14px; font-weight: 650; color: var(--xx-ink); margin-bottom: 12px;
+}
+.imghost-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px;
+}
+.imghost-field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--xx-ink-soft); }
+.imghost-field.wide { grid-column: 1 / -1; }
+.imghost-field input, .imghost-field textarea, .imghost-field select {
+  padding: 8px 10px; border: 1px solid var(--xx-border-strong);
+  border-radius: 8px; background: var(--xx-bg-input); color: var(--xx-ink);
+  font-size: 13.5px; font-family: inherit; resize: vertical;
+}
+.imghost-field input:focus, .imghost-field textarea:focus {
+  outline: 2px solid var(--xx-selected-hover); border-color: var(--xx-ink-faint);
+}
+.imghost-field small { color: var(--xx-ink-faint); line-height: 1.5; }
+.imghost-actions {
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px;
+}
+.imghost-report {
+  border: 1px solid var(--xx-border); border-radius: var(--xx-radius);
+  padding: 10px 12px; margin-top: 10px; font-size: 13px; color: var(--xx-ink-soft);
+}
+.imghost-report p { margin: 0; }
+.imghost-report ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.6; }
+@media (max-width: 640px) {
+  .imghost-grid { grid-template-columns: 1fr; }
+  .imghost-card { flex-wrap: wrap; }
+  .imghost-card-actions { width: 100%; justify-content: flex-start; }
 }
