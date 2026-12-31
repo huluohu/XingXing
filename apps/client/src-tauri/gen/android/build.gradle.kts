@@ -25,6 +25,11 @@ tasks.register("clean").configure {
 // 要求依赖方 compileSdk >= 36；统一所有子项目到 36（与 app 一致）。
 subprojects {
     afterEvaluate {
-        extensions.findByType<com.android.build.gradle.BaseExtension>()?.compileSdk = 36
+        extensions.findByName("android")?.let { ext ->
+            runCatching {
+                ext.javaClass.getMethod("setCompileSdk", Integer::class.java)
+                    .invoke(ext, 36)
+            }
+        }
     }
 }
