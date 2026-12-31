@@ -842,8 +842,13 @@ function MainApp() {
       showToast(humanizeError(e, "评论操作失败"));
     }
   };
-  /** 面板块引用点击：滚动定位 + 高亮闪烁原文块。 */
+  /** 面板块引用点击：滚动定位 + 高亮闪烁原文块。
+   *  大页分段模式下目标段可能未挂载，先派发定位事件让分段编辑器
+   *  挂载目标段再滚动；无人接管才走 DOM 直查/报已删除。 */
   const locateBlock = (blockId: string) => {
+    const detail: { blockId: string; handled?: boolean } = { blockId };
+    window.dispatchEvent(new CustomEvent("xx-locate-block", { detail }));
+    if (detail.handled) return;
     const el = document.querySelector<HTMLElement>(`[data-id="${blockId}"]`);
     if (!el) {
       showToast("原块已删除");
@@ -945,6 +950,8 @@ function MainApp() {
 
   const saveTimer = useRef<number | null>(null);
   const pendingDoc = useRef<{ pageId: string; content: unknown } | null>(null);
+  /* 大页输入时 docContent/字数统计的 trailing 同步计时器（见 handleDocChange） */
+  const docSyncTimer = useRef<number | null>(null);
   const titleTimer = useRef<number | null>(null);
   const pendingTitle = useRef<{ pageId: string; title: string } | null>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
@@ -1216,11 +1223,37 @@ function MainApp() {
     (content: unknown) => {
       if (!selectedId) return;
       pendingDoc.current = { pageId: selectedId, content };
-      setDocContent(content);
-      setPageStats({ ...computeStats(content), docUpdatedAt: Date.now() });
+      /* 大页（>2000 顶层块）每键同步 docContent 会让整 App 重渲染 +
+         全文统计/块 id 集合重算，输入延迟随页大小线性恶化。pendingDoc
+         与保存防抖照常每键更新（数据链不变），docContent/统计改为
+         停键后 trailing 同步；切页后旧计时器以 pageId 守卫
+         作废，绝不把旧页内容写进新页状态。 */
+      const isLargeDoc = Array.isArray(content) && content.length > 2000;
+      if (isLargeDoc) {
+        const pageId = selectedId;
+        if (docSyncTimer.current) window.clearTimeout(docSyncTimer.current);
+        docSyncTimer.current = window.setTimeout(() => {
+          docSyncTimer.current = null;
+          if (selectedIdRef.current !== pageId) return;
+          const latest = pendingDoc.current?.pageId === pageId
+            ? pendingDoc.current.content
+            : content;
+          setDocContent(latest);
+          setPageStats({ ...computeStats(latest), docUpdatedAt: Date.now() });
+        }, 1600);
+      } else {
+        setDocContent(content);
+        setPageStats({ ...computeStats(content), docUpdatedAt: Date.now() });
+      }
       setSaveState("saving");
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
-      saveTimer.current = window.setTimeout(() => void flushDoc(), 600);
+      /* 大页整页保存（结构化克隆+链接提取+字数）是主线程尖峰，
+         期 B 增量保存根治前先把防抖拉到停键 1.5s，减少与续打
+         碰撞；pendingDoc/切页 flush/关页拦截不变，不丢数据。 */
+      saveTimer.current = window.setTimeout(
+        () => void flushDoc(),
+        isLargeDoc ? 1500 : 600,
+      );
     },
     [selectedId, flushDoc],
   );
@@ -3108,9 +3141,17 @@ function MainApp() {
                     title={h.text}
                     onClick={() => {
                       setActiveHeadingId(h.id);
-                      document
-                        .querySelector(`[data-id="${h.id}"]`)
-                        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                      const detail: { blockId: string; handled?: boolean } = {
+                        blockId: h.id,
+                      };
+                      window.dispatchEvent(
+                        new CustomEvent("xx-locate-block", { detail }),
+                      );
+                      if (!detail.handled) {
+                        document
+                          .querySelector(`[data-id="${h.id}"]`)
+                          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                      }
                     }}
                   >
                     {h.text}

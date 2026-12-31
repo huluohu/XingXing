@@ -58,6 +58,8 @@ export interface ScrollMetrics {
   viewportH: number;
   /** 锚点元素顶部在滚动内容坐标系中的位置（scrollTop 坐标）。 */
   anchorTop: number;
+  /** 锚点元素宽度（画廊按行虚拟化算列数用；未测为 0）。 */
+  anchorW: number;
 }
 
 /**
@@ -69,6 +71,7 @@ export function useAncestorScroll<T extends HTMLElement>() {
     scrollTop: 0,
     viewportH: 900,
     anchorTop: 0,
+    anchorW: 0,
   });
   const cleanup = useRef<(() => void) | null>(null);
   // callback ref：锚点在数据加载/视图切换后才挂载，挂载时再绑滚动监听
@@ -84,10 +87,20 @@ export function useAncestorScroll<T extends HTMLElement>() {
       raf = 0;
       const a = anchor.getBoundingClientRect();
       const s = scroller.getBoundingClientRect();
-      setMetrics({
-        scrollTop: scroller.scrollTop,
-        viewportH: scroller.clientHeight || 900,
-        anchorTop: a.top - s.top + scroller.scrollTop,
+      setMetrics((prev) => {
+        const next = {
+          scrollTop: scroller.scrollTop,
+          viewportH: scroller.clientHeight || 900,
+          anchorTop: a.top - s.top + scroller.scrollTop,
+          anchorW: anchor.clientWidth,
+        };
+        // 度量未变不触发重渲染（ResizeObserver/滚动连发时省一轮）
+        return prev.scrollTop === next.scrollTop &&
+          prev.viewportH === next.viewportH &&
+          prev.anchorTop === next.anchorTop &&
+          prev.anchorW === next.anchorW
+          ? prev
+          : next;
       });
     };
     const onScroll = () => {
@@ -98,6 +111,7 @@ export function useAncestorScroll<T extends HTMLElement>() {
     window.addEventListener("resize", onScroll);
     const ro = new ResizeObserver(onScroll);
     ro.observe(scroller);
+    ro.observe(anchor);
     cleanup.current = () => {
       scroller.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onScroll);

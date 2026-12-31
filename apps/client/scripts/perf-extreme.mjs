@@ -234,15 +234,27 @@ try {
       const out = {};
       const t0 = Date.now();
       await clickTreePage(ids.bigIds[key]);
+      // 打开口径与 perf-client 一致：首屏可编辑即就绪。大页分段挂载
+      // 后全量块永不进 DOM（段外占位），等全量等于量旧崩点本身；
+      // domBlocks/mountedSegments 一并记录，DOM 有界可核对。
       await page.waitForFunction(
-        (expected) => document.querySelectorAll(".bn-block-outer, [data-node-type='blockOuter']").length >= expected * 0.95,
+        (expected) =>
+          document.querySelectorAll(".bn-block-outer, [data-node-type='blockOuter']").length >= expected * 0.95 ||
+          (document.querySelector("[data-testid='large-page-editor']") &&
+            document.querySelectorAll(".bn-editor [data-content-type]").length > 0),
         n, { timeout: 300000 },
       ).catch(() => {});
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       out.openMs = Date.now() - t0;
       out.domNodes = await page.evaluate(() => document.querySelectorAll("*").length);
+      out.domBlocks = await page.evaluate(
+        () => document.querySelectorAll(".bn-editor [data-content-type]").length,
+      );
+      out.mountedSegments = await page.evaluate(() =>
+        Number(document.querySelector("[data-testid='large-page-editor']")?.dataset.mountedSegments ?? 0),
+      );
       out.heapMB = await page.evaluate(() => performance.memory?.usedJSHeapSize / 1048576);
-      log(`big page ${n} blocks open: ${fmtMs(out.openMs)} DOM=${out.domNodes} heap=${out.heapMB?.toFixed(0)}MB`);
+      log(`big page ${n} blocks open: ${fmtMs(out.openMs)} DOM=${out.domNodes} domBlocks=${out.domBlocks} mountedSegments=${out.mountedSegments} heap=${out.heapMB?.toFixed(0)}MB`);
       const frames = await scrollFrames(".editor-scroll", 40);
       if (frames) {
         out.scroll = show(`big page ${n} scroll frame`, frames);
@@ -433,7 +445,8 @@ try {
     for (const k of ["filter", "sortNum", "sortText", "aggregate"]) {
       out.dataOps[k] = show(`database ${k} (data layer)`, out.dataOps[k]);
     }
-    // 看板 + 画廊打开
+    // 看板 + 画廊打开（等首窗卡片就绪，不再固定 sleep——固定等待
+    // 会把已虚拟化的打开时间垫高到等待时长，量不到真实就绪点）
     for (const view of ["kanban", "gallery"]) {
       const t0 = Date.now();
       const clicked = await page.evaluate((v) => {
@@ -442,11 +455,25 @@ try {
         return Boolean(tab);
       }, view);
       if (!clicked) { log(`database ${view}: tab not found`); continue; }
-      await page.waitForTimeout(500);
+      await page.waitForFunction(
+        (v) =>
+          v === "gallery"
+            ? document.querySelectorAll(".db-gallery-card").length > 0
+            : document.querySelectorAll(".db-kanban .db-card").length > 0,
+        view,
+        { timeout: 120000 },
+      ).catch(() => {});
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       out[`${view}OpenMs`] = Date.now() - t0;
       out[`${view}DomNodes`] = await page.evaluate(() => document.querySelectorAll("*").length);
-      log(`database ${view} open: ${fmtMs(out[`${view}OpenMs`])} DOM=${out[`${view}DomNodes`]}`);
+      out[`${view}DomCards`] = await page.evaluate(
+        (v) =>
+          document.querySelectorAll(
+            v === "gallery" ? ".db-gallery-card" : ".db-kanban .db-card",
+          ).length,
+        view,
+      );
+      log(`database ${view} open: ${fmtMs(out[`${view}OpenMs`])} DOM=${out[`${view}DomNodes`]} domCards=${out[`${view}DomCards`]}`);
       await page.evaluate(() => document.querySelector(".db-view-tab[data-view-type='table']")?.click());
       await page.waitForTimeout(300);
     }

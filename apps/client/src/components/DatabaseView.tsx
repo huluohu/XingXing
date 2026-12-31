@@ -548,8 +548,11 @@ export default function DatabaseView({
   /* ---------- 虚拟滚动（表格行/看板卡片只渲染视口内） ---------- */
   const tableScroll = useAncestorScroll<HTMLDivElement>();
   const kanbanScroll = useAncestorScroll<HTMLDivElement>();
+  const galleryScroll = useAncestorScroll<HTMLDivElement>();
   const rowHeights = useMeasuredHeights(37);
   const cardHeights = useMeasuredHeights(92);
+  /* 画廊行高估算：封面 120 + 正文约 72 + 行距 16（实测回填校正） */
+  const galleryRowHeights = useMeasuredHeights(208);
 
   /* ---------- 行操作 ---------- */
 
@@ -1600,63 +1603,124 @@ export default function DatabaseView({
     );
   };
 
-  const renderGallery = () => (
-    <div className="db-gallery" data-testid="gallery-view">
-      {displayRows.map((row) => {
-        const cover = row.page.cover;
-        const coverCss =
-          cover?.startsWith("preset:")
-            ? COVER_CSS[cover.slice(7)]
-            : cover && !cover.startsWith("attachment:")
-              ? undefined
-              : undefined;
-        return (
-          <article
-            key={row.page.id}
-            className="db-gallery-card"
-            data-card-id={row.page.id}
-            onClick={() => onOpenRow(row.page.id)}
-          >
+  const renderGalleryCard = (row: DatabaseRow) => {
+    const cover = row.page.cover;
+    const coverCss = cover?.startsWith("preset:")
+      ? COVER_CSS[cover.slice(7)]
+      : undefined;
+    /* 图床封面：attachment:<id> 经 resolveCover 解析为可显示 URL；
+       与 data: 封面同走懒加载 img（虚拟化只挂视口行） */
+    const coverImg = cover?.startsWith("data:")
+      ? cover
+      : cover?.startsWith("attachment:")
+        ? resolvedCovers.get(cover.slice("attachment:".length))
+        : undefined;
+    return (
+      <article
+        key={row.page.id}
+        className="db-gallery-card"
+        data-card-id={row.page.id}
+        onClick={() => onOpenRow(row.page.id)}
+      >
+        <div
+          className="db-gallery-cover"
+          style={coverCss ? { background: coverCss } : undefined}
+        >
+          {coverImg ? (
+            /* 封面懒加载：虚拟化只挂视口行，img 再加 loading=lazy 双保险 */
+            <img
+              className="db-gallery-cover-img"
+              src={coverImg}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+            />
+          ) : (
+            !cover && (
+              <span className="db-gallery-cover-icon">
+                {row.page.icon ?? <FileText size={26} strokeWidth={1.4} />}
+              </span>
+            )
+          )}
+        </div>
+        <div className="db-gallery-body">
+          <div className="db-card-title">
+            <span className="db-title-icon">
+              {row.page.icon ?? <FileText size={15} strokeWidth={1.7} />}
+            </span>
+            <span>{row.page.title || "无标题"}</span>
+          </div>
+          {renderCardProps(row)}
+        </div>
+      </article>
+    );
+  };
+
+  /* 画廊按行虚拟化（与表格/看板同一套 virtual.ts）：每行 N 卡，
+     N 由容器宽与最小卡宽算（与原 CSS auto-fill minmax 同口径），
+     行高实测回填，上下占位撑总高。5000 卡 DOM 降到视口量级。
+     「新建」是最后一格，参与分行（滚到底可见）。 */
+  const renderGallery = () => {
+    const m = galleryScroll.metrics;
+    const mobile = window.innerWidth <= 720;
+    const gap = mobile ? 10 : 16;
+    const minCard = mobile ? 150 : 220;
+    const width = m.anchorW > 0 ? m.anchorW : minCard * 3 + gap * 2;
+    const cols = Math.max(1, Math.floor((width + gap) / (minCard + gap)));
+    const cells: (DatabaseRow | null)[] = [...displayRows, null];
+    const rowCount = Math.ceil(cells.length / cols);
+    const rowKeys = Array.from({ length: rowCount }, (_, i) => `g${cols}-${i}`);
+    const win = measuredWindow(
+      rowKeys,
+      (key) => galleryRowHeights.heightOf(key),
+      m.scrollTop - m.anchorTop,
+      m.viewportH,
+    );
+    return (
+      <div
+        className="db-gallery"
+        data-testid="gallery-view"
+        data-total-cards={displayRows.length}
+        ref={galleryScroll.anchorRef}
+      >
+        {win.topPad > 0 && <div style={{ height: win.topPad }} aria-hidden="true" />}
+        {rowKeys.slice(win.start, win.end).map((key, ri) => {
+          const rowIndex = win.start + ri;
+          const rowCells = cells.slice(rowIndex * cols, rowIndex * cols + cols);
+          return (
             <div
-              className="db-gallery-cover"
-              style={
-                coverCss
-                  ? { background: coverCss }
-                  : cover && cover.startsWith("data:")
-                    ? { backgroundImage: `url(${cover})`, backgroundSize: "cover", backgroundPosition: "center" }
-                    : cover?.startsWith("attachment:") &&
-                        resolvedCovers.get(cover.slice("attachment:".length))
-                      ? {
-                          backgroundImage: `url(${resolvedCovers.get(cover.slice("attachment:".length))})`,
-                          backgroundSize: "cover",
-                          backgroundPosition: "center",
-                        }
-                      : undefined
-              }
+              key={key}
+              ref={galleryRowHeights.measure(key)}
+              className="db-gallery-row"
+              style={{
+                gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                gap,
+                paddingBottom: gap,
+              }}
             >
-              {!cover && (
-                <span className="db-gallery-cover-icon">
-                  {row.page.icon ?? <FileText size={26} strokeWidth={1.4} />}
-                </span>
+              {rowCells.map((row) =>
+                row ? (
+                  renderGalleryCard(row)
+                ) : (
+                  <button
+                    key="__new__"
+                    className="db-gallery-new"
+                    onClick={() => void addRow()}
+                  >
+                    <Plus size={18} strokeWidth={1.8} /> 新建
+                  </button>
+                ),
               )}
             </div>
-            <div className="db-gallery-body">
-              <div className="db-card-title">
-                <span className="db-title-icon">
-                  {row.page.icon ?? <FileText size={15} strokeWidth={1.7} />}
-                </span>
-                <span>{row.page.title || "无标题"}</span>
-              </div>
-              {renderCardProps(row)}
-            </div>
-          </article>
-        );
-      })}
-      <button className="db-gallery-new" onClick={() => void addRow()}>
-        <Plus size={18} strokeWidth={1.8} /> 新建
-      </button>
-    </div>
-  );
+          );
+        })}
+        {win.bottomPad > 0 && (
+          <div style={{ height: win.bottomPad }} aria-hidden="true" />
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="db-view" data-testid="database-view">

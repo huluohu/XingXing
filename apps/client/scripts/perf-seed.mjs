@@ -249,13 +249,17 @@ export function databaseDef(dbPageId) {
     id: "perf-view-kanban", name: "看板", type: "kanban",
     filters: [], sorts: [], groupBy: PROP.status, datePropertyId: null, hidden: [],
   };
+  const galleryView = {
+    id: "perf-view-gallery", name: "画廊", type: "gallery",
+    filters: [], sorts: [], groupBy: null, datePropertyId: null, hidden: [],
+  };
   return {
     pageId: dbPageId,
     titleWidth: 280,
     filters: [],
     sorts: [],
     groupBy: null,
-    views: [tableView, kanbanView],
+    views: [tableView, kanbanView, galleryView],
     activeViewId: tableView.id,
     properties: [
       {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FormattingToolbar,
   FormattingToolbarController,
@@ -36,6 +36,20 @@ import {
   type AiAnchor,
   type AiSession,
 } from "./AiAssist";
+import {
+  estimateSegmentHeight,
+  fingerprintBlocks,
+  hasHeadingBlock,
+  headingsOf,
+  isLargePage,
+  mergeSegments,
+  segmentIndexOfBlock,
+  splitSegments,
+  type BlockLike,
+  type Heading,
+  type Segment,
+} from "./largePage";
+import { useAncestorScroll } from "./virtual";
 
 interface Props {
   pageId: string;
@@ -73,6 +87,14 @@ interface Props {
   onBlockComment?: (blockId: string, quote: string) => void;
   /** 各块未解决评论线程数（块右侧常驻标记）。 */
   blockCommentCounts?: Record<string, number>;
+  /** 内部：大页分段模式下段编辑器置 true——版本恢复事件由分段
+   *  容器统一重切段处理，段实例若各自 replaceBlocks(整页) 会把
+   *  整页灌进每一段，绝不能监听。 */
+  disableRestoreEvent?: boolean;
+  /** 内部：大页分段模式下只有光标段挂工具栏/建议菜单控制器，
+   *  其余段只渲染正文——段挂载尖峰主要来自这些 Mantine 组件，
+   *  点击/聚焦进段时光标段切换、控制器随之挂上。 */
+  active?: boolean;
 }
 
 /** 移动工具栏用到的编辑器子集（避免把 BlockNote 全类型泄到 App）。 */
@@ -153,6 +175,8 @@ function EditorPaneInner({
   onBlockComment,
   blockCommentCounts,
   editable = true,
+  disableRestoreEvent = false,
+  active = true,
 }: Props) {
   /* 双链菜单读最新页面列表（SuggestionMenuController 可能缓存 getItems 闭包，
      pages prop 更新后菜单仍拿旧列表——CI 实测菜单缺目标页/含当前页） */
@@ -225,6 +249,7 @@ function EditorPaneInner({
 
   /* 版本恢复（联机）：replaceBlocks 是 CRDT 操作，会同步到其他端 */
   useEffect(() => {
+    if (disableRestoreEvent) return;
     const onRestore = (e: Event) => {
       const detail = (e as CustomEvent).detail as {
         pageId: string;
@@ -238,7 +263,7 @@ function EditorPaneInner({
     };
     window.addEventListener("xx-restore-doc", onRestore);
     return () => window.removeEventListener("xx-restore-doc", onRestore);
-  }, [editor, pageId]);
+  }, [editor, pageId, disableRestoreEvent]);
   const first = useRef(true);
   /* updateBlock 只改 props 时 BlockNoteView onChange 不触发（实测语言切换不落库），
      显式通知父级保存；公式/Mermaid 块经自定义事件走同一路。 */
@@ -1023,11 +1048,21 @@ function EditorPaneInner({
       }));
   };
 
+  /* 双链上下文 memo：pages 可达万级，每次渲染重建 Map 会让每键
+     输入都付 O(页数)（大页分段后段编辑器每键重渲染实测放大） */
+  const onNavigateRef = useRef(onNavigate);
+  onNavigateRef.current = onNavigate;
+  const linkContext = useMemo(
+    () => ({
+      pages: new Map(pages.map((p) => [p.id, p])),
+      onNavigate: (id: string) => onNavigateRef.current(id),
+    }),
+    [pages],
+  );
+
   return (
     <div data-testid="editor" ref={wrapRef}>
-      <PageLinkContext.Provider
-        value={{ pages: new Map(pages.map((p) => [p.id, p])), onNavigate }}
-      >
+      <PageLinkContext.Provider value={linkContext}>
       <BlockNoteView
         editor={editor}
         editable={editable}
@@ -1042,6 +1077,8 @@ function EditorPaneInner({
           emitHeadings();
         }}
       >
+        {active && (
+          <>
         <FormattingToolbarController
           formattingToolbar={() => (
             <FormattingToolbar>
@@ -1143,6 +1180,8 @@ function EditorPaneInner({
           triggerCharacter="@"
           getItems={getPageLinkItems}
         />
+          </>
+        )}
       </BlockNoteView>
       {aiSession && aiCfg.enabled && (
         <AiAssistPanel
@@ -1218,11 +1257,592 @@ function EditorPaneInner({
   );
 }
 
+/* ================= 大页分段挂载（性能优化一期 §1.1 期 A） =================
+   >2000 块且非联机时进入：正文按顶层块切段（约 200 块/段），只挂载
+   视口 ±2 段的真实 BlockNote 实例 + 光标段常驻，段外等高占位
+   （估算 + 实测回填缓存）。canonical 正文 = 段数组顺序拼接，编辑只
+   改段内块列表、段边界不漂移，合并无损。跨段选择/拖拽/撤销降级为
+   段内并明示；联机/Yjs 大页不分段（见默认导出处的降级横幅），
+   不拿 CRDT 文档冒险。 */
+
+const noopHeadings = () => {};
+
+interface SegmentEditorProps {
+  segmentKey: string;
+  active: boolean;
+  epoch: number;
+  initialBlocks: BlockLike[];
+  pageId: string;
+  pages: LinkablePage[];
+  dark?: boolean;
+  editable: boolean;
+  blockCommentCounts?: Record<string, number>;
+  onNavigate: (pageId: string) => void;
+  onBlockComment?: Props["onBlockComment"];
+  onOpenAiSettings?: () => void;
+  uploadFile?: Props["uploadFile"];
+  onSegmentChange: (key: string, content: unknown) => void;
+  onActivate: (key: string) => void;
+  onMeasure: (key: string, height: number) => void;
+  registerApi: (key: string, api: MobileEditorApi | null) => void;
+}
+
+/* memo 比较刻意忽略 initialBlocks：段挂载后以编辑器内部文档为准，
+   canonical 块列表每次编辑都换引用，若因此重渲染段编辑器，
+   每键都会重绘 200 块。段卸载再挂载时读最新 canonical。 */
+const SegmentEditor = memo(
+  function SegmentEditor(p: SegmentEditorProps) {
+    const [initial] = useState(() => p.initialBlocks);
+    const divRef = useRef<HTMLDivElement | null>(null);
+    const measureRef = useRef(p.onMeasure);
+    measureRef.current = p.onMeasure;
+    useEffect(() => {
+      const el = divRef.current;
+      if (!el) return;
+      const report = () => {
+        const h = el.getBoundingClientRect().height;
+        if (h > 0) measureRef.current(p.segmentKey, h);
+      };
+      report();
+      const ro = new ResizeObserver(report);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, [p.segmentKey, p.epoch]);
+    return (
+      <div
+        ref={divRef}
+        className="xx-segment"
+        data-segment={p.segmentKey}
+        onFocusCapture={() => p.onActivate(p.segmentKey)}
+        onPointerDownCapture={() => p.onActivate(p.segmentKey)}
+      >
+        <EditorPaneInner
+          pageId={p.pageId}
+          pages={p.pages}
+          onNavigate={p.onNavigate}
+          dark={p.dark}
+          initialContent={initial}
+          onChange={(content) => p.onSegmentChange(p.segmentKey, content)}
+          onHeadings={noopHeadings}
+          collab={null}
+          uploadFile={p.uploadFile}
+          onEditorReady={(api) => p.registerApi(p.segmentKey, api)}
+          onOpenAiSettings={p.onOpenAiSettings}
+          editable={p.editable}
+          onBlockComment={p.onBlockComment}
+          blockCommentCounts={p.blockCommentCounts}
+          disableRestoreEvent
+          active={p.active}
+        />
+      </div>
+    );
+  },
+  (prev, next) =>
+    prev.segmentKey === next.segmentKey &&
+    prev.active === next.active &&
+    prev.epoch === next.epoch &&
+    prev.pageId === next.pageId &&
+    prev.pages === next.pages &&
+    prev.dark === next.dark &&
+    prev.editable === next.editable &&
+    prev.blockCommentCounts === next.blockCommentCounts,
+);
+
+function SegmentedEditor(props: Props) {
+  const segmentsRef = useRef<Segment[]>(splitSegments(props.initialContent));
+  const heightsRef = useRef(new Map<string, number>());
+  const estimatesRef = useRef(new Map<string, number>());
+  const fingerprintsRef = useRef(new Map<string, string>());
+  const headingsCacheRef = useRef(new Map<string, Heading[]>());
+  const apisRef = useRef(new Map<string, MobileEditorApi>());
+  const [epoch, setEpoch] = useState(0);
+  /* ±2 段延迟挂载集合：视口±1 与光标段立即挂，±2 等 idle 再挂，
+     滚动帧不付段编辑器挂载尖峰；快速滚到时它进入±1 立即挂。 */
+  const [deferredKeys, setDeferredKeys] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const [cursorKey, setCursorKey] = useState("seg-0");
+  const cursorKeyRef = useRef(cursorKey);
+  cursorKeyRef.current = cursorKey;
+  const [notice, setNotice] = useState<string | null>(null);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [, setVersion] = useState(0);
+  const versionRaf = useRef(0);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const { anchorRef, metrics } = useAncestorScroll<HTMLDivElement>();
+  const metricsRef = useRef(metrics);
+  metricsRef.current = metrics;
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const dragSourceRef = useRef<string | null>(null);
+
+  const bumpVersion = useCallback(() => {
+    if (versionRaf.current) return;
+    versionRaf.current = requestAnimationFrame(() => {
+      versionRaf.current = 0;
+      setVersion((v) => v + 1);
+    });
+  }, []);
+  useEffect(
+    () => () => {
+      if (versionRaf.current) cancelAnimationFrame(versionRaf.current);
+    },
+    [],
+  );
+
+  const heightOf = useCallback((segment: Segment): number => {
+    const measured = heightsRef.current.get(segment.key);
+    if (measured !== undefined) return measured;
+    let est = estimatesRef.current.get(segment.key);
+    if (est === undefined) {
+      est = estimateSegmentHeight(segment);
+      estimatesRef.current.set(segment.key, est);
+    }
+    return est;
+  }, []);
+
+  const emitHeadings = useCallback(() => {
+    const all: Heading[] = [];
+    for (const s of segmentsRef.current) {
+      let h = headingsCacheRef.current.get(s.key);
+      if (!h) {
+        h = headingsOf(s.blocks);
+        headingsCacheRef.current.set(s.key, h);
+      }
+      all.push(...h);
+    }
+    propsRef.current.onHeadings(all);
+  }, []);
+
+  useEffect(() => {
+    emitHeadings();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* 段实测高度回填 + 锚点校正：视口上方段的高度修正会顶动可见
+     内容，按差值同步修正 scrollTop 保持阅读位置不动。 */
+  const handleMeasure = useCallback(
+    (key: string, height: number) => {
+      const segment = segmentsRef.current.find((s) => s.key === key);
+      if (!segment) return;
+      const old = heightOf(segment);
+      if (Math.abs(old - height) <= 1) {
+        heightsRef.current.set(key, height);
+        return;
+      }
+      let offset = 0;
+      for (const s of segmentsRef.current) {
+        if (s.key === key) break;
+        offset += heightOf(s);
+      }
+      const m = metricsRef.current;
+      const viewTop = m.scrollTop - m.anchorTop;
+      heightsRef.current.set(key, height);
+      if (offset + old <= viewTop + 1) {
+        const scroller =
+          containerRef.current?.closest<HTMLElement>(".editor-scroll");
+        if (scroller) scroller.scrollTop += height - old;
+      }
+      bumpVersion();
+    },
+    [heightOf, bumpVersion],
+  );
+
+  /* 段内容变化：先更新 canonical，再判回声/真编辑。
+     回声（挂载规范化）静默采纳不外发，避免滚动挂载触发整页保存；
+     真编辑外发整页合并结果，走 App 既有防抖保存/失败重试链路，
+     保存失败时 pending 内容就是完整合并稿，不丢段外内容。 */
+  const handleSegmentChange = useCallback(
+    (key: string, content: unknown) => {
+      const segment = segmentsRef.current.find((s) => s.key === key);
+      if (!segment || !Array.isArray(content)) return;
+      const blocks = content as BlockLike[];
+      /* 光标段且焦点在段内 = 用户正在编辑，跳过指纹计算直接外发
+         （指纹只为区分挂载回声/广播事件；此处误判的代价至多多
+         一次保存，不丢数据）。缓存作废，下次非活跃变化时以当前
+         canonical 为基准重算。 */
+      const activeEl = document.activeElement;
+      const isActiveEdit =
+        key === cursorKeyRef.current &&
+        activeEl instanceof HTMLElement &&
+        activeEl.closest("[data-segment]")?.getAttribute("data-segment") ===
+          key;
+      if (isActiveEdit) {
+        segment.blocks = blocks;
+        estimatesRef.current.delete(key);
+        fingerprintsRef.current.delete(key);
+      } else {
+        const prevFp =
+          fingerprintsRef.current.get(key) ?? fingerprintBlocks(segment.blocks);
+        const nextFp = fingerprintBlocks(blocks);
+        segment.blocks = blocks;
+        estimatesRef.current.delete(key);
+        fingerprintsRef.current.set(key, nextFp);
+        if (nextFp === prevFp) return;
+      }
+      if (cursorKeyRef.current !== key) setCursorKey(key);
+      const prevHeadings = headingsCacheRef.current.get(key);
+      /* 段内无标题时跳过大纲重算（每键都走一遍纯浪费） */
+      const mayHaveHeadings =
+        !prevHeadings ||
+        prevHeadings.length > 0 ||
+        hasHeadingBlock(blocks);
+      if (mayHaveHeadings) {
+        const nextHeadings = headingsOf(blocks);
+        headingsCacheRef.current.set(key, nextHeadings);
+        if (
+          !prevHeadings ||
+          JSON.stringify(prevHeadings) !== JSON.stringify(nextHeadings)
+        ) {
+          emitHeadings();
+        }
+      }
+      propsRef.current.onChange(mergeSegments(segmentsRef.current));
+    },
+    [emitHeadings],
+  );
+
+  const handleActivate = useCallback((key: string) => {
+    if (cursorKeyRef.current !== key) setCursorKey(key);
+  }, []);
+
+  /* 移动工具栏 API 跟随光标段；段卸载注销、光标段常驻不丢。 */
+  const registerApi = useCallback(
+    (key: string, api: MobileEditorApi | null) => {
+      if (api) apisRef.current.set(key, api);
+      else apisRef.current.delete(key);
+      if (key === cursorKeyRef.current) {
+        propsRef.current.onEditorReady?.(api);
+      }
+    },
+    [],
+  );
+  useEffect(() => {
+    propsRef.current.onEditorReady?.(
+      apisRef.current.get(cursorKey) ?? null,
+    );
+  }, [cursorKey]);
+  useEffect(
+    () => () => propsRef.current.onEditorReady?.(null),
+    [],
+  );
+
+  /* 版本恢复/日记追加（非联机路径的 xx-restore-doc）：整页重切段，
+     epoch 递增强制段实例重建，缓存全清，外发合并稿保存。 */
+  useEffect(() => {
+    const onRestore = (e: Event) => {
+      const detail = (e as CustomEvent).detail as {
+        pageId: string;
+        content: unknown;
+      };
+      if (detail.pageId !== propsRef.current.pageId) return;
+      if (!Array.isArray(detail.content)) return;
+      segmentsRef.current = splitSegments(detail.content);
+      setDeferredKeys(new Set());
+      heightsRef.current.clear();
+      estimatesRef.current.clear();
+      fingerprintsRef.current.clear();
+      headingsCacheRef.current.clear();
+      setCursorKey("seg-0");
+      setEpoch((v) => v + 1);
+      emitHeadings();
+      propsRef.current.onChange(mergeSegments(segmentsRef.current));
+    };
+    window.addEventListener("xx-restore-doc", onRestore);
+    return () => window.removeEventListener("xx-restore-doc", onRestore);
+  }, [emitHeadings]);
+
+  /* 块定位（大纲/评论引用）：目标段未挂载时先设为光标段常驻挂载，
+     滚到段位置后等块进 DOM 再精确滚动+高亮。detail.handled 回告
+     调用方已接管，避免误报「原块已删除」。 */
+  useEffect(() => {
+    const onLocate = (e: Event) => {
+      const detail = (e as CustomEvent).detail as {
+        blockId: string;
+        handled?: boolean;
+      };
+      const idx = segmentIndexOfBlock(segmentsRef.current, detail.blockId);
+      if (idx < 0) return;
+      detail.handled = true;
+      const segment = segmentsRef.current[idx];
+      setCursorKey(segment.key);
+      let offset = 0;
+      for (let i = 0; i < idx; i++) {
+        offset += heightOf(segmentsRef.current[i]);
+      }
+      const scroller =
+        containerRef.current?.closest<HTMLElement>(".editor-scroll");
+      if (scroller) {
+        scroller.scrollTop =
+          metricsRef.current.anchorTop + offset - 80;
+      }
+      let tries = 0;
+      const seek = () => {
+        const el = containerRef.current?.querySelector<HTMLElement>(
+          `[data-id="${CSS.escape(detail.blockId)}"]`,
+        );
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.classList.add("xx-block-flash");
+          window.setTimeout(() => el.classList.remove("xx-block-flash"), 1800);
+          return;
+        }
+        if (++tries < 20) window.setTimeout(seek, 50);
+      };
+      window.setTimeout(seek, 30);
+    };
+    window.addEventListener("xx-locate-block", onLocate);
+    return () => window.removeEventListener("xx-locate-block", onLocate);
+  }, [heightOf]);
+
+  /* 跨段降级明示：选择跨段时复制/剪切会拿到不完整内容（段外是
+     占位），直接拦下并提示，绝不让用户粘走半截还以为全了；
+     拖拽跨段同理拦下，块留在原段不丢。 */
+  const segmentKeyOfNode = (node: Node | null): string | null => {
+    const el =
+      node instanceof HTMLElement ? node : node?.parentElement ?? null;
+    return el?.closest<HTMLElement>("[data-segment]")?.dataset.segment ?? null;
+  };
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const crossSegmentSelection = (): boolean => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+      const a = segmentKeyOfNode(sel.anchorNode);
+      const b = segmentKeyOfNode(sel.focusNode);
+      return Boolean(a && b && a !== b) ||
+        Boolean(
+          (a && !b && container.contains(sel.focusNode)) ||
+            (b && !a && container.contains(sel.anchorNode)),
+        );
+    };
+    const onCopyCut = (e: ClipboardEvent) => {
+      if (!crossSegmentSelection()) return;
+      e.preventDefault();
+      setNotice(
+        "大页模式下选择以段为界，跨段复制已拦下（段外未挂载，复制会缺内容）。请在段内选择复制，或用搜索定位后分段处理。",
+      );
+    };
+    const onDragStart = (e: DragEvent) => {
+      dragSourceRef.current = segmentKeyOfNode(e.target as Node);
+    };
+    const onDrop = (e: DragEvent) => {
+      const target = segmentKeyOfNode(e.target as Node);
+      const source = dragSourceRef.current;
+      dragSourceRef.current = null;
+      if (source && target !== source) {
+        e.preventDefault();
+        e.stopPropagation();
+        setNotice(
+          "大页模式下拖拽以段为界，跨段拖放已拦下，块仍在原段。用剪切/粘贴在段内搬运，或先把目标段滚到相邻再处理。",
+        );
+      }
+    };
+    container.addEventListener("copy", onCopyCut, true);
+    container.addEventListener("cut", onCopyCut, true);
+    container.addEventListener("dragstart", onDragStart, true);
+    container.addEventListener("drop", onDrop, true);
+    return () => {
+      container.removeEventListener("copy", onCopyCut, true);
+      container.removeEventListener("cut", onCopyCut, true);
+      container.removeEventListener("dragstart", onDragStart, true);
+      container.removeEventListener("drop", onDrop, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(null), 8000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+
+  /* 稳定回调：App 每次渲染都换 inline 箭头函数，若直传段编辑器，
+     memo 失效、每键重绘全部挂载段。经 propsRef 转发保持引用稳定。 */
+  const stableNavigate = useCallback(
+    (id: string) => propsRef.current.onNavigate(id),
+    [],
+  );
+  const stableBlockComment = useCallback(
+    (blockId: string, quote: string) =>
+      propsRef.current.onBlockComment?.(blockId, quote),
+    [],
+  );
+  const stableOpenAiSettings = useCallback(
+    () => propsRef.current.onOpenAiSettings?.(),
+    [],
+  );
+  const stableUpload = useCallback(
+    (file: File) => {
+      const upload = propsRef.current.uploadFile;
+      if (!upload) return Promise.reject(new Error("未配置上传"));
+      return upload(file);
+    },
+    [],
+  );
+
+  const segments = segmentsRef.current;
+  const heights = segments.map(heightOf);
+  const viewTop = metrics.scrollTop - metrics.anchorTop;
+  const viewBottom = viewTop + metrics.viewportH;
+  let firstVisible = segments.length - 1;
+  let lastVisible = 0;
+  {
+    let offset = 0;
+    for (let i = 0; i < segments.length; i++) {
+      const bottom = offset + heights[i];
+      if (bottom > viewTop && offset < viewBottom) {
+        if (i < firstVisible) firstVisible = i;
+        if (i > lastVisible) lastVisible = i;
+      }
+      offset = bottom;
+    }
+    if (lastVisible < firstVisible) {
+      // 视口落在估算总高之外（快速跳转/高度修正中）：挂首尾最近段
+      firstVisible = viewTop <= 0 ? 0 : segments.length - 1;
+      lastVisible = firstVisible;
+    }
+  }
+  const mountFrom = Math.max(0, firstVisible - 2);
+  const mountTo = Math.min(segments.length - 1, lastVisible + 2);
+  const immediateFrom = Math.max(0, firstVisible - 1);
+  const immediateTo = Math.min(segments.length - 1, lastVisible + 1);
+  const cursorIndex = segments.findIndex((s) => s.key === cursorKey);
+  const isMounted = (i: number) =>
+    (i >= immediateFrom && i <= immediateTo) ||
+    i === cursorIndex ||
+    ((i >= mountFrom && i <= mountTo) && deferredKeys.has(segments[i].key));
+  const mountedCount = segments.filter((_, i) => isMounted(i)).length;
+
+  /* ±2 段 idle 挂载：窗口变化后把缺失的延迟段排进空闲回调，
+     400ms 超时兜底（持续滚动时也不无限推迟）。 */
+  const deferredWanted = segments
+    .slice(mountFrom, mountTo + 1)
+    .map((s) => s.key)
+    .filter((k) => !deferredKeys.has(k))
+    .join(",");
+  useEffect(() => {
+    if (!deferredWanted) return;
+    const keys = deferredWanted.split(",");
+    let idleId: number | undefined;
+    let timer: number | undefined;
+    const add = () => {
+      /* 焦点在编辑器内（正在打字）时推迟挂载，尖峰不撞输入 */
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        containerRef.current?.contains(active)
+      ) {
+        timer = window.setTimeout(add, 600);
+        return;
+      }
+      setDeferredKeys((prev) => new Set([...prev, ...keys]));
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      idleId = window.requestIdleCallback(add, { timeout: 400 });
+    } else {
+      timer = window.setTimeout(add, 120);
+    }
+    return () => {
+      if (idleId !== undefined) window.cancelIdleCallback(idleId);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [deferredWanted]);
+
+  return (
+    <>
+      {!bannerDismissed && (
+        <div className="xx-large-banner" data-testid="large-page-banner">
+          <span>
+            大页模式：正文分段挂载以保持流畅，选择、拖拽、撤销以段为界；
+            页内查找请用搜索定位，内容保存不受影响。
+          </span>
+          <button
+            type="button"
+            aria-label="关闭大页模式提示"
+            onClick={() => setBannerDismissed(true)}
+          >
+            知道了
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="xx-large-notice" role="status" data-testid="large-page-notice">
+          {notice}
+        </div>
+      )}
+      <div
+        className="xx-large-page"
+        data-testid="large-page-editor"
+        data-segment-count={segments.length}
+        data-mounted-segments={mountedCount}
+        ref={(el) => {
+          containerRef.current = el;
+          anchorRef(el);
+        }}
+      >
+        {segments.map((segment, i) =>
+          isMounted(i) ? (
+            <SegmentEditor
+              key={`${epoch}-${segment.key}`}
+              segmentKey={segment.key}
+              active={segment.key === cursorKey}
+              epoch={epoch}
+              initialBlocks={segment.blocks}
+              pageId={props.pageId}
+              pages={props.pages}
+              dark={props.dark}
+              editable={props.editable !== false}
+              blockCommentCounts={props.blockCommentCounts}
+              onNavigate={stableNavigate}
+              onBlockComment={
+                props.onBlockComment ? stableBlockComment : undefined
+              }
+              onOpenAiSettings={
+                props.onOpenAiSettings ? stableOpenAiSettings : undefined
+              }
+              uploadFile={props.uploadFile ? stableUpload : undefined}
+              onSegmentChange={handleSegmentChange}
+              onActivate={handleActivate}
+              onMeasure={handleMeasure}
+              registerApi={registerApi}
+            />
+          ) : (
+            <div
+              key={`${epoch}-${segment.key}`}
+              className="xx-segment-placeholder"
+              data-segment-placeholder={segment.key}
+              style={{ height: heights[i] }}
+              aria-hidden="true"
+              onClick={() => setCursorKey(segment.key)}
+            />
+          ),
+        )}
+      </div>
+    </>
+  );
+}
+
 /** Mantine 上下文随编辑器分包加载，首屏主包不含 @mantine/core。 */
 export default function EditorPane(props: Props) {
+  const large = isLargePage(props.initialContent);
   return (
     <MantineProvider defaultColorScheme="light">
-      <EditorPaneInner {...props} />
+      {large && !props.collab ? (
+        <SegmentedEditor {...props} />
+      ) : (
+        <>
+          {large && props.collab && (
+            <div className="xx-large-banner" data-testid="large-page-collab-banner">
+              <span>
+                联机大页暂不分段挂载（协作同步以整页为单位），打开与滚动
+                可能较慢；内容与同步不受影响，单机打开同一页会进入大页模式。
+              </span>
+            </div>
+          )}
+          <EditorPaneInner {...props} />
+        </>
+      )}
     </MantineProvider>
   );
 }

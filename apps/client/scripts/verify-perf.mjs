@@ -67,6 +67,9 @@ try {
     under("数据库 DOM 行数", c.dbDomRows, 80, " 行"); // 实测 35
     under("看板打开", c.dbKanbanMs, 4000); // 实测 620
     under("看板 DOM 卡数", c.dbKanbanDomCards, 80, " 卡"); // 实测 36
+    // 画廊按行虚拟化（性能优化一期 §1.2）：5000 卡全量曾 9.28s/DOM 222918
+    under("画廊打开", c.dbGalleryMs, 4000);
+    under("画廊 DOM 卡数", c.dbGalleryDomCards, 80, " 卡");
     check("客户端量测无阶段失败", !c.errors?.length && !c.fatal,
       JSON.stringify(c.errors ?? c.fatal ?? ""));
   }

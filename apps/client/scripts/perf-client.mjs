@@ -264,8 +264,13 @@ try {
   await stage("big-page-open", async () => {
     const t0 = Date.now();
     await clickTreePage(lay.bigPageId);
+    // 打开口径：首屏可编辑即就绪——小页全块进 DOM，大页（>2000 块）
+    // 分段挂载首段就绪（段外占位），不再等全量 DOM（那正是要治的崩点）
     await page.waitForFunction(
-      (n) => document.querySelectorAll(".bn-editor [data-content-type]").length >= n,
+      (n) =>
+        document.querySelectorAll(".bn-editor [data-content-type]").length >= n ||
+        (document.querySelector("[data-testid='large-page-editor']") &&
+          document.querySelectorAll(".bn-editor [data-content-type]").length > 0),
       BIG,
       { timeout: 240000 },
     );
@@ -273,8 +278,11 @@ try {
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     R.bigPageOpenMs = Date.now() - t0;
     R.bigPageDomNodes = await domNodes();
+    R.bigPageDomBlocks = await page.evaluate(
+      () => document.querySelectorAll(".bn-editor [data-content-type]").length,
+    );
     R.heapBigPageMB = await heapMB();
-    log(`big page (${BIG} blocks) open → all blocks in DOM: ${fmtMs(R.bigPageOpenMs)}, DOM=${R.bigPageDomNodes}, heap=${R.heapBigPageMB?.toFixed(0)}MB`);
+    log(`big page (${BIG} blocks) open → first screen editable: ${fmtMs(R.bigPageOpenMs)}, DOM=${R.bigPageDomNodes}, domBlocks=${R.bigPageDomBlocks}, heap=${R.heapBigPageMB?.toFixed(0)}MB`);
     R.bigPageScroll = await page.evaluate(async () => {
       const el = document.querySelector(".editor-scroll");
       el.scrollTop = 0;
@@ -398,6 +406,25 @@ try {
     R.dbKanbanDomNodes = await domNodes();
     R.dbKanbanDomCards = await page.evaluate(() => document.querySelectorAll(".db-kanban .db-card").length);
     log(`database kanban (${ROWS} cards): ${fmtMs(R.dbKanbanMs)}, DOM cards=${R.dbKanbanDomCards}, DOM=${R.dbKanbanDomNodes}`);
+    await page.click(".db-view-tab[data-view-type='table']");
+    await page.waitForFunction((n) => Number(document.querySelector(".db-table-scroll")?.dataset.totalRows ?? 0) >= n, ROWS, { timeout: 240000 });
+  });
+
+  await stage("database-gallery", async () => {
+    const t0 = Date.now();
+    await page.click(".db-view-tab[data-view-type='gallery']");
+    await page.waitForFunction(
+      (n) =>
+        Number(document.querySelector("[data-testid='gallery-view']")?.dataset.totalCards ?? 0) >= n &&
+        document.querySelectorAll(".db-gallery-card").length > 0,
+      ROWS,
+      { timeout: 240000 },
+    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    R.dbGalleryMs = Date.now() - t0;
+    R.dbGalleryDomNodes = await domNodes();
+    R.dbGalleryDomCards = await page.evaluate(() => document.querySelectorAll(".db-gallery-card").length);
+    log(`database gallery (${ROWS} cards): ${fmtMs(R.dbGalleryMs)}, DOM cards=${R.dbGalleryDomCards}, DOM=${R.dbGalleryDomNodes}`);
     await page.click(".db-view-tab[data-view-type='table']");
     await page.waitForFunction((n) => Number(document.querySelector(".db-table-scroll")?.dataset.totalRows ?? 0) >= n, ROWS, { timeout: 240000 });
   });
