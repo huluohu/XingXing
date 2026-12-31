@@ -28,20 +28,35 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? " — " + detail : ""}`);
 };
 
-const server = spawn(
-  path.join(root, "node_modules/.bin/vite"),
-  ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"],
-  { cwd: path.join(root, "apps/client"), stdio: "ignore", detached: true },
-);
+let server = null;
+let serverLog = "";
+function startServer() {
+  serverLog = "";
+  server = spawn(
+    path.join(root, "node_modules/.bin/vite"),
+    ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"],
+    { cwd: path.join(root, "apps/client"), detached: true },
+  );
+  server.stdout?.on("data", (d) => { serverLog += d; });
+  server.stderr?.on("data", (d) => { serverLog += d; });
+  server.on("error", (e) => { serverLog += String(e); });
+}
 async function waitServer() {
-  for (let i = 0; i < 80; i++) {
-    try {
-      const r = await fetch(BASE);
-      if (r.ok) return;
-    } catch {}
-    await new Promise((r) => setTimeout(r, 500));
+  // CI 曾出现 preview 40s 未起（无日志无从定位）：捕获输出、失败重试一次
+  for (let attempt = 0; attempt < 2; attempt++) {
+    startServer();
+    for (let i = 0; i < 120; i++) {
+      try {
+        const r = await fetch(BASE, { signal: AbortSignal.timeout(2000) });
+        if (r.ok) return;
+      } catch {}
+      if (server.exitCode !== null) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    try { process.kill(-server.pid, "SIGTERM"); } catch {}
+    await new Promise((r) => setTimeout(r, 1000));
   }
-  throw new Error("preview server not up");
+  throw new Error(`preview server not up: ${serverLog.slice(-500)}`);
 }
 
 const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -687,7 +702,7 @@ try {
   }
 } finally {
   if (browser) await browser.close().catch(() => {});
-  try { process.kill(-server.pid, "SIGTERM"); } catch {}
+  try { if (server) process.kill(-server.pid, "SIGTERM"); } catch {}
 }
 const failed = results.filter((r) => !r.ok);
 console.log(`\nverify-large: ${results.length - failed.length}/${results.length} PASS`);
