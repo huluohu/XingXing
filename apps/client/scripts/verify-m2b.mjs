@@ -332,7 +332,8 @@ try {
 
   /* ---------- 解绑：本地继续编辑，服务端数据不删 ---------- */
   await p1.waitForTimeout(2000); // 等镜像/队列落定
-  await p1.click("text=已绑定服务端");
+  await p1.click("[data-testid='nav-foot-more']");
+  await p1.click(".foot-more-menu button:has-text('已绑定服务端')");
   await p1.waitForSelector(".connect-modal");
   await p1.click("text=解绑（本地保留）");
   await p1.waitForFunction(
