@@ -4,12 +4,14 @@ import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { readFileSync } from "node:fs";
 
 const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/workspace/verify-lab/anchor.js");
 const { chromium } = require("playwright");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const shots = path.join(root, "docs/m0-screenshots");
 const BASE = "http://127.0.0.1:4173";
+const APP_VERSION = readFileSync(path.join(root, "apps/client/src/version.ts"), "utf8").match(/APP_VERSION = "([^"]+)"/)[1];
 
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -121,7 +123,7 @@ try {
   const meText = await page.$eval(".mobile-me-sheet", (e) => e.textContent);
   check(
     "我的弹层含主题/安装/关于版本",
-    meText.includes("主题") && meText.includes("安装到桌面") && meText.includes("0.1.0"),
+    meText.includes("主题") && meText.includes("安装到桌面") && meText.includes(APP_VERSION),
   );
   await page.tap(".mobile-me-sheet .icon-btn[aria-label='关闭']");
 
