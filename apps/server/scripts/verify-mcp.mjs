@@ -748,7 +748,8 @@ try {
   page.on("pageerror", (e) => console.log("PAGEERROR", e.message));
   await page.goto(BASE, { waitUntil: "networkidle" });
   await page.waitForSelector(".empty-state img");
-  await page.click("text=连接 / 绑定服务端");
+  await page.click("[data-testid='nav-foot-more']");
+  await page.click(".foot-more-menu button:has-text('连接 / 绑定服务端')");
   await page.waitForSelector(".connect-modal");
   await page.click("text=没有账号？注册");
   await page.fill("[aria-label='邮箱']", "mcp-ui@test.dev");
