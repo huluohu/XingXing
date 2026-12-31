@@ -505,9 +505,13 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     }
 
     const cores = navigator.hardwareConcurrency || 2;
-    const workerCount = alive.length < 2048
-      ? 1
-      : Math.max(1, Math.min(cores - 1, 4));
+    // 空库不建 Worker：建了又立刻 terminate 会让 Worker 脚本
+    // 请求悬挂（networkidle 永不达成，verify-m0 实锤）
+    const workerCount = alive.length === 0
+      ? 0
+      : alive.length < 2048
+        ? 1
+        : Math.max(1, Math.min(cores - 1, 4));
     const workers: Worker[] = [];
     for (let i = 0; i < workerCount; i++) {
       try {
