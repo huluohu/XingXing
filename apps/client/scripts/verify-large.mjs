@@ -327,13 +327,19 @@ try {
     uid(701000 + 2000),
     { timeout: 15000 },
   );
-  await page.waitForTimeout(700);
-  const locateVisible = await page.evaluate((id) => {
-    const el = document.querySelector(`[data-id="${id}"]`);
-    if (!el) return false;
-    const r = el.getBoundingClientRect();
-    return r.bottom > 0 && r.top < window.innerHeight;
-  }, uid(701000 + 2000));
+  const locateVisible = await page
+    .waitForFunction(
+      (id) => {
+        const el = document.querySelector(`[data-id="${id}"]`);
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.bottom > 0 && r.top < window.innerHeight;
+      },
+      uid(701000 + 2000),
+      { timeout: 15000 },
+    )
+    .then(() => true)
+    .catch(() => false);
   check("定位块滚入视口", locateVisible);
   // 切到该段后斜杠菜单可用（只有光标段挂菜单控制器，切换须跟上）
   await page.locator(`[data-id="${uid(701000 + 2000)}"] .bn-block-content`).first().click();
