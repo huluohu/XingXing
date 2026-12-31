@@ -24,7 +24,7 @@ try {
   ({ chromium } = createRequire(anchor)("playwright"));
 }
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const PORT = 4193;
+const PORT = 43193;
 const BASE = `http://127.0.0.1:${PORT}`;
 const SRV_PORT = 33301;
 const SRV = `http://127.0.0.1:${SRV_PORT}`;
@@ -242,8 +242,24 @@ try {
   startPreview();
   if (!(await waitUrl(BASE))) throw new Error("preview not up");
   browser = await chromium.launch();
-  const page = await browser.newPage();
-  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  let page = await browser.newPage();
+  page.on("console", (m) => {
+    if (m.type() === "error") console.log("PAGE CONSOLE", m.text().slice(0, 200));
+  });
+  page.on("pageerror", (e) => console.log("PAGEERROR", String(e).slice(0, 300)));
+  page.on("crash", () => console.log("PAGE CRASH"));
+  try {
+    await page.goto(BASE, { waitUntil: "networkidle", timeout: 60000 });
+  } catch (e) {
+    // 共享 VM 内存紧张时渲染进程偶发崩溃：换新浏览器重试一次
+    if (!String(e).includes("crashed")) throw e;
+    console.log("浏览器渲染崩溃，重启重试一次");
+    await browser.close().catch(() => {});
+    await new Promise((r) => setTimeout(r, 3000));
+    browser = await chromium.launch();
+    page = await browser.newPage();
+    await page.goto(BASE, { waitUntil: "networkidle", timeout: 60000 });
+  }
   await page.waitForFunction(() => Boolean(window.__xxStorage), null, { timeout: 30000 });
   const winRes = await page.evaluate(async () => {
     const s = window.__xxStorage;
@@ -323,7 +339,7 @@ try {
     JSON.stringify(winRes.summary));
 
   // 配额明示 + persist 状态真渲染（设置→存储）
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.reload({ waitUntil: "networkidle", timeout: 60000 });
   await page.waitForSelector(".foot-row:has-text('设置')", { timeout: 30000 });
   await page.click(".foot-row:has-text('设置')");
   await page.waitForSelector("[data-testid='settings-tab-storage']", { timeout: 15000 });
