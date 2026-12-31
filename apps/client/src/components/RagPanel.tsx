@@ -1,6 +1,7 @@
 // 知识库问答面板（P2c RAG）：右侧抽屉，对话流式回答 + 引用来源可跳转。
 // 向量模式（已配置嵌入模型）/ 关键词降级（未配置）明示；索引状态与重建在此。
 // 外部 MCP 工具可开关，调用前按确认模式弹卡片（ToolConfirm 共用）。
+import { humanizeError, logDegraded } from "../errors";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CircleAlert,
@@ -122,7 +123,8 @@ export default function RagPanel(props: {
   const refreshStatus = useCallback(async () => {
     try {
       setStatus(await indexStatus(target));
-    } catch {
+    } catch (e) {
+      logDegraded("知识库索引状态读取失败", e);
       setStatus(null);
     }
   }, [target]);
@@ -161,7 +163,7 @@ export default function RagPanel(props: {
         `索引完成：${r.total} 页（新嵌 ${r.indexed} 页，未变化跳过 ${r.skipped} 页）`,
       );
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     } finally {
       setRebuilding(null);
       void refreshStatus();
@@ -198,7 +200,7 @@ export default function RagPanel(props: {
         try {
           hits = await vectorSearch(cfg, question, target, pagesById, 6);
         } catch (e) {
-          note = `向量检索失败（${(e as Error).message}），本次已降级为关键词检索。`;
+          note = `向量检索失败（${humanizeError(e)}），本次已降级为关键词检索。`;
           hits = await keywordSearch(props.storage, question, pagesById, 6);
         }
       } else {
@@ -275,7 +277,7 @@ export default function RagPanel(props: {
         patchLast({ note: "已停止生成。" });
       } else {
         patchLast({
-          content: (e as Error).message || "生成失败，请稍后再试。",
+          content: humanizeError(e, "生成失败，请稍后再试"),
           error: true,
         });
       }

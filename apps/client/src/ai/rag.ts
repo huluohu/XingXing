@@ -5,6 +5,7 @@
 // - 联机：向量与块文本同步到用户自己的服务端（embeddings API），检索走服务端；
 // - 未配置嵌入模型时降级关键词检索（storage.searchPages），面板明示模式；
 // - AI 关闭或未配置嵌入时，保存钩子直接跳过，不打扰编辑。
+import { humanizeError, logDegraded } from "../errors";
 import { openDB, type IDBPDatabase } from "idb";
 import type { PageMeta, Storage } from "@xingxing/core";
 import { extractText } from "../search/core";
@@ -139,7 +140,7 @@ export async function embedTexts(
       resp = await aiFetch(ep.url, ep.apiKey, { model: ep.model, input: batch }, signal);
     } catch (e) {
       if ((e as Error)?.name === "AbortError") throw e;
-      throw new RagError(`嵌入请求失败：${(e as Error).message}`);
+      throw new RagError(`嵌入请求失败：${humanizeError(e)}`);
     }
     const json = (await resp.json().catch(() => null)) as {
       data?: { index?: number; embedding?: number[] }[];
@@ -319,8 +320,9 @@ export async function rebuildIndex(
     for (const m of metas) {
       if (!aliveIds.has(m.pageId)) await localRemovePage(m.pageId);
     }
-  } catch {
-    /* 清理失败不影响索引结果 */
+  } catch (e) {
+    /* 清理失败不影响索引结果，留日志 */
+    logDegraded("RAG 索引残留清理失败", e);
   }
   return { indexed, skipped, total: alive.length };
 }
@@ -342,8 +344,9 @@ export function schedulePageReindex(
     page.id,
     window.setTimeout(() => {
       pendingTimers.delete(page.id);
-      void indexPage(loadAiConfig(), page, content, target).catch(() => {
-        /* 索引失败静默：不打扰编辑，问答面板状态可见、可手动重建 */
+      void indexPage(loadAiConfig(), page, content, target).catch((e) => {
+        /* 索引失败不打扰编辑，问答面板状态可见、可手动重建；留日志 */
+        logDegraded("页面向量索引更新失败", e);
       });
     }, 2500),
   );
@@ -434,7 +437,7 @@ export async function keywordSearch(
   pagesById: Map<string, PageMeta>,
   limit = 6,
 ): Promise<RagHit[]> {
-  const hits = await storage.searchPages(question, limit).catch(() => []);
+  const hits = await storage.searchPages(question, limit).catch((e) => { logDegraded("关键词检索失败", e); return []; });
   const out: RagHit[] = [];
   for (const hit of hits) {
     if (!pagesById.has(hit.pageId)) continue;

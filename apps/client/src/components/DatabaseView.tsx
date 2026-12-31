@@ -1,3 +1,4 @@
+import { humanizeError, logDegraded } from "../errors";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownWideNarrow,
@@ -253,10 +254,12 @@ export default function DatabaseView({
         if (data) map.set(db.id, { def: normalizeDatabaseDef(data.def), rows: data.rows });
       }
       setAllDbs(map);
-    } catch {
-      /* 关联数据加载失败不阻塞表格本体 */
+    } catch (e) {
+      /* 关联数据加载失败不阻塞表格本体，但要让用户知道关联列可能不全 */
+      logDegraded("关联数据库载入失败", e);
+      showToast(humanizeError(e, "关联数据载入失败，关联列可能显示不全"));
     }
-  }, [storage, workspaceId]);
+  }, [storage, workspaceId, showToast]);
 
   const load = useCallback(async () => {
     const data = await storage.getDatabase(pageId);
@@ -1787,7 +1790,8 @@ export default function DatabaseView({
         data-total-rows={displayRows.length}
         ref={tableScroll.anchorRef}
       >
-        <table className="db-table" style={{ width: totalWidth }}>
+        {/* 满幅：表宽至少铺满容器，列多时按列宽总和横滑 */}
+        <table className="db-table" style={{ width: `max(100%, ${totalWidth}px)` }}>
           <colgroup>
             <col style={{ width: 52 }} />
             <col style={{ width: def.titleWidth }} />

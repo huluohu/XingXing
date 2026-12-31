@@ -6,6 +6,7 @@
  * - QuickNoteDialog：单输入框回车即存入「收件箱」，存完清空可连记。
  * - bookmarkletCode：设置页生成书签栏小书签代码（服务端地址可自填）。
  */
+import { humanizeError } from "../errors";
 import { useEffect, useRef, useState } from "react";
 import { Bookmark, Cloud, Inbox, LoaderCircle, PenLine, X } from "lucide-react";
 
@@ -53,7 +54,7 @@ export function ClipDialog(props: {
       await props.onClip(value, snapshot);
       props.onClose();
     } catch (e) {
-      setError((e as Error).message || "剪藏失败，稍后再试");
+      setError(humanizeError(e, "剪藏失败，稍后再试"));
       setBusy(false);
     }
   };
@@ -213,7 +214,7 @@ export function QuickNoteDialog(props: {
       setSavedCount((v) => v + 1);
       inputRef.current?.focus();
     } catch (e) {
-      setError((e as Error).message || "保存失败，稍后再试");
+      setError(humanizeError(e, "保存失败，稍后再试"));
     } finally {
       setBusy(false);
     }

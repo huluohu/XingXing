@@ -1,3 +1,4 @@
+import { logDegraded } from "../errors";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   Backlink,
@@ -143,7 +144,7 @@ export class TauriStorage implements Storage {
             ? content
             : (await this.getPageDoc(pageId))?.content ?? null;
         await this.indexPage(page, body);
-      })().catch(() => undefined);
+      })().catch((e) => logDegraded("桌面端搜索索引更新失败", e));
       this.pendingWork.add(work);
       void work.finally(() => this.pendingWork.delete(work));
     }, 250);

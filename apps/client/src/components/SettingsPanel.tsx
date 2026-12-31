@@ -1,4 +1,5 @@
 // 设置面板（M2c API Key/管理员 + M3a 关于/安装 + AI 集成 B 集成/MCP）。
+import { humanizeError } from "../errors";
 import { useCallback, useEffect, useState } from "react";
 import { Bookmark, Copy, Download, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X, Zap } from "lucide-react";
 import { useRef } from "react";
@@ -36,6 +37,9 @@ export default function SettingsPanel(props: {
   toast: (msg: string) => void;
   /** 打开时落在哪个页签（编辑器未配置引导直达 AI 页）。 */
   initialTab?: SettingsTab;
+  /** 关于页展示：页面/回收站计数。 */
+  pageCount?: number;
+  trashCount?: number;
 }) {
   const { api } = props;
   const [tab, setTab] = useState<SettingsTab>(
@@ -54,6 +58,37 @@ export default function SettingsPanel(props: {
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [regOpen, setRegOpen] = useState<boolean | null>(null);
   const [trashDays, setTrashDays] = useState(() => getTrashRetentionDays());
+  const [storageInfo, setStorageInfo] = useState<string>("读取中…");
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const est = await navigator.storage?.estimate?.();
+        if (cancelled) return;
+        if (!est || est.usage === undefined) {
+          setStorageInfo("此设备不支持读取存储用量");
+          return;
+        }
+        const fmt = (n: number) =>
+          n >= 1024 ** 3
+            ? `${(n / 1024 ** 3).toFixed(2)} GB`
+            : n >= 1024 ** 2
+              ? `${(n / 1024 ** 2).toFixed(1)} MB`
+              : `${Math.max(1, Math.round(n / 1024))} KB`;
+        setStorageInfo(
+          est.quota
+            ? `本机已用 ${fmt(est.usage)} / 可用 ${fmt(est.quota)}`
+            : `本机已用 ${fmt(est.usage)}`,
+        );
+      } catch (e) {
+        if (!cancelled) setStorageInfo("存储用量读取失败");
+        console.warn("[xingxing] 存储用量读取失败", e);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [serverTrashDays, setServerTrashDays] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [clipServer, setClipServer] = useState(
@@ -75,7 +110,7 @@ export default function SettingsPanel(props: {
     try {
       const r = await api.call<{ keys: ApiKeyRow[] }>("GET", "/api/api-keys");
       setKeys(r.keys);
-    } catch (e) { props.toast((e as Error).message); }
+    } catch (e) { props.toast(humanizeError(e)); }
   }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
   const loadAdmin = useCallback(async () => {
     if (!api) return;
@@ -87,7 +122,12 @@ export default function SettingsPanel(props: {
       );
       setRegOpen(s.registrationOpen);
       setServerTrashDays(s.trashRetentionDays);
-    } catch { setUsers(null); }
+    } catch (e) {
+      // 403 = 非管理员，隐藏管理员页签是预期；其余错误要出声
+      if ((e as { status?: number }).status !== 403)
+        props.toast(humanizeError(e, "管理员信息载入失败"));
+      setUsers(null);
+    }
   }, [api]);
   useEffect(() => { void loadKeys(); void loadAdmin(); }, [loadKeys, loadAdmin]);
 
@@ -103,7 +143,7 @@ export default function SettingsPanel(props: {
       setNewSecret(r.secret);
       setKeyName("");
       await loadKeys();
-    } catch (e) { props.toast((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { props.toast(humanizeError(e)); } finally { setBusy(false); }
   };
 
   const remoteMcpUrl = api
@@ -176,6 +216,24 @@ export default function SettingsPanel(props: {
               本地优先知识库：不注册、不联网功能完整；绑定服务端即可多端同步，
               同一个工作区不用迁移。
             </p>
+            <dl className="about-facts" data-testid="about-facts">
+              <div><dt>版本</dt><dd>{APP_VERSION}</dd></div>
+              <div>
+                <dt>运行模式</dt>
+                <dd>{api ? "联机（已连接服务端）" : "单机（数据只在这台设备）"}</dd>
+              </div>
+              <div><dt>存储</dt><dd>{storageInfo}</dd></div>
+              {props.pageCount !== undefined && (
+                <div><dt>页面</dt><dd>{props.pageCount} 页</dd></div>
+              )}
+              {props.trashCount !== undefined && (
+                <div><dt>回收站</dt><dd>{props.trashCount} 页</dd></div>
+              )}
+              <div>
+                <dt>回收站保留</dt>
+                <dd>{trashDays === 0 ? "不自动清理" : `${trashDays} 天`}</dd>
+              </div>
+            </dl>
             {!isStandalone() && (
               <button
                 className="primary-btn"
@@ -477,7 +535,7 @@ export default function SettingsPanel(props: {
                     { trashRetentionDays: serverTrashDays ?? 30 },
                   ).then((r) => props.toast(
                     r.purged ? `已保存，并清理了 ${r.purged} 页超期回收站` : "已保存",
-                  )).catch((e) => props.toast((e as Error).message))}
+                  )).catch((e) => props.toast(humanizeError(e)))}
                 >
                   保存
                 </button>
@@ -500,7 +558,7 @@ export default function SettingsPanel(props: {
                     <button className="ghost-btn small"
                       onClick={() => void api?.call("PATCH", `/api/admin/users/${u.id}`, { disabled: !u.disabled })
                         .then(() => { props.toast(u.disabled ? "已启用" : "已禁用"); return loadAdmin(); })
-                        .catch((e) => props.toast((e as Error).message))}>
+                        .catch((e) => props.toast(humanizeError(e)))}>
                       {u.disabled ? "启用" : "禁用"}
                     </button>
                   )}

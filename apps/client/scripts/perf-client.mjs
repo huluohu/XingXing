@@ -452,8 +452,10 @@ try {
     const t0 = Date.now();
     const [download] = await Promise.all([
       page.waitForEvent("download", { timeout: 600000 }),
-      page.evaluate(() => {
-        const btn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("导出工作区"));
+      page.evaluate(async () => {
+        document.querySelector("[data-testid='nav-foot-more']")?.click();
+        await new Promise((r) => setTimeout(r, 300));
+        const btn = [...document.querySelectorAll(".foot-more-menu button")].find((b) => b.textContent.includes("导出工作区"));
         btn?.click();
       }),
     ]);

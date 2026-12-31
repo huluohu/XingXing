@@ -1,4 +1,5 @@
 // 导入导出编排：工作区 ZIP 导出、Markdown/Notion 包导入 + 对账报告。
+import { humanizeError } from "../errors";
 import type {
   CellValue,
   DatabaseDef,
@@ -498,7 +499,7 @@ export async function importEntries(
     } catch (err) {
       report.failed.push({
         name: csv.name,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: humanizeError(err, "导入失败"),
       });
     }
   }
@@ -540,7 +541,7 @@ export async function importEntries(
     } catch (err) {
       report.failed.push({
         name: f.name,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: humanizeError(err, "导入失败"),
       });
     }
   }
@@ -567,7 +568,7 @@ export async function importEntries(
     } catch (err) {
       report.failed.push({
         name: shell.file.name,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: humanizeError(err, "导入失败"),
       });
     }
   }

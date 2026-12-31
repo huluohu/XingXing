@@ -5,6 +5,7 @@
 //   tools/list / tools/call），兼容 JSON 与 SSE 两种响应、Mcp-Session-Id 头。
 // - stdio：仅桌面 Tauri（Rust 命令 mcp_stdio spawn 子进程逐行 JSON-RPC）；
 //   Web 端禁用并明示。每次操作 spawn 一次、无状态，简单且不留僵尸进程。
+import { humanizeError, logDegraded } from "../errors";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../storage/tauri";
@@ -64,8 +65,8 @@ export function loadMcpServers(): McpServerConfig[] {
 export function saveMcpServers(servers: McpServerConfig[]): void {
   try {
     localStorage.setItem(MCP_SERVERS_KEY, JSON.stringify(servers));
-  } catch {
-    /* 存储不可用时静默 */
+  } catch (e) {
+    logDegraded("MCP Server 配置保存失败（存储不可用），仅本次会话有效", e);
   }
   window.dispatchEvent(new CustomEvent(MCP_SERVERS_EVENT));
 }
@@ -132,7 +133,7 @@ function rpcResult(resp: RpcResponse | undefined, what: string): Record<string, 
   if (!resp) throw new Error(`${what}没有收到响应。`);
   if (resp.error) {
     throw new Error(
-      `${what}被外部 MCP Server 拒绝：${resp.error.message ?? "未知错误"}`,
+      humanizeError(new Error(resp.error.message ?? ""), `${what}被外部 MCP Server 拒绝`),
     );
   }
   return resp.result ?? {};
@@ -277,7 +278,7 @@ async function stdioRpc(
     });
   } catch (e) {
     throw new Error(
-      `外部 MCP「${server.name}」stdio 调用失败：${String(e)}`,
+      humanizeError(e, `外部 MCP「${server.name}」stdio 调用失败`),
     );
   }
   rpcResult(responses.find((r) => r.id === initId), "initialize ");
@@ -355,7 +356,7 @@ export async function collectMcpTools(
   const errors: string[] = [];
   settled.forEach((r, i) => {
     if (r.status === "fulfilled") tools.push(...r.value);
-    else errors.push((r.reason as Error).message ?? `${enabled[i].name} 连接失败`);
+    else errors.push(humanizeError(r.reason, `${enabled[i].name} 连接失败`));
   });
   return { tools, errors };
 }

@@ -1,5 +1,6 @@
 // AI 写作辅助客户端：OpenAI 兼容端点（SSE 流式）。
 // 传输按形态：桌面/移动插件直连，Docker 版 Web 经服务端代理（见 aiFetch）。
+import { humanizeError } from "../errors";
 import { resolveAiEndpoint, type AiConfig } from "./config";
 import { loadServerSession } from "../storage/api";
 import { isTauri } from "../storage/tauri";
@@ -340,7 +341,7 @@ export async function streamChat(
           typeof json.error === "string"
             ? json.error
             : (json.error.message ?? "未知错误");
-        throw new AiRequestError(`生成中断：${msg}`);
+        throw new AiRequestError(humanizeError(new Error(msg), "生成中断"));
       }
       const delta = json.choices?.[0]?.delta?.content ?? "";
       if (delta) {
@@ -470,7 +471,7 @@ export async function chatWithTools(
         typeof json.error === "string"
           ? json.error
           : (json.error.message ?? "未知错误");
-      throw new AiRequestError(`生成中断：${msg}`);
+      throw new AiRequestError(humanizeError(new Error(msg), "生成中断"));
     }
     const message = json?.choices?.[0]?.message;
     const calls = message?.tool_calls ?? [];
@@ -507,12 +508,12 @@ export async function chatWithTools(
       try {
         result = await execute(name, args);
       } catch (e) {
-        result = { text: `工具调用失败：${(e as Error).message}` };
+        result = { text: `工具调用失败：${humanizeError(e)}` };
         opts?.onToolEvent?.({
           name,
           args,
           status: "error",
-          detail: (e as Error).message,
+          detail: humanizeError(e),
         });
       }
       if (result.denied) {

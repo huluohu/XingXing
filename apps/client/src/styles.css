@@ -783,6 +783,46 @@ input {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+.foot-more-chevron {
+  margin-left: auto;
+}
+/* 侧栏「更多」菜单：向上弹出，与 context-menu 同质感 */
+.foot-more-menu {
+  position: fixed;
+  z-index: 70;
+  width: 248px;
+  background: var(--xx-bg-raised);
+  border: 1px solid var(--xx-border);
+  border-radius: 12px;
+  box-shadow: var(--xx-shadow-menu);
+  padding: 6px;
+  animation: xx-pop 150ms var(--xx-ease);
+  transform-origin: bottom left;
+}
+.foot-more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--xx-radius-sm);
+  font-size: 14px;
+  color: var(--xx-ink);
+  text-align: left;
+}
+.foot-more-menu button:hover {
+  background: var(--xx-hover);
+}
+.foot-more-menu button svg {
+  color: var(--xx-ink-faint);
+  flex: none;
+}
+.foot-more-menu .count {
+  margin-left: auto;
+  color: var(--xx-ink-faint);
+  font-size: 12px;
+}
 .sync-bar {
   display: flex;
   align-items: center;
@@ -1258,6 +1298,13 @@ button.crumb:hover {
   padding: 0;
   margin: 0 0 10px;
   color: var(--xx-ink);
+  /* 多行标题：textarea 自适应高度，换行不截断 */
+  font-family: inherit;
+  resize: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: block;
 }
 .page-title::placeholder {
   color: var(--xx-ink-ghost);
@@ -2209,6 +2256,12 @@ button.crumb:hover {
   text-align: center;
 }
 
+.toast-code {
+  font-size: 11px;
+  opacity: 0.65;
+  margin-left: 4px;
+  white-space: nowrap;
+}
 .drawer-backdrop {
   display: none;
 }
@@ -2700,8 +2753,12 @@ button.crumb:hover {
 }
 
 /* ---------- 数据库表格视图（M1b，Notion/wolai 表格质感） ---------- */
+/* 数据库/白板/PDF 满幅：不跟正文阅读宽，表格横向铺满可用区（P2） */
 .editor-wrap.db-wrap {
-  max-width: 1160px;
+  max-width: none;
+  width: 100%;
+  padding-left: 36px;
+  padding-right: 36px;
   padding-bottom: 24vh;
 }
 .db-loading {
@@ -2735,6 +2792,7 @@ button.crumb:hover {
   flex: 1;
 }
 .db-tool-btn {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2755,6 +2813,8 @@ button.crumb:hover {
   background: var(--xx-hover);
 }
 .db-new-btn {
+  white-space: nowrap;
+  flex: none;
   height: 30px;
   padding: 0 14px;
   margin: 0 0 4px 8px;
@@ -2802,8 +2862,8 @@ button.crumb:hover {
 
 .db-table-scroll {
   overflow-x: auto;
-  margin: 0 -44px;
-  padding: 0 44px;
+  margin: 0 -36px;
+  padding: 0 36px;
   scrollbar-width: thin;
 }
 .db-table {
@@ -6475,7 +6535,9 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
 .wb-root { position: relative; height: calc(100dvh - 210px); min-height: 420px; border: 1px solid var(--xx-border); border-radius: var(--xx-radius); overflow: hidden; background: var(--xx-bg-editor); margin-top: 10px; }
 .wb-svg { display: block; background: var(--xx-bg-editor); }
 .wb-toolbar { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 2px; padding: 5px 7px; background: var(--xx-bg-raised); border: 1px solid var(--xx-border); border-radius: 12px; box-shadow: 0 4px 18px rgba(0,0,0,.13); max-width: calc(100% - 16px); overflow-x: auto; }
-.wb-tool { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border: 0; border-radius: 8px; background: transparent; color: var(--xx-ink-soft); cursor: pointer; }
+.wb-tool { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 40px; height: 44px; padding: 2px 4px; flex: none; border: 0; border-radius: 8px; background: transparent; color: var(--xx-ink-soft); cursor: pointer; }
+.wb-tool-label { font-size: 10px; line-height: 1.2; white-space: nowrap; }
+.wb-tool.on .wb-tool-label { font-weight: 600; }
 .wb-tool:hover { background: var(--xx-hover); color: var(--xx-ink); }
 .wb-tool.on { background: rgba(214,58,42,.12); color: var(--xx-cinnabar); }
 .wb-tool:disabled { opacity: .35; cursor: default; }
@@ -6493,7 +6555,7 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
 .wb-zoombar button:hover { background: var(--xx-hover); }
 .wb-minimap { position: absolute; right: 10px; bottom: 10px; z-index: 20; background: var(--xx-bg-raised); border: 1px solid var(--xx-border); border-radius: 10px; box-shadow: 0 3px 12px rgba(0,0,0,.1); cursor: pointer; }
 .wb-editor { position: absolute; z-index: 30; border: 2px solid var(--xx-cinnabar); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 14px; line-height: 1.5; resize: none; background: #fff8e1; color: #37352f; outline: none; }
-.wb-picker { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); z-index: 40; width: min(360px, calc(100% - 24px)); background: var(--xx-bg-raised); border: 1px solid var(--xx-border-strong); border-radius: 12px; box-shadow: 0 10px 32px rgba(0,0,0,.2); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.wb-picker { position: absolute; top: 68px; left: 50%; transform: translateX(-50%); z-index: 40; width: min(360px, calc(100% - 24px)); background: var(--xx-bg-raised); border: 1px solid var(--xx-border-strong); border-radius: 12px; box-shadow: 0 10px 32px rgba(0,0,0,.2); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .wb-picker-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 14px; }
 .wb-picker-head button { border: 0; background: transparent; cursor: pointer; color: var(--xx-ink-faint); }
 .wb-picker input { border: 1px solid var(--xx-border); border-radius: 8px; padding: 8px 10px; font: inherit; background: var(--xx-bg-input); color: var(--xx-ink); }
@@ -6538,3 +6600,62 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   content-visibility: auto;
   contain-intrinsic-size: auto 36px;
 }
+/* 行内公式编辑弹窗（P2：源码 + 实时预览，弃浏览器原生弹窗） */
+.math-dialog { max-width: 480px; }
+.math-dialog-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--xx-ink-faint);
+  margin: 12px 0 6px;
+}
+.math-dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--xx-border-strong);
+  border-radius: var(--xx-radius);
+  background: var(--xx-bg-input, var(--xx-bg));
+  color: var(--xx-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14px;
+  line-height: 1.6;
+  padding: 10px 12px;
+  resize: vertical;
+  outline: none;
+}
+.math-dialog-input:focus { border-color: var(--xx-cinnabar); }
+.math-dialog-preview {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--xx-border-strong);
+  border-radius: var(--xx-radius);
+  padding: 10px 12px;
+  margin-bottom: 18px;
+  overflow-x: auto;
+  font-size: 17px;
+}
+.math-dialog-empty { color: var(--xx-ink-faint); font-size: 13px; }
+.primary-btn:disabled { opacity: 0.45; cursor: default; }
+
+/* 关于页事实表（版本/模式/存储/计数） */
+.about-facts {
+  width: 100%;
+  max-width: 420px;
+  margin: 10px 0 4px;
+  border: 1px solid var(--xx-border);
+  border-radius: 12px;
+  overflow: hidden;
+  text-align: left;
+}
+.about-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 9px 14px;
+  font-size: 13.5px;
+}
+.about-facts > div + div { border-top: 1px solid var(--xx-border); }
+.about-facts dt { color: var(--xx-ink-faint); flex: none; }
+.about-facts dd { margin: 0; color: var(--xx-ink); text-align: right; }

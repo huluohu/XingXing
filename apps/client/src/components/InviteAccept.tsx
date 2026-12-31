@@ -1,7 +1,15 @@
 // 邀请接受页（/invite/:token）：未注册先注册（带邀请自动入组），
 // 已注册登录后接受；成功保存服务端会话并进入该工作区。
+import { humanizeError } from "../errors";
 import { useEffect, useState } from "react";
 import { saveServerSession } from "../storage/api";
+
+/** 带 HTTP 状态抛错，供 humanizeError 分类（英文 message 不直出）。 */
+function httpError(status: number, message?: string): Error {
+  const e = new Error(message ?? "") as Error & { status?: number };
+  e.status = status;
+  return e;
+}
 
 export default function InviteAccept({ token }: { token: string }) {
   const baseUrl = window.location.origin;
@@ -16,11 +24,11 @@ export default function InviteAccept({ token }: { token: string }) {
     void fetch(`${baseUrl}/api/invites/${token}`)
       .then(async (r) => {
         const data = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(data?.error?.message ?? "邀请无效或已过期");
+        if (!r.ok) throw httpError(r.status, data?.error?.message ?? "邀请无效或已过期");
         setInfo(data.invite);
         if (data.invite.email) setEmail(data.invite.email);
       })
-      .catch((e) => setError((e as Error).message));
+      .catch((e) => setError(humanizeError(e, "邀请信息载入失败")));
   }, [baseUrl, token]);
 
   const submit = async () => {
@@ -36,7 +44,7 @@ export default function InviteAccept({ token }: { token: string }) {
         }),
       });
       const auth = await authRes.json().catch(() => ({}));
-      if (!authRes.ok) throw new Error(auth?.error?.message ?? "登录失败");
+      if (!authRes.ok) throw httpError(authRes.status, auth?.error?.message ?? "登录失败");
       const accessToken = auth.tokens.accessToken as string;
       let workspaceId = "";
       if (mode === "login") {
@@ -46,7 +54,7 @@ export default function InviteAccept({ token }: { token: string }) {
           body: "{}",
         });
         const acc = await accRes.json().catch(() => ({}));
-        if (!accRes.ok) throw new Error(acc?.error?.message ?? "接受邀请失败");
+        if (!accRes.ok) throw httpError(accRes.status, acc?.error?.message ?? "接受邀请失败");
         workspaceId = acc.workspaceId;
       } else {
         workspaceId = info ? "" : "";
@@ -66,7 +74,7 @@ export default function InviteAccept({ token }: { token: string }) {
       });
       window.location.href = "/";
     } catch (e) {
-      setError((e as Error).message);
+      setError(humanizeError(e, "接受邀请失败"));
     } finally { setBusy(false); }
   };
 

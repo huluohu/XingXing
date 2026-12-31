@@ -12,7 +12,7 @@ import { MantineProvider } from "@mantine/core";
 import "@mantine/core/styles.css";
 import { filterSuggestionItems } from "@blocknote/core";
 import { FileText, Sigma, Sparkles } from "lucide-react";
-import { MATH_SLASH, MERMAID_SLASH } from "./MathMermaidBlocks";
+import { MATH_SLASH, MERMAID_SLASH, renderMath } from "./MathMermaidBlocks";
 import {
   PageLinkContext,
   editorSchema,
@@ -771,13 +771,37 @@ function EditorPaneInner({
     });
   };
 
-  /** 行内公式：选区文字作初始 TeX，无选区时弹输入（轻量，不打断写作流）。 */
+  /** 行内公式：自有编辑弹窗（源码 + 实时预览），选区文字作初始 TeX。 */
+  const [mathDialog, setMathDialog] = useState<string | null>(null);
+  const [mathPreview, setMathPreview] = useState<{
+    html: string;
+    error: string | null;
+  }>({ html: "", error: null });
+  useEffect(() => {
+    if (mathDialog === null) return;
+    let cancelled = false;
+    const tex = mathDialog.trim();
+    if (!tex) {
+      setMathPreview({ html: "", error: null });
+      return;
+    }
+    void renderMath(tex, false).then((r) => {
+      if (!cancelled) setMathPreview(r);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mathDialog]);
   const insertInlineMath = () => {
     const selected = editor.getSelectedText().trim();
-    const tex = window.prompt("LaTeX 公式", selected || "x^2 + y^2 = r^2");
-    if (tex === null || !tex.trim()) return;
+    setMathDialog(selected || "x^2 + y^2 = r^2");
+  };
+  const confirmInlineMath = () => {
+    const tex = (mathDialog ?? "").trim();
+    setMathDialog(null);
+    if (!tex) return;
     editor.insertInlineContent([
-      { type: "mathInline", props: { tex: tex.trim() } },
+      { type: "mathInline", props: { tex } },
       " ",
     ] as never);
     editor.focus();
@@ -1047,6 +1071,66 @@ function EditorPaneInner({
           onOpenSettings={() => onOpenAiSettings?.()}
           onApply={applyAiResult}
         />
+      )}
+      {mathDialog !== null && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setMathDialog(null)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setMathDialog(null);
+          }}
+        >
+          <div
+            className="modal math-dialog"
+            role="dialog"
+            aria-label="行内公式"
+            data-testid="math-dialog"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3>行内公式</h3>
+            <label className="math-dialog-label" htmlFor="math-tex-input">
+              LaTeX 源码
+            </label>
+            <textarea
+              id="math-tex-input"
+              className="math-dialog-input"
+              aria-label="LaTeX 公式源码"
+              rows={3}
+              autoFocus
+              value={mathDialog}
+              onChange={(e) => setMathDialog(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  confirmInlineMath();
+                }
+                if (e.key === "Escape") setMathDialog(null);
+              }}
+            />
+            <div className="math-dialog-label">预览</div>
+            <div className="math-dialog-preview" data-testid="math-preview">
+              {mathPreview.error ? (
+                <span className="src-block-error">{mathPreview.error}</span>
+              ) : mathPreview.html ? (
+                <span dangerouslySetInnerHTML={{ __html: mathPreview.html }} />
+              ) : (
+                <span className="math-dialog-empty">输入公式后这里实时预览</span>
+              )}
+            </div>
+            <div className="modal-actions">
+              <button className="ghost-btn" onClick={() => setMathDialog(null)}>
+                取消
+              </button>
+              <button
+                className="primary-btn"
+                disabled={!mathDialog.trim() || Boolean(mathPreview.error)}
+                onClick={confirmInlineMath}
+              >
+                插入公式
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       </PageLinkContext.Provider>
     </div>

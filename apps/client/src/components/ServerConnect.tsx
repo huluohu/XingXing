@@ -2,6 +2,7 @@
 // - 打开服务端工作区：多端同一份数据，本地工作区原样保留。
 // - 绑定本地工作区：本地全部页面/数据库/版本/模板上行合并（同 id 保留、
 //   冲突生成副本并报告），之后本地成为同步镜像，解绑照常单机。
+import { humanizeError, logDegraded } from "../errors";
 import { useState } from "react";
 import { Cloud, Link2, LogOut, Server, Unlink } from "lucide-react";
 import {
@@ -88,11 +89,10 @@ export default function ServerConnect({
       });
     } catch (e) {
       setError(
-        e instanceof Error
-          ? e.message === "Failed to fetch"
-            ? "连不上服务器，检查地址是否正确、服务是否在运行"
-            : e.message
-          : "连接失败",
+        humanizeError(e, "连接失败").replace(
+          "网络连不上，检查网络或服务端地址后重试",
+          "连不上服务器，检查地址是否正确、服务是否在运行",
+        ),
       );
     } finally {
       setBusy(false);
@@ -130,7 +130,7 @@ export default function ServerConnect({
       saveServerSession(candidate);
       setReport(result);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "绑定失败");
+      setError(humanizeError(e, "绑定失败"));
     } finally {
       setBusy(false);
     }
@@ -154,8 +154,9 @@ export default function ServerConnect({
           serverUrl: null,
         });
       }
-    } catch {
+    } catch (e) {
       /* 镜像失败也允许解绑，本地已有逐页镜像兜底 */
+      logDegraded("解绑前全量镜像失败", e);
     }
     clearServerSession();
     location.reload();
@@ -166,7 +167,7 @@ export default function ServerConnect({
       await fetch(`${session.baseUrl}/api/auth/logout`, {
         method: "POST",
         headers: { authorization: `Bearer ${session.accessToken}` },
-      }).catch(() => {});
+      }).catch((e) => logDegraded("服务端登出通知失败（本地会话已清除）", e));
     }
     clearServerSession();
     location.reload();

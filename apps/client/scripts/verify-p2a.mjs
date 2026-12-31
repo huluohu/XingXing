@@ -82,10 +82,10 @@ try {
     await page.keyboard.press("Enter");
     await page.waitForTimeout(300);
   };
+  // 四视图默认可见（P2）：直接点签切换，不必先「+ 添加视图」
+  const VIEW_TYPE = { "看板": "kanban", "日历": "calendar", "画廊": "gallery" };
   const addView = async (typeName) => {
-    await page.click("button[aria-label='添加视图']");
-    await page.waitForSelector(".db-menu");
-    await page.click(`.db-menu button:has-text("${typeName}视图")`);
+    await page.click(`.db-view-tab[data-view-type='${VIEW_TYPE[typeName]}']`);
     await page.waitForTimeout(400);
   };
   const openDb = async (title) => {
@@ -109,6 +109,15 @@ try {
   await setDate("搜索优化", iso(-6));
   await addColumn("数字", "工时");
   check("建库加行", (await page.locator(".db-row").count()) === 4);
+  const viewTypes = await page.$$eval(".db-view-tab", (els) =>
+    els.map((e) => e.dataset.viewType),
+  );
+  check(
+    "四视图默认可见（表格/看板/日历/画廊）",
+    JSON.stringify(viewTypes) ===
+      JSON.stringify(["table", "kanban", "calendar", "gallery"]),
+    viewTypes.join(","),
+  );
 
   /* ---- 看板视图 ---- */
   await addView("看板");

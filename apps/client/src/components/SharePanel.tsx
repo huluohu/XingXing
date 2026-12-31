@@ -1,5 +1,6 @@
 // 分享浮层（M2c）：页面可见范围/指定成员 + 公开链接 + 工作区邀请。
 // Notion 式：顶栏「分享」锚定浮层，成员角色、公开链接开关一处管完。
+import { humanizeError } from "../errors";
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, Globe, Link2, Lock, Mail, Users, X } from "lucide-react";
 import type { PageMeta } from "@xingxing/core";
@@ -59,13 +60,18 @@ export default function SharePanel(props: {
       if (sh.share?.expiresAt) setExpiry(new Date(sh.share.expiresAt).toISOString().slice(0, 10));
       setShareUrl(localStorage.getItem(`xx-share-url-${page.id}`) ?? "");
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     }
   }, [api, page.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void load(); }, [load]);
 
   const copy = async (text: string, tag: string) => {
-    await navigator.clipboard.writeText(text).catch(() => {});
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      props.toast(humanizeError(e, "复制失败，请手动复制链接"));
+      return;
+    }
     setCopied(tag);
     setTimeout(() => setCopied(""), 1600);
   };
@@ -82,7 +88,7 @@ export default function SharePanel(props: {
       props.onChanged();
       props.toast("权限已更新");
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     } finally { setBusy(false); }
   };
 
@@ -105,7 +111,7 @@ export default function SharePanel(props: {
           localStorage.setItem(`xx-share-url-${page.id}`, url);
         }
       }
-    } catch (e) { props.toast((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { props.toast(humanizeError(e)); } finally { setBusy(false); }
   };
 
   const applyShareSettings = async () => {
@@ -125,7 +131,7 @@ export default function SharePanel(props: {
         localStorage.setItem(`xx-share-url-${page.id}`, url);
       }
       props.toast("分享设置已保存");
-    } catch (e) { props.toast((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { props.toast(humanizeError(e)); } finally { setBusy(false); }
   };
 
   const toggleComments = async (on: boolean) => {
@@ -137,7 +143,7 @@ export default function SharePanel(props: {
       });
       setAllowComments(on);
       props.toast(on ? "公开页评论已开启，访客可匿名评论" : "公开页评论已关闭");
-    } catch (e) { props.toast((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { props.toast(humanizeError(e)); } finally { setBusy(false); }
   };
 
   const makeInvite = async () => {
@@ -153,7 +159,7 @@ export default function SharePanel(props: {
           ? r.mail?.sent ? "邀请邮件已发送" : `邮件未发（${r.mail?.reason ?? ""}），请复制链接手动发送`
           : "邀请链接已生成",
       );
-    } catch (e) { props.toast((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { props.toast(humanizeError(e)); } finally { setBusy(false); }
   };
 
   const grantOf = (userId: string) => grants.find((g) => g.userId === userId);
@@ -238,7 +244,7 @@ export default function SharePanel(props: {
                         setShareUrl(url);
                         localStorage.setItem(`xx-share-url-${page.id}`, url);
                       }
-                    }).catch((e) => props.toast((e as Error).message))}>
+                    }).catch((e) => props.toast(humanizeError(e)))}>
                   重新生成
                 </button>
               )}

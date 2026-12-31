@@ -1,5 +1,6 @@
 // 绑定上行：把本地工作区全量打包（页面/文档/Yjs 状态/数据库/版本/模板），
 // 交服务端 import 接口合并（同 id 保留、冲突生成副本，见服务端报告）。
+import { logDegraded } from "../errors";
 import * as Y from "yjs";
 import { BlockNoteEditor } from "@blocknote/core";
 import { blocksToYDoc } from "@blocknote/core/yjs";
@@ -51,7 +52,8 @@ export async function collectLocalWorkspace(local: IdbStorage) {
         const ydoc = blocksToYDoc(editor, content as never, "prosemirror");
         yjsState = toBase64(Y.encodeStateAsUpdate(ydoc));
         ydoc.destroy();
-      } catch {
+      } catch (e) {
+        logDegraded(`绑定上行 Y.Doc 转换失败（${meta.title || meta.id}），首开种子化兜底`, e);
         yjsState = null; // 转换失败则联机首开时由 claim 种子化兜底
       }
     }
@@ -71,9 +73,9 @@ export async function collectLocalWorkspace(local: IdbStorage) {
       const v = await local.getVersion(vm.id);
       if (v) versions.push(v);
     }
-    const comments = await local.listComments(meta.id).catch(() => []);
+    const comments = await local.listComments(meta.id).catch((e) => { logDegraded("绑定上行评论读取失败，该页评论未上行", e); return []; });
     const boardElements = meta.kind === "whiteboard"
-      ? await local.listBoardElements(meta.id).catch(() => [])
+      ? await local.listBoardElements(meta.id).catch((e) => { logDegraded("绑定上行白板元素读取失败，该页白板未上行", e); return []; })
       : [];
     // 可见范围在 meta.visibility 里随载荷上行；restricted 的显式授权
     // 本地镜像若存了 permissions 一并带上，服务端按现成员过滤落库

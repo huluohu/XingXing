@@ -1,5 +1,6 @@
 // 设置页「AI」页签：BYOK OpenAI 兼容 + Ollama 本地双轨。
 // Key 只存本机 localStorage，联机模式也不上传服务端；改动即保存到本机。
+import { humanizeError } from "../errors";
 import { useState } from "react";
 import {
   Check,
@@ -56,7 +57,7 @@ export default function AiSettingsPane(props: {
       const model = await testAiConnection(cfg);
       setTestResult({ ok: true, model });
     } catch (e) {
-      setTestResult({ ok: false, message: (e as Error).message });
+      setTestResult({ ok: false, message: humanizeError(e, "连接测试失败") });
     } finally {
       setTesting(false);
     }

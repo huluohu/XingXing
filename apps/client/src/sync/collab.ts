@@ -133,8 +133,9 @@ export function connectEvents(
     ws.onmessage = (e) => {
       try {
         opts.onEvent(JSON.parse(e.data as string) as MetaEventMsg);
-      } catch {
-        /* 忽略坏帧 */
+      } catch (e) {
+        /* 忽略坏帧，debug 留痕不刷屏 */
+        console.debug("[xingxing] 忽略无法解析的同步帧", e);
       }
     };
     ws.onclose = () => {

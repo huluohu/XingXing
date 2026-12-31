@@ -2,6 +2,7 @@
 // 仅联机可用（派发与触发都在服务端）；单机明示需连接服务端。
 // 权限：Webhook 需工作区 admin/owner；规则 member 可读、admin 可写（服务端校验，
 // 这里如实展示 403 原因，不假装可用）。
+import { humanizeError, logDegraded } from "../errors";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Copy,
@@ -150,8 +151,9 @@ export default function AutomationPane(props: {
             `/api/pages/${id}/database`,
           );
           if (r.database) loaded[id] = r.database.def;
-        } catch {
-          /* 定义读不到时摘要降级显示 id */
+        } catch (e) {
+          /* 定义读不到时摘要降级显示 id，留日志 */
+          logDegraded("自动化规则数据库定义读取失败", e);
         }
       }
       setDefs((prev) => ({ ...prev, ...loaded }));
@@ -173,11 +175,11 @@ export default function AutomationPane(props: {
         setHookError(
           (e as { status?: number }).status === 403
             ? "Webhook 管理需要工作区管理员权限，你当前的角色只能查看自动化规则。"
-            : (e as Error).message,
+            : humanizeError(e, "Webhook 列表载入失败"),
         );
       }
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     } finally {
       setLoading(false);
     }
@@ -201,7 +203,7 @@ export default function AutomationPane(props: {
           setDefs((prev) => ({ ...prev, [ruleDb]: r.database!.def }));
         }
       })
-      .catch(() => {});
+      .catch((e) => props.toast(humanizeError(e, "数据库定义载入失败，属性下拉暂不可用")));
   }, [api, ruleDb, defs]);
 
   const ruleDef = ruleDb ? defs[ruleDb] : undefined;
@@ -256,7 +258,7 @@ export default function AutomationPane(props: {
       props.toast("Webhook 已创建");
       await load();
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     } finally {
       setBusy(false);
     }
@@ -267,7 +269,7 @@ export default function AutomationPane(props: {
       await api.call("PATCH", `/api/webhooks/${id}`, patch);
       await load();
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     }
   };
   const testWebhook = async (id: string) => {
@@ -276,7 +278,7 @@ export default function AutomationPane(props: {
       props.toast("测试 ping 已发送，看下方发送日志确认送达");
       window.setTimeout(() => void load(), 800);
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     }
   };
   const deleteWebhook = async (id: string) => {
@@ -285,7 +287,7 @@ export default function AutomationPane(props: {
       props.toast("Webhook 已删除");
       await load();
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     }
   };
 
@@ -334,7 +336,7 @@ export default function AutomationPane(props: {
       props.toast("自动化规则已创建");
       await load();
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     } finally {
       setBusy(false);
     }
@@ -345,7 +347,7 @@ export default function AutomationPane(props: {
       await api.call("PATCH", `/api/automation-rules/${id}`, patch);
       await load();
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     }
   };
   const deleteRule = async (id: string) => {
@@ -354,7 +356,7 @@ export default function AutomationPane(props: {
       props.toast("规则已删除");
       await load();
     } catch (e) {
-      props.toast((e as Error).message);
+      props.toast(humanizeError(e));
     }
   };
 

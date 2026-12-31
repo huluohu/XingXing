@@ -324,6 +324,7 @@ export function MobileMeSheet(props: {
   onTheme: (anchor: HTMLElement) => void;
   onConnect: () => void;
   onSettings: () => void;
+  onAbout: () => void;
   onClip: () => void;
   onQuickNote: () => void;
   onInbox: () => void;
@@ -423,7 +424,10 @@ export function MobileMeSheet(props: {
           <Info size={19} strokeWidth={1.8} />,
           "关于",
           `${APP_NAME} ${APP_VERSION}`,
-          () => props.toast(`当前版本 ${APP_VERSION}，自动更新将在发布渠道就绪后开启`),
+          () => {
+            props.onClose();
+            props.onAbout();
+          },
         )}
         <div className="mobile-me-foot">
           检查更新：发布渠道（GitHub Release / 应用商店）就绪后开启，当前为手动更新。

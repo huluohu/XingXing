@@ -3,6 +3,7 @@
 // 剔除后 SVG DOM 量与视口成正比，与总元素数无关。
 // 存储：元素一行一条增量 upsert（拖拽结束只写动过的元素）。
 // 联机：Yjs Y.Map 元素级合并 + awareness 光标；落盘走 REST 增量。
+import { humanizeError } from "../errors";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MousePointer2, Hand, Type, FileText, Square, Circle, Diamond,
@@ -78,7 +79,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
     (changed: BoardElement[], removed: string[] = []) => {
       if (!editable) return;
       if (changed.length) void storage.upsertBoardElements(page.id, changed).catch(() => showToast("白板保存失败"));
-      if (removed.length) void storage.deleteBoardElements(page.id, removed).catch(() => {});
+      if (removed.length) void storage.deleteBoardElements(page.id, removed).catch((e) => showToast(humanizeError(e, "白板删除同步失败")));
       const ymap = ymapRef.current;
       if (ymap && !applyingRemote.current) {
         const doc = collabRef.current?.doc;
@@ -692,12 +693,25 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
   };
 
   const selSingle = selected.size === 1 ? byId.get([...selected][0]) : null;
+  const TOOL_HINT: Partial<Record<Tool, string>> = {
+    select: "点选或框选元素",
+    hand: "拖动画布平移",
+    text: "在画布上点一下放文本卡",
+    page: "把已有页面放成卡片",
+    rect: "拖出矩形",
+    ellipse: "拖出圆形",
+    diamond: "拖出菱形",
+    connector: "先点一个元素，再点另一个连线",
+    freehand: "按住拖动画线",
+    image: "选择图片插入画布",
+  };
   const toolBtn = (t: Tool, icon: React.ReactNode, label: string) => (
     <button
       key={t}
       className={`wb-tool${tool === t ? " on" : ""}`}
       aria-label={label}
-      title={label}
+      aria-pressed={tool === t}
+      title={`${label}：${TOOL_HINT[t] ?? ""}${tool === t ? "（当前工具）" : ""}`}
       data-testid={`wb-tool-${t}`}
       onClick={() => {
         if (t === "page") { setPagePicker(true); return; }
@@ -707,6 +721,25 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
       }}
     >
       {icon}
+      <span className="wb-tool-label">{label}</span>
+    </button>
+  );
+  const actionBtn = (
+    label: string,
+    icon: React.ReactNode,
+    onClick: () => void,
+    opts?: { on?: boolean; disabled?: boolean; hint?: string; aria?: string },
+  ) => (
+    <button
+      className={`wb-tool${opts?.on ? " on" : ""}`}
+      aria-label={opts?.aria ?? label}
+      aria-pressed={opts?.on}
+      title={`${label}${opts?.hint ? `：${opts.hint}` : ""}${opts?.on ? "（已开启）" : ""}`}
+      onClick={onClick}
+      disabled={opts?.disabled}
+    >
+      {icon}
+      <span className="wb-tool-label">{label}</span>
     </button>
   );
 
@@ -732,12 +765,20 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
         <input ref={imgInputRef} type="file" accept="image/*" hidden aria-label="选择图片"
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void addImageFile(f); e.target.value = ""; }} />
         <span className="wb-sep" />
-        <button className="wb-tool" aria-label="撤销" title="撤销" onClick={undo}><Undo2 size={17} /></button>
-        <button className="wb-tool" aria-label="重做" title="重做" onClick={redo}><Redo2 size={17} /></button>
-        <button className={`wb-tool${snap ? " on" : ""}`} aria-label="网格吸附" title="网格吸附" onClick={() => setSnap((v) => !v)}><Magnet size={17} /></button>
-        <button className="wb-tool" aria-label="复制" title="复制" onClick={copySelected} disabled={!selected.size}><Copy size={16} /></button>
-        <button className="wb-tool" aria-label="粘贴" title="粘贴" onClick={paste}><ClipboardPaste size={16} /></button>
-        <button className="wb-tool" aria-label="删除选中" title="删除选中" onClick={deleteSelected} disabled={!selected.size}><Trash2 size={16} /></button>
+        {actionBtn("撤销", <Undo2 size={17} />, undo)}
+        {actionBtn("重做", <Redo2 size={17} />, redo)}
+        {actionBtn("吸附", <Magnet size={17} />, () => setSnap((v) => !v), {
+          aria: "网格吸附",
+          on: snap,
+          hint: "移动元素时对齐网格",
+        })}
+        {actionBtn("复制", <Copy size={16} />, copySelected, { disabled: !selected.size })}
+        {actionBtn("粘贴", <ClipboardPaste size={16} />, paste)}
+        {actionBtn("删除", <Trash2 size={16} />, deleteSelected, {
+          aria: "删除选中",
+          disabled: !selected.size,
+          hint: "删除选中的元素",
+        })}
       </div>
 
       {selected.size >= 2 && (

@@ -2,6 +2,7 @@
 // - BYOK / Ollama 双轨；桌面/移动直连，Docker 版 Web 经服务端代理（CORS）；
 // - API Key 只存本机 localStorage，联机模式也不上传服务端；
 // - AI 可完全关闭（enabled=false 时编辑器入口全隐藏）。
+import { logDegraded } from "../errors";
 import { useEffect, useState } from "react";
 
 export type AiProviderKind = "openai" | "ollama";
@@ -72,8 +73,9 @@ export function loadAiConfig(): AiConfig {
 export function saveAiConfig(cfg: AiConfig): void {
   try {
     localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(cfg));
-  } catch {
-    /* 存储不可用时静默：配置仅本次会话有效 */
+  } catch (e) {
+    /* 存储不可用：配置仅本次会话有效，留日志 */
+    logDegraded("AI 配置保存失败（存储不可用），仅本次会话有效", e);
   }
   window.dispatchEvent(new CustomEvent(AI_CONFIG_EVENT));
 }

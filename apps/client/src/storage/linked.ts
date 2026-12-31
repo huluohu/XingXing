@@ -26,6 +26,7 @@ import type {
 } from "@xingxing/core";
 import { ApiStorage, type ServerSession } from "./api";
 import { IdbStorage } from "./idb";
+import { logDegraded } from "../errors";
 
 export class LinkedStorage implements Storage {
   readonly api: ApiStorage;
@@ -34,6 +35,11 @@ export class LinkedStorage implements Storage {
 
   constructor(session: ServerSession) {
     this.api = new ApiStorage(session);
+  }
+
+  /** 后台镜像：失败不阻塞联机使用，但留日志（解绑副本可能不全的线索）。 */
+  private bg(work: Promise<unknown>, scope = "本地镜像失败"): void {
+    void work.catch((e) => logDegraded(scope, e));
   }
 
   async init(): Promise<void> {
@@ -53,9 +59,9 @@ export class LinkedStorage implements Storage {
       for (const page of pages) {
         try {
           await this.local.mirrorComments(page.id, await this.api.listComments(page.id));
-        } catch { /* 无权/离线跳过 */ }
+        } catch (e) { logDegraded("评论镜像跳过（无权/离线）", e); }
         if (page.kind === "whiteboard") {
-          try { await this.local.mirrorBoardElements(page.id, await this.api.listBoardElements(page.id)); } catch {}
+          try { await this.local.mirrorBoardElements(page.id, await this.api.listBoardElements(page.id)); } catch (e) { logDegraded("白板镜像跳过（无权/离线）", e); }
         }
         if (page.kind === "pdf") {
           try {
@@ -64,11 +70,12 @@ export class LinkedStorage implements Storage {
               const bytes = await this.api.getAttachment(page.pdfAttachmentId);
               if (bytes) await this.local.mirrorAttachment(page.pdfAttachmentId, bytes, "application/pdf");
             }
-          } catch { /* 无权/离线跳过 */ }
+          } catch (e) { logDegraded("PDF 镜像跳过（无权/离线）", e); }
         }
       }
-    } catch {
-      /* 离线时镜像失败不阻塞联机使用 */
+    } catch (e) {
+      /* 离线时镜像失败不阻塞联机使用，同步状态条已提示离线 */
+      logDegraded("全量镜像失败（离线）", e);
     }
   }
   private scheduleMirror() {
@@ -78,7 +85,7 @@ export class LinkedStorage implements Storage {
 
   async getWorkspace(): Promise<Workspace | null> {
     const ws = await this.api.getWorkspace();
-    if (ws) void this.local.mirrorWorkspace({ ...ws, syncState: "linked" });
+    if (ws) this.bg(this.local.mirrorWorkspace({ ...ws, syncState: "linked" }));
     return ws;
   }
   async createWorkspace(name: string): Promise<Workspace> {
@@ -95,12 +102,12 @@ export class LinkedStorage implements Storage {
 
   async listPages(workspaceId: string): Promise<PageMeta[]> {
     const pages = await this.api.listPages(workspaceId);
-    void this.local.mirrorPages(pages);
+    this.bg(this.local.mirrorPages(pages));
     return pages;
   }
   async createPage(input: CreatePageInput): Promise<PageMeta> {
     const page = await this.api.createPage(input);
-    void this.local.mirrorPages([page]);
+    this.bg(this.local.mirrorPages([page]));
     return page;
   }
   async updatePage(id: string, patch: PagePatch): Promise<void> {
@@ -109,16 +116,16 @@ export class LinkedStorage implements Storage {
   }
   async purgePage(id: string): Promise<void> {
     await this.api.purgePage(id);
-    await this.local.purgePage(id).catch(() => {});
+    await this.local.purgePage(id).catch((e) => logDegraded("本地镜像删页失败", e));
   }
   async getPageDoc(pageId: string): Promise<PageDoc | null> {
     const doc = await this.api.getPageDoc(pageId);
-    if (doc) void this.local.mirrorDoc(doc);
+    if (doc) this.bg(this.local.mirrorDoc(doc));
     return doc;
   }
   async savePageDoc(doc: PageDoc): Promise<void> {
     await this.api.savePageDoc(doc);
-    void this.local.mirrorDoc(doc);
+    this.bg(this.local.mirrorDoc(doc));
   }
   searchPages(query: string, limit?: number): Promise<SearchHit[]> {
     return this.api.searchPages(query, limit);
@@ -129,18 +136,18 @@ export class LinkedStorage implements Storage {
   async getDatabase(pageId: string): Promise<DatabaseData | null> {
     const data = await this.api.getDatabase(pageId);
     if (data) {
-      void this.local.mirrorDatabase(data);
-      void this.local.mirrorPages(data.rows.map((r) => r.page));
+      this.bg(this.local.mirrorDatabase(data));
+      this.bg(this.local.mirrorPages(data.rows.map((r) => r.page)));
     }
     return data;
   }
   async saveDatabaseDef(def: DatabaseDef): Promise<void> {
     await this.api.saveDatabaseDef(def);
-    void this.local.saveDatabaseDef(def);
+    this.bg(this.local.saveDatabaseDef(def));
   }
   async createRow(databaseId: string, title?: string): Promise<PageMeta> {
     const page = await this.api.createRow(databaseId, title);
-    void this.local.mirrorPages([page]);
+    this.bg(this.local.mirrorPages([page]));
     return page;
   }
   async updateRowValues(
@@ -148,18 +155,18 @@ export class LinkedStorage implements Storage {
     values: Record<string, CellValue>,
   ): Promise<void> {
     await this.api.updateRowValues(rowPageId, values);
-    void this.local.updateRowValues(rowPageId, values);
+    this.bg(this.local.updateRowValues(rowPageId, values));
   }
   async reorderRows(databaseId: string, orderedRowIds: string[]): Promise<void> {
     await this.api.reorderRows(databaseId, orderedRowIds);
-    void this.local.reorderRows(databaseId, orderedRowIds);
+    this.bg(this.local.reorderRows(databaseId, orderedRowIds));
   }
   listVersions(pageId: string): Promise<PageVersionMeta[]> {
     return this.api.listVersions(pageId);
   }
   async getVersion(versionId: string): Promise<PageVersion | null> {
     const version = await this.api.getVersion(versionId);
-    if (version) void this.local.mirrorVersion(version);
+    if (version) this.bg(this.local.mirrorVersion(version));
     return version;
   }
   createVersion(pageId: string): Promise<PageVersionMeta | null> {
@@ -167,7 +174,7 @@ export class LinkedStorage implements Storage {
   }
   async listTemplates(): Promise<PageTemplate[]> {
     const templates = await this.api.listTemplates();
-    void this.local.mirrorTemplates(templates);
+    this.bg(this.local.mirrorTemplates(templates));
     return templates;
   }
   async saveTemplate(input: {
@@ -176,12 +183,12 @@ export class LinkedStorage implements Storage {
     content: unknown;
   }): Promise<PageTemplate> {
     const template = await this.api.saveTemplate(input);
-    void this.local.mirrorTemplates([template]);
+    this.bg(this.local.mirrorTemplates([template]));
     return template;
   }
   async deleteTemplate(id: string): Promise<void> {
     await this.api.deleteTemplate(id);
-    await this.local.deleteTemplate(id).catch(() => {});
+    await this.local.deleteTemplate(id).catch((e) => logDegraded("本地镜像删模板失败", e));
   }
 
   /* ---------- 评论协作（P2b）：联机走服务端，顺手镜像本地供解绑 ---------- */
@@ -189,30 +196,30 @@ export class LinkedStorage implements Storage {
   private async mirrorComments(pageId: string): Promise<void> {
     try {
       await this.local.mirrorComments(pageId, await this.api.listComments(pageId));
-    } catch { /* 镜像失败不阻塞 */ }
+    } catch (e) { logDegraded("评论镜像失败", e); }
   }
   async listComments(pageId: string): Promise<CommentThread[]> {
     const threads = await this.api.listComments(pageId);
-    void this.local.mirrorComments(pageId, threads);
+    this.bg(this.local.mirrorComments(pageId, threads));
     return threads;
   }
   async createComment(input: CreateCommentInput): Promise<CommentThread> {
     const thread = await this.api.createComment(input);
-    void this.mirrorComments(input.pageId);
+    this.bg(this.mirrorComments(input.pageId), "评论镜像失败");
     return thread;
   }
   async replyComment(pageId: string, threadId: string, input: ReplyCommentInput): Promise<Comment> {
     const comment = await this.api.replyComment(pageId, threadId, input);
-    void this.mirrorComments(pageId);
+    this.bg(this.mirrorComments(pageId), "评论镜像失败");
     return comment;
   }
   async resolveThread(pageId: string, threadId: string, resolved: boolean): Promise<void> {
     await this.api.resolveThread(pageId, threadId, resolved);
-    void this.mirrorComments(pageId);
+    this.bg(this.mirrorComments(pageId), "评论镜像失败");
   }
   async deleteComment(pageId: string, commentId: string): Promise<void> {
     await this.api.deleteComment(pageId, commentId);
-    void this.mirrorComments(pageId);
+    this.bg(this.mirrorComments(pageId), "评论镜像失败");
   }
 
   /* ---------- PDF 阅读批注（P3b）：联机走服务端 + 本地镜像 ---------- */
@@ -230,33 +237,33 @@ export class LinkedStorage implements Storage {
   }
   async listAnnotations(pageId: string): Promise<PdfAnnotation[]> {
     const anns = await this.api.listAnnotations(pageId);
-    void this.local.mirrorAnnotations(pageId, anns);
+    this.bg(this.local.mirrorAnnotations(pageId, anns));
     return anns;
   }
   async createAnnotation(input: CreateAnnotationInput): Promise<PdfAnnotation> {
     const ann = await this.api.createAnnotation(input);
-    void this.listAnnotations(input.pageId).catch(() => {});
+    this.bg(this.listAnnotations(input.pageId), "批注镜像刷新失败");
     return ann;
   }
   async updateAnnotation(pageId: string, id: string, patch: { color?: string; note?: string }): Promise<void> {
     await this.api.updateAnnotation(pageId, id, patch);
-    void this.listAnnotations(pageId).catch(() => {});
+    this.bg(this.listAnnotations(pageId), "批注镜像刷新失败");
   }
   async deleteAnnotation(pageId: string, id: string): Promise<void> {
     await this.api.deleteAnnotation(pageId, id);
-    void this.listAnnotations(pageId).catch(() => {});
+    this.bg(this.listAnnotations(pageId), "批注镜像刷新失败");
   }
   async listBoardElements(pageId: string, opts?: { offset?: number; limit?: number }): Promise<BoardElement[]> {
     const els = await this.api.listBoardElements(pageId, opts);
-    if (!opts?.limit) void this.local.mirrorBoardElements(pageId, els);
+    if (!opts?.limit) this.bg(this.local.mirrorBoardElements(pageId, els));
     return els;
   }
   async upsertBoardElements(pageId: string, elements: BoardElement[]): Promise<void> {
     await this.api.upsertBoardElements(pageId, elements);
-    void this.local.upsertBoardElements(pageId, elements);
+    this.bg(this.local.upsertBoardElements(pageId, elements));
   }
   async deleteBoardElements(pageId: string, ids: string[]): Promise<void> {
     await this.api.deleteBoardElements(pageId, ids);
-    void this.local.deleteBoardElements(pageId, ids);
+    this.bg(this.local.deleteBoardElements(pageId, ids));
   }
 }

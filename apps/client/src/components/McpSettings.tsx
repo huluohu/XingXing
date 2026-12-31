@@ -1,5 +1,6 @@
 // 设置「集成/MCP」页签下半：外部 MCP Server 管理（P2c MCP Client）。
 // 配置只存本机 localStorage；HTTP 走 Streamable HTTP，stdio 仅桌面端。
+import { humanizeError } from "../errors";
 import { useState } from "react";
 import {
   Check,
@@ -84,7 +85,7 @@ export default function McpSettings(props: { toast: (msg: string) => void }) {
     } catch (e) {
       setErrorByServer((prev) => ({
         ...prev,
-        [server.id]: (e as Error).message,
+        [server.id]: humanizeError(e, "连接失败"),
       }));
     } finally {
       setTestingId(null);

@@ -1,5 +1,6 @@
 // PDF 阅读批注（P3b）：pdf.js 懒加载分包（不进首屏），虚拟滚动只渲染
 // 可见页±1（canvas+文本层），大 PDF 不全量渲染；批注归一化坐标独立增量存储。
+import { humanizeError, logDegraded } from "../errors";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, FileText,
@@ -108,18 +109,18 @@ export default function PdfViewer({
               try {
                 const dest = typeof it.dest === "string" ? await doc.getDestination(it.dest) : it.dest;
                 if (dest?.[0]) pg = (await doc.getPageIndex(dest[0])) + 1;
-              } catch { /* 大纲目标解析失败跳过页码 */ }
+              } catch (e) { console.debug("[xingxing] PDF 大纲目标解析失败，跳过页码", e); }
               items.push({ title: it.title ?? "", page: pg, depth });
               if (it.items?.length) await walk(it.items, depth + 1);
             }
           };
           await walk(raw ?? [], 0);
           if (!cancelled) setOutline(items);
-        } catch { /* 无大纲 */ }
+        } catch (e) { console.debug("[xingxing] PDF 无大纲或大纲读取失败", e); }
         if (!cancelled) setLoading(false);
       } catch (e) {
         if (!cancelled) {
-          setError(e instanceof Error ? e.message : String(e));
+          setError(humanizeError(e, "PDF 打开失败"));
           setLoading(false);
         }
       }
@@ -133,8 +134,8 @@ export default function PdfViewer({
   }, [page.id, page.pdfAttachmentId]);
 
   useEffect(() => {
-    void storage.listAnnotations(page.id).then(setAnnotations).catch(() => {});
-  }, [page.id, storage]);
+    void storage.listAnnotations(page.id).then(setAnnotations).catch((e) => showToast(humanizeError(e, "批注载入失败")));
+  }, [page.id, storage, showToast]);
 
   /* 适配宽度：跟随容器 */
   useEffect(() => {

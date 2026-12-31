@@ -1,5 +1,6 @@
 // 回收站自动清理（单机）：保留天数存 localStorage，默认 30 天，0 = 关闭。
 // 联机模式由服务端按管理员设置清理，客户端不抢先删（见 App 初始化）。
+import { logDegraded } from "./errors";
 import type { PageMeta, Storage } from "@xingxing/core";
 
 const KEY = "xx-trash-retention-days";
@@ -43,8 +44,9 @@ export async function purgeExpiredTrashLocal(
     try {
       await storage.purgePage(p.id);
       purged.push(p.id);
-    } catch {
-      /* 单页清理失败跳过 */
+    } catch (e) {
+      /* 单页清理失败跳过，下次打开再试；留日志可查 */
+      logDegraded(`回收站超期清理失败（${p.title || p.id}）`, e);
     }
   }
   return purged;

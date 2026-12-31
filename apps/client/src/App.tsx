@@ -1,3 +1,4 @@
+import { humanizeError, logDegraded } from "./errors";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
@@ -363,6 +364,7 @@ function MainApp() {
     ),
   );
   const [themePop, setThemePop] = useState<{ x: number; y: number } | null>(null);
+  const [footMore, setFootMore] = useState<{ x: number; y: number } | null>(null);
   const [coverPop, setCoverPop] = useState<{ x: number; y: number } | null>(null);
   const [propsOpen, setPropsOpen] = useState(
     () => localStorage.getItem("xx-props-open") !== "0",
@@ -525,6 +527,7 @@ function MainApp() {
         [mobileFavOpen, () => setMobileFavOpen(false)],
         [Boolean(iconPicker), () => setIconPicker(null)],
         [Boolean(themePop), () => setThemePop(null)],
+        [Boolean(footMore), () => setFootMore(null)],
         [Boolean(coverPop), () => setCoverPop(null)],
         [Boolean(topMenu), () => setTopMenu(null)],
         [drawerOpen, () => setDrawerOpen(false)],
@@ -541,21 +544,22 @@ function MainApp() {
     deleteTarget, versionPreview, saveTplName, importReport, importOpen,
     templatesOpen, trashOpen, settingsOpen, diaryOpen, connectOpen,
     shareOpen, ragOpen, clipOpen, quickOpen, paletteOpen, mobileMeOpen,
-    mobileFavOpen, iconPicker, themePop, coverPop, topMenu, drawerOpen,
+    mobileFavOpen, iconPicker, themePop, coverPop, topMenu, drawerOpen, footMore,
   ]);
 
   /* 点击空白关闭浮层 */
   useEffect(() => {
-    if (!iconPicker && !topMenu && !themePop && !coverPop) return;
+    if (!iconPicker && !topMenu && !themePop && !coverPop && !footMore) return;
     const close = () => {
       setIconPicker(null);
       setTopMenu(null);
       setThemePop(null);
       setCoverPop(null);
+      setFootMore(null);
     };
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
-  }, [iconPicker, topMenu, themePop, coverPop]);
+  }, [iconPicker, topMenu, themePop, coverPop, footMore]);
 
   const toggleFavorite = (id: string) => {
     setFavorites((prev) => {
@@ -632,9 +636,12 @@ function MainApp() {
   useEffect(() => {
     if (!selectedId || railPanel !== "backlinks" || saveState !== "saved") return;
     let cancelled = false;
-    void storage.getBacklinks(selectedId).then((rows) => {
-      if (!cancelled) setBacklinks(rows);
-    });
+    void storage
+      .getBacklinks(selectedId)
+      .then((rows) => {
+        if (!cancelled) setBacklinks(rows);
+      })
+      .catch((e) => logDegraded("反向链接载入失败", e));
     return () => {
       cancelled = true;
     };
@@ -645,7 +652,8 @@ function MainApp() {
     try {
       const threads = await storage.listComments(pageId);
       if (selectedIdRef.current === pageId) setCommentThreads(threads);
-    } catch {
+    } catch (e) {
+      logDegraded("评论载入失败", e);
       if (selectedIdRef.current === pageId) setCommentThreads([]);
     }
   }, []);
@@ -668,7 +676,7 @@ function MainApp() {
           "GET", `/api/workspaces/${workspace.id}/members`,
         );
         if (!cancelled) setCommentMembers(r.members);
-      } catch { /* 成员拉取失败不阻塞评论 */ }
+      } catch (e) { logDegraded("成员拉取失败，评论 @ 补全暂不可用", e); }
     })();
     return () => { cancelled = true; };
   }, [workspace]);
@@ -684,7 +692,7 @@ function MainApp() {
       await fn();
       if (selectedId) await loadComments(selectedId);
     } catch (e) {
-      showToast((e as Error).message || "评论操作失败");
+      showToast(humanizeError(e, "评论操作失败"));
     }
   };
   /** 面板块引用点击：滚动定位 + 高亮闪烁原文块。 */
@@ -788,7 +796,7 @@ function MainApp() {
   const pendingDoc = useRef<{ pageId: string; content: unknown } | null>(null);
   const titleTimer = useRef<number | null>(null);
   const pendingTitle = useRef<{ pageId: string; title: string } | null>(null);
-  const titleRef = useRef<HTMLInputElement>(null);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
 
   /* ---------- 初始化 ---------- */
   const initOnce = useRef(false);
@@ -863,7 +871,7 @@ function MainApp() {
             .then((threads) => {
               if (selectedIdRef.current === event.id) setCommentThreads(threads);
             })
-            .catch(() => {});
+            .catch((e) => logDegraded("评论实时刷新失败", e));
         }
       },
       });
@@ -905,6 +913,15 @@ function MainApp() {
       setFocusTitleFor(null);
     }
   }, [focusTitleFor, selectedId]);
+
+  /* 标题多行自适应高度：长标题换行显示，不单行截断（P2） */
+  const selectedTitle = pages.find((p) => p.id === selectedId)?.title ?? "";
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [selectedTitle, selectedId]);
 
   const flushDoc = useCallback(async () => {
     if (saveTimer.current) {
@@ -1096,7 +1113,7 @@ function MainApp() {
       setDrawerOpen(false);
       showToast(`已导入 PDF《${title}》`);
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "PDF 导入失败");
+      showToast(humanizeError(e, "PDF 导入失败"));
     }
   };
 
@@ -1197,7 +1214,7 @@ function MainApp() {
       window.open(blobUrl, "_blank");
       window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
     } catch (e) {
-      showToast((e as Error).message || "快照打开失败");
+      showToast(humanizeError(e, "快照打开失败"));
     }
   };
 
@@ -1266,7 +1283,7 @@ function MainApp() {
       setSelectedId(inbox.id);
       setDrawerOpen(false);
     } catch (e) {
-      showToast((e as Error).message || "收件箱打开失败");
+      showToast(humanizeError(e, "收件箱打开失败"));
     }
   };
 
@@ -1530,7 +1547,7 @@ function MainApp() {
         failed: [
           {
             name: files[0]?.name ?? "导入文件",
-            reason: err instanceof Error ? err.message : String(err),
+            reason: humanizeError(err, "导入失败"),
           },
         ],
         skipped: [],
@@ -1957,53 +1974,17 @@ function MainApp() {
           <button className="new-page-btn" onClick={() => void createPage(null)}>
             <Plus size={16} strokeWidth={1.8} /> 新建页面
           </button>
+          {/* 常用直达（P2 收纳）：数据库/白板/回收站/设置/连接；
+              其余低频入口进「更多」菜单，侧栏底部不再堆 11 行 */}
           <button className="foot-row" onClick={() => void createDatabase()}>
             <Database size={16} strokeWidth={1.8} /> 新建数据库
           </button>
           <button className="foot-row" data-testid="nav-new-whiteboard" onClick={() => void createWhiteboard()}>
             <Presentation size={16} strokeWidth={1.8} /> 新建白板
           </button>
-          <button className="foot-row" onClick={() => void createSkillPage()}>
-            <Sparkles size={16} strokeWidth={1.8} /> 新建技能页
-          </button>
-          <button className="foot-row" data-testid="nav-import-pdf" onClick={() => pdfInputRef.current?.click()}>
-            <FileText size={16} strokeWidth={1.8} /> 导入 PDF
-          </button>
-          <input
-            ref={pdfInputRef} type="file" accept="application/pdf,.pdf" hidden
-            aria-label="选择 PDF 文件"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void importPdf(f);
-              e.target.value = "";
-            }}
-          />
-          <button className="foot-row" onClick={() => void openTemplates()}>
-            <LayoutTemplate size={16} strokeWidth={1.8} /> 模板
-          </button>
-          <button className="foot-row" onClick={() => setImportOpen(true)}>
-            <Download size={16} strokeWidth={1.8} /> 导入
-          </button>
-          <button className="foot-row" onClick={() => void doExportWorkspace()}>
-            <Archive size={16} strokeWidth={1.8} /> 导出工作区
-          </button>
           <button className="foot-row" onClick={() => setTrashOpen(true)}>
             <Trash2 size={16} strokeWidth={1.8} /> 回收站
             <span className="count">{trashPages.length || ""}</span>
-          </button>
-          <button
-            className="foot-row"
-            aria-label="切换主题"
-            onClick={(e) => {
-              e.stopPropagation();
-              const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
-              setThemePop({ x: rect.left, y: rect.top - 8 });
-            }}
-          >
-            <Palette size={16} strokeWidth={1.8} /> 主题
-            <span className="count">
-              {THEME_OPTIONS.find((t) => t.id === themeChoice)?.name}
-            </span>
           </button>
           <button className="foot-row" onClick={() => openSettings()}>
             <Settings size={16} strokeWidth={1.8} /> 设置
@@ -2016,6 +1997,29 @@ function MainApp() {
                 : "服务器工作区"
               : "连接 / 绑定服务端"}
           </button>
+          <button
+            className="foot-row"
+            data-testid="nav-foot-more"
+            aria-haspopup="menu"
+            aria-expanded={Boolean(footMore)}
+            onClick={(e) => {
+              e.stopPropagation();
+              const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+              setFootMore(footMore ? null : { x: rect.left, y: rect.top - 8 });
+            }}
+          >
+            <MoreHorizontal size={16} strokeWidth={1.8} /> 更多
+            <ChevronRight size={14} strokeWidth={1.8} className="foot-more-chevron" />
+          </button>
+          <input
+            ref={pdfInputRef} type="file" accept="application/pdf,.pdf" hidden
+            aria-label="选择 PDF 文件"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void importPdf(f);
+              e.target.value = "";
+            }}
+          />
           <div
             className={
               "sync-bar" +
@@ -2279,9 +2283,10 @@ function MainApp() {
                   {selected.icon}
                 </button>
               )}
-              <input
+              <textarea
                 ref={titleRef}
                 className="page-title"
+                rows={1}
                 placeholder="无标题"
                 value={selected.title}
                 readOnly={selected.access === "view"}
@@ -2997,6 +3002,7 @@ function MainApp() {
           }}
           onConnect={() => setConnectOpen(true)}
           onSettings={() => openSettings()}
+          onAbout={() => openSettings("about")}
           onClip={() => openClip()}
           onQuickNote={() => setQuickOpen(true)}
           onInbox={() => void openInbox()}
@@ -3060,6 +3066,50 @@ function MainApp() {
           onToggleTag={toggleDiaryTag}
           onClose={() => setDiaryOpen(false)}
         />
+      )}
+
+      {/* 侧栏底部「更多」菜单（P2 收纳低频入口） */}
+      {footMore && (
+        <div
+          className="foot-more-menu"
+          role="menu"
+          aria-label="更多"
+          style={{
+            left: Math.min(footMore.x, window.innerWidth - 264),
+            bottom: window.innerHeight - footMore.y,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button role="menuitem" onClick={() => { setFootMore(null); void createSkillPage(); }}>
+            <Sparkles size={16} strokeWidth={1.8} /> 新建技能页
+          </button>
+          <button role="menuitem" data-testid="nav-import-pdf" onClick={() => { setFootMore(null); pdfInputRef.current?.click(); }}>
+            <FileText size={16} strokeWidth={1.8} /> 导入 PDF
+          </button>
+          <button role="menuitem" onClick={() => { setFootMore(null); void openTemplates(); }}>
+            <LayoutTemplate size={16} strokeWidth={1.8} /> 模板
+          </button>
+          <button role="menuitem" onClick={() => { setFootMore(null); setImportOpen(true); }}>
+            <Download size={16} strokeWidth={1.8} /> 导入
+          </button>
+          <button role="menuitem" onClick={() => { setFootMore(null); void doExportWorkspace(); }}>
+            <Archive size={16} strokeWidth={1.8} /> 导出工作区
+          </button>
+          <button
+            role="menuitem"
+            aria-label="切换主题"
+            onClick={(e) => {
+              const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+              setFootMore(null);
+              setThemePop({ x: rect.left, y: rect.top - 8 });
+            }}
+          >
+            <Palette size={16} strokeWidth={1.8} /> 主题
+            <span className="count">
+              {THEME_OPTIONS.find((t) => t.id === themeChoice)?.name}
+            </span>
+          </button>
+        </div>
       )}
 
       {/* 主题选择浮层 */}
@@ -3301,6 +3351,8 @@ function MainApp() {
           api={linkedStorage?.api ?? null}
           workspaceId={workspace.id}
           initialTab={settingsInitialTab}
+          pageCount={alivePages.length}
+          trashCount={trashPages.length}
           onClose={() => setSettingsOpen(false)}
           toast={showToast}
         />
@@ -3552,7 +3604,21 @@ function MainApp() {
         </div>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div className="toast" role="status">
+          {(() => {
+            const m = toast.match(/^(.*?)(（错误码 [^）]+）)$/);
+            return m ? (
+              <>
+                {m[1]}
+                <small className="toast-code">{m[2]}</small>
+              </>
+            ) : (
+              toast
+            );
+          })()}
+        </div>
+      )}
 
       {/* 删除确认 */}
       {deleteTarget && (

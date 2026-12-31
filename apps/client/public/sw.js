@@ -3,7 +3,8 @@
    - 导航请求 network-first，离线回退缓存的 index.html（SPA 壳）；
    - 同源静态资源（带 hash 的 JS/CSS、图标、图片）cache-first + 后台更新；
    - /api/ 与跨源请求一律直通网络，绝不缓存接口数据（同步/权限实时性）。 */
-const CACHE = "xx-shell-v0.1.0";
+// 缓存名随版本号：构建时注入 package.json 版本（vite xx-sw-version 插件）
+const CACHE = "xx-shell-v__XX_VERSION__";
 const SHELL = [
   "/",
   "/index.html",

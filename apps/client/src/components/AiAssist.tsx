@@ -1,6 +1,7 @@
 // 编辑器 AI 写作辅助（阶段 A）：选中文本浮动工具栏「AI」菜单 +
 // 流式预览面板（生成中可中断，结果预览后替换/插入/放弃，放弃不落文）。
 // 首次使用先弹隐私说明；未配置时引导去设置页，不报错装死。
+import { humanizeError } from "../errors";
 import { createPortal } from "react-dom";
 import {
   useCallback,
@@ -274,7 +275,7 @@ export function AiAssistPanel(props: {
       })
       .catch((e: Error) => {
         if (e?.name === "AbortError" || ctrl.signal.aborted) return;
-        setError(e.message || "生成失败，请稍后再试。");
+        setError(humanizeError(e, "生成失败，请稍后再试"));
         setPhase("error");
       });
   }, [cfg, messagesFor, session.kind, servers, execute]);

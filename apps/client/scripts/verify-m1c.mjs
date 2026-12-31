@@ -180,9 +180,10 @@ try {
   await page.reload({ waitUntil: "networkidle" });
   await page.click(".tree-row:has-text('导出测试页')");
   await page.waitForSelector("[data-testid='editor']");
-  const zipDl = await downloadText(() =>
-    page.click(".sidebar-foot .foot-row:has-text('导出工作区')"),
-  );
+  const zipDl = await downloadText(async () => {
+    await page.click("[data-testid='nav-foot-more']");
+    await page.click(".foot-more-menu button:has-text('导出工作区')");
+  });
   const zipList = execFileSync("python3", [
     "-c",
     `import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print("\\n".join(z.namelist())); print("---CSV---"); print(z.read([n for n in z.namelist() if n.endswith(".csv")][0]).decode("utf-8-sig"))`,
@@ -205,7 +206,8 @@ try {
     importMd,
     "# 导入的笔记\n\n这是**导入正文**，链到 [[目标页面]]。\n\n- [ ] 待办一\n- 普通列表\n\n## 小节\n\n> 引用一句\n",
   );
-  await page.click(".sidebar-foot .foot-row:text-is('导入')");
+  await page.click("[data-testid='nav-foot-more']");
+  await page.click(".foot-more-menu button:text-is('导入')");
   await page.waitForSelector(".import-modal");
   const [mdChooser] = await Promise.all([
     page.waitForEvent("filechooser"),
@@ -245,7 +247,8 @@ z.close()
 `,
     notionZip,
   ]);
-  await page.click(".sidebar-foot .foot-row:text-is('导入')");
+  await page.click("[data-testid='nav-foot-more']");
+  await page.click(".foot-more-menu button:text-is('导入')");
   await page.waitForSelector(".import-modal");
   const [zipChooser] = await Promise.all([
     page.waitForEvent("filechooser"),
@@ -328,7 +331,8 @@ z.close()
   );
 
   /* 模板：内置建页 / 存为模板 / 删除 */
-  await page.click(".sidebar-foot .foot-row:has-text('模板')");
+  await page.click("[data-testid='nav-foot-more']");
+  await page.click(".foot-more-menu button:has-text('模板')");
   await page.waitForSelector(".template-grid");
   await page.click(".template-card:has-text('会议纪要')");
   await page.waitForSelector("[data-testid='editor']");
@@ -346,7 +350,8 @@ z.close()
   await page.fill(".tpl-name-input", "我的会议模板");
   await page.click(".modal .primary-btn:has-text('保存模板')");
   await page.waitForTimeout(500);
-  await page.click(".sidebar-foot .foot-row:has-text('模板')");
+  await page.click("[data-testid='nav-foot-more']");
+  await page.click(".foot-more-menu button:has-text('模板')");
   await page.waitForSelector(".template-grid");
   const hasCustom =
     (await page.locator(".template-card:has-text('我的会议模板')").count()) === 1;

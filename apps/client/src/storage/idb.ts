@@ -1,3 +1,4 @@
+import { logDegraded } from "../errors";
 import { openDB, type IDBPDatabase } from "idb";
 import {
   defaultDatabaseDef,
@@ -384,7 +385,7 @@ export class IdbStorage implements Storage {
           });
         } catch (e) {
           // Worker 中途失败：降级主线程同分片续建，不留半成品
-          console.warn("[xingxing] 索引 Worker 失败，降级主线程构建", e);
+          logDegraded("搜索索引 Worker 失败，降级主线程构建", e);
           worker.terminate();
           worker = null;
           return this.buildChunkOnMainThread(input);
@@ -520,7 +521,7 @@ export class IdbStorage implements Storage {
     if (existing) window.clearTimeout(existing);
     const timer = window.setTimeout(() => {
       this.pendingTimers.delete(pageId);
-      const work = this.reindexPage(pageId).catch(() => undefined);
+      const work = this.reindexPage(pageId).catch((e) => logDegraded("搜索索引更新失败", e));
       this.pendingWork.add(work);
       void work.finally(() => this.pendingWork.delete(work));
     }, 250);
@@ -531,7 +532,7 @@ export class IdbStorage implements Storage {
     for (const [pageId, timer] of [...this.pendingTimers]) {
       window.clearTimeout(timer);
       this.pendingTimers.delete(pageId);
-      const work = this.reindexPage(pageId).catch(() => undefined);
+      const work = this.reindexPage(pageId).catch((e) => logDegraded("搜索索引更新失败", e));
       this.pendingWork.add(work);
       void work.finally(() => this.pendingWork.delete(work));
     }

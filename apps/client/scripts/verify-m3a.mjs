@@ -125,7 +125,21 @@ try {
     "我的弹层含主题/安装/关于版本",
     meText.includes("主题") && meText.includes("安装到桌面") && meText.includes(APP_VERSION),
   );
-  await page.tap(".mobile-me-sheet .icon-btn[aria-label='关闭']");
+  // 关于真页面（P2）：点「关于」进设置关于页，含版本/存储/回收站保留
+  await page.tap(".mobile-me-row:has-text('关于')");
+  await page.waitForSelector("[data-testid='about-facts']");
+  const aboutText = await page.$eval(".about-pane", (e) => e.textContent);
+  check(
+    "移动关于真页面（版本/存储/回收站保留）",
+    aboutText.includes(APP_VERSION) &&
+      aboutText.includes("存储") &&
+      aboutText.includes("回收站保留"),
+    aboutText.replace(/\s+/g, " ").slice(0, 120),
+  );
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: path.join(shots, "28-mobile-about.png") });
+  await page.tap(".settings-modal .icon-btn[aria-label='关闭']");
+  await page.waitForTimeout(300);
 
   // 手势：左缘右滑开抽屉
   await page.evaluate(() => {

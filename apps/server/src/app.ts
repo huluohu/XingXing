@@ -235,38 +235,47 @@ function mapPage(r: Row): PageMeta {
 }
 
 function defaultDatabaseDef(pageId: string): DatabaseDef {
-  const viewId = randomUUID();
+  // 与 core defaultDatabaseDef 同口径：四视图默认可见（P2）
+  const statusId = randomUUID();
+  const dateId = randomUUID();
+  const properties: DatabaseDef["properties"] = [
+    {
+      id: statusId,
+      name: "状态",
+      type: "select",
+      width: 150,
+      hidden: false,
+      options: [
+        { id: randomUUID(), name: "未开始", color: "gray" },
+        { id: randomUUID(), name: "进行中", color: "blue" },
+        { id: randomUUID(), name: "已完成", color: "green" },
+      ],
+    },
+    { id: dateId, name: "日期", type: "date", width: 150, hidden: false },
+  ];
+  const seed = (type: "table" | "kanban" | "calendar" | "gallery", name: string) => ({
+    id: randomUUID(),
+    name,
+    type,
+    filters: [],
+    sorts: [],
+    groupBy: type === "kanban" ? statusId : null,
+    datePropertyId: type === "calendar" ? dateId : null,
+    hidden: [] as string[],
+  });
+  const views = [
+    seed("table", "表格"),
+    seed("kanban", "看板"),
+    seed("calendar", "日历"),
+    seed("gallery", "画廊"),
+  ];
   return {
     pageId,
-    views: [
-      {
-        id: viewId,
-        name: "表格",
-        type: "table",
-        filters: [],
-        sorts: [],
-        groupBy: null,
-        datePropertyId: null,
-        hidden: [],
-      },
-    ],
-    activeViewId: viewId,
+    views,
+    viewsSeeded: true,
+    activeViewId: views[0].id,
     titleWidth: 280,
-    properties: [
-      {
-        id: randomUUID(),
-        name: "状态",
-        type: "select",
-        width: 150,
-        hidden: false,
-        options: [
-          { id: randomUUID(), name: "未开始", color: "gray" },
-          { id: randomUUID(), name: "进行中", color: "blue" },
-          { id: randomUUID(), name: "已完成", color: "green" },
-        ],
-      },
-      { id: randomUUID(), name: "日期", type: "date", width: 150, hidden: false },
-    ],
+    properties,
     filters: [],
     sorts: [],
     groupBy: null,

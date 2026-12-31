@@ -56,8 +56,9 @@ try {
   await type("> 记往事，通往来。");
   await page.waitForTimeout(1400);
 
-  // 实测浮层切换：点主题行 → 选暖纸 → dataset 生效 + localStorage 持久
-  await page.click("button[aria-label='切换主题']");
+  // 实测浮层切换：「更多」菜单 → 主题 → 选暖纸 → dataset 生效 + localStorage 持久
+  await page.click("[data-testid='nav-foot-more']");
+  await page.click(".foot-more-menu button[aria-label='切换主题']");
   await page.waitForSelector(".theme-pop");
   await page.click(".theme-option:has-text('暖纸')");
   await page.waitForTimeout(400);

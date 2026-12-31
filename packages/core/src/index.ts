@@ -192,6 +192,39 @@ export interface DatabaseDef {
   groupBy: string | null;
   views?: DbView[];
   activeViewId?: string;
+  /** 四视图默认补齐已做过（P2）：之后用户删视图不再自动复活。 */
+  viewsSeeded?: boolean;
+}
+
+const VIEW_SEED_META: { type: DbViewType; name: string }[] = [
+  { type: "table", name: "表格" },
+  { type: "kanban", name: "看板" },
+  { type: "calendar", name: "日历" },
+  { type: "gallery", name: "画廊" },
+];
+
+/** 为缺失的视图类型造默认视图（看板按首个单选分列、日历按首个日期列）。 */
+function seedView(
+  type: DbViewType,
+  name: string,
+  properties: PropertyDef[],
+): DbView {
+  return {
+    id: newId(),
+    name,
+    type,
+    filters: [],
+    sorts: [],
+    groupBy:
+      type === "kanban"
+        ? (properties.find((p) => p.type === "select")?.id ?? null)
+        : null,
+    datePropertyId:
+      type === "calendar"
+        ? (properties.find((p) => p.type === "date")?.id ?? null)
+        : null,
+    hidden: properties.filter((p) => p.hidden).map((p) => p.id),
+  };
 }
 
 /** 归一化定义：旧定义补 views/activeViewId（迁移），并把活动视图镜像回旧字段。 */
@@ -218,9 +251,19 @@ export function normalizeDatabaseDef(def: DatabaseDef): DatabaseDef {
             hidden: def.properties.filter((p) => p.hidden).map((p) => p.id),
           },
         ];
+  // 四视图默认可见（P2）：存量库首次归一化补齐缺失类型，之后以
+  // viewsSeeded 为准，用户删掉的视图不再复活。
+  if (!def.viewsSeeded) {
+    for (const meta of VIEW_SEED_META) {
+      if (!views.some((v) => v.type === meta.type)) {
+        views.push(seedView(meta.type, meta.name, def.properties));
+      }
+    }
+  }
   const active = views.find((v) => v.id === def.activeViewId) ?? views[0];
   return {
     ...def,
+    viewsSeeded: true,
     views,
     activeViewId: active.id,
     filters: active.filters,
@@ -242,38 +285,31 @@ export interface DatabaseData {
 
 /** 新建数据库的默认定义：状态单选 + 日期，Notion 新建数据库同款起步。 */
 export function defaultDatabaseDef(pageId: string): DatabaseDef {
-  const viewId = newId();
+  const statusId = newId();
+  const dateId = newId();
+  const properties: PropertyDef[] = [
+    {
+      id: statusId,
+      name: "状态",
+      type: "select",
+      width: 150,
+      hidden: false,
+      options: [
+        { id: newId(), name: "未开始", color: "gray" },
+        { id: newId(), name: "进行中", color: "blue" },
+        { id: newId(), name: "已完成", color: "green" },
+      ],
+    },
+    { id: dateId, name: "日期", type: "date", width: 150, hidden: false },
+  ];
+  const views = VIEW_SEED_META.map((m) => seedView(m.type, m.name, properties));
   return {
     pageId,
-    views: [
-      {
-        id: viewId,
-        name: "表格",
-        type: "table",
-        filters: [],
-        sorts: [],
-        groupBy: null,
-        datePropertyId: null,
-        hidden: [],
-      },
-    ],
-    activeViewId: viewId,
+    views,
+    viewsSeeded: true,
+    activeViewId: views[0].id,
     titleWidth: 280,
-    properties: [
-      {
-        id: newId(),
-        name: "状态",
-        type: "select",
-        width: 150,
-        hidden: false,
-        options: [
-          { id: newId(), name: "未开始", color: "gray" },
-          { id: newId(), name: "进行中", color: "blue" },
-          { id: newId(), name: "已完成", color: "green" },
-        ],
-      },
-      { id: newId(), name: "日期", type: "date", width: 150, hidden: false },
-    ],
+    properties,
     filters: [],
     sorts: [],
     groupBy: null,

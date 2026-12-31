@@ -54,7 +54,7 @@ export async function renderMath(
       error: null,
     };
   } catch (e) {
-    result = { html: "", error: (e as Error).message || "公式语法错误" };
+    result = { html: "", error: "公式语法有误，请检查 TeX 源码" };
   }
   mathCache.set(key, result);
   if (mathCache.size > CACHE_LIMIT) {
@@ -126,7 +126,7 @@ export async function renderMermaid(
     const { svg } = await mermaid.render(`xx-mermaid-${mermaidSeq}`, code);
     result = { svg, error: null };
   } catch (e) {
-    result = { svg: "", error: (e as Error).message || "图表语法错误" };
+    result = { svg: "", error: "图表语法有误，请检查 Mermaid 源码" };
   }
   mermaidCache.set(key, result);
   if (mermaidCache.size > CACHE_LIMIT) {

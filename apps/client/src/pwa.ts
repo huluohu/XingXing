@@ -3,6 +3,7 @@
  * 捕获 beforeinstallprompt 供设置页「安装到桌面」入口触发。
  * 离线壳由 public/sw.js 缓存；数据仍在 IndexedDB，SW 不碰 /api/。
  */
+import { logDegraded } from "./errors";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -64,6 +65,6 @@ export function initPwa(): void {
   // Tauri WebView 里资源是本地协议，SW 无意义且可能报错，跳过
   if ("__TAURI_INTERNALS__" in window) return;
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    void navigator.serviceWorker.register("/sw.js").catch((e) => logDegraded("Service Worker 注册失败，离线壳不可用", e));
   });
 }

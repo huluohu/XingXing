@@ -1,6 +1,7 @@
 // 联机存储适配层：实现同一 Storage 接口，数据走服务端 REST API。
 // 单机模式不变（IndexedDB / Tauri）；连接服务端后以服务端工作区为准。
 // 本地工作区绑定上行合并在 M2b，本轮联机 = 打开服务端工作区。
+import { logDegraded } from "../errors";
 import type {
   Backlink,
   CellValue,
@@ -159,7 +160,8 @@ export class ApiStorage implements Storage {
   private queue(): QueuedWrite[] {
     try {
       return JSON.parse(localStorage.getItem(QUEUE_KEY) ?? "[]") as QueuedWrite[];
-    } catch {
+    } catch (e) {
+      logDegraded("离线待同步队列损坏，已清空", e);
       return [];
     }
   }
@@ -183,7 +185,8 @@ export class ApiStorage implements Storage {
     for (const w of q) {
       try {
         await this.request(w.method, w.path, w.body);
-      } catch {
+      } catch (e) {
+        logDegraded("离线队列重放仍失败，保留待下次同步", e);
         remain.push(w);
       }
     }
@@ -240,7 +243,8 @@ export class ApiStorage implements Storage {
         this.session.refreshToken = tokens.refreshToken;
         saveServerSession(this.session);
         return true;
-      } catch {
+      } catch (e) {
+        logDegraded("登录态刷新失败，将按未登录处理", e);
         return false;
       } finally {
         this.refreshing = null;
@@ -341,7 +345,8 @@ export class ApiStorage implements Storage {
         {},
       );
       return r.claimed;
-    } catch {
+    } catch (e) {
+      logDegraded("文档种子化 claim 失败", e);
       return false;
     }
   }
@@ -359,7 +364,11 @@ export class ApiStorage implements Storage {
         body: file,
       },
     );
-    if (!r.ok) throw new Error(`附件上传失败（${r.status}）`);
+    if (!r.ok) {
+      const e = new Error("附件上传失败") as Error & { status?: number };
+      e.status = r.status;
+      throw e;
+    }
     const data = (await r.json()) as { attachment: { url: string } };
     return this.session.baseUrl + data.attachment.url;
   }
@@ -371,7 +380,8 @@ export class ApiStorage implements Storage {
         `/api/attachments/${id}/url`,
       );
       return this.session.baseUrl + r.url;
-    } catch {
+    } catch (e) {
+      logDegraded("附件地址解析失败", e);
       return null;
     }
   }
@@ -406,7 +416,11 @@ export class ApiStorage implements Storage {
       const data = (await r.json().catch(() => null)) as {
         error?: { message?: string };
       } | null;
-      throw new Error(data?.error?.message ?? `快照读取失败（${r.status}）`);
+      const e = new Error(data?.error?.message ?? "快照读取失败") as Error & {
+        status?: number;
+      };
+      e.status = r.status;
+      throw e;
     }
     return r.text();
   }
