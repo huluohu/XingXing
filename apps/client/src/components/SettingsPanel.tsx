@@ -1,13 +1,14 @@
 // 设置面板（M2c API Key/管理员 + M3a 关于/安装 + AI 集成 B 集成/MCP）。
 import { humanizeError } from "../errors";
 import { useCallback, useEffect, useState } from "react";
-import { Bookmark, Copy, Download, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X, Zap } from "lucide-react";
+import { Bookmark, Copy, Download, HardDrive, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X, Zap } from "lucide-react";
 import { useRef } from "react";
 import { bookmarkletCode, clipSnapshotDefault } from "./Clipper";
 import AiSettingsPane from "./AiSettingsPane";
 import McpSettings from "./McpSettings";
 import AutomationPane from "./AutomationPane";
 import { getTrashRetentionDays, setTrashRetentionDays } from "../trash";
+import StoragePane from "./StoragePane";
 import type { ApiStorage } from "../storage/api";
 import { APP_NAME, APP_VERSION } from "../version";
 import {
@@ -31,11 +32,15 @@ interface AdminUser {
   disabled: boolean; createdAt: number; workspaces: number;
 }
 
-export type SettingsTab = "about" | "ai" | "clip" | "mcp" | "automation" | "keys" | "account" | "admin";
+export type SettingsTab = "about" | "ai" | "clip" | "mcp" | "automation" | "storage" | "keys" | "account" | "admin";
 
 export default function SettingsPanel(props: {
   /** 单机模式为 null：显示「关于」与「AI」页签（AI 纯客户端，单机可用）。 */
   api: ApiStorage | null;
+  /** 单机存储实现（存储面板盘点用）；联机时可不传。 */
+  storage?: unknown;
+  /** 存储清理后刷新页面列表（回收站变化）。 */
+  onStorageChanged?: () => void;
   workspaceId: string;
   onClose: () => void;
   toast: (msg: string) => void;
@@ -225,6 +230,9 @@ export default function SettingsPanel(props: {
           </button>
           <button className={tab === "automation" ? "active" : ""} data-testid="settings-tab-automation" onClick={() => setTab("automation")}>
             <Zap size={14} /> 自动化
+          </button>
+          <button className={tab === "storage" ? "active" : ""} data-testid="settings-tab-storage" onClick={() => setTab("storage")}>
+            <HardDrive size={14} /> 存储
           </button>
           {api && (
             <button className={tab === "keys" ? "active" : ""} onClick={() => setTab("keys")}>
@@ -518,6 +526,15 @@ export default function SettingsPanel(props: {
               修改密码
             </button>
           </div>
+        )}
+        {tab === "storage" && (
+          <StoragePane
+            api={api}
+            storage={props.storage}
+            workspaceId={props.workspaceId}
+            toast={props.toast}
+            onChanged={props.onStorageChanged}
+          />
         )}
 
         {tab === "keys" && (

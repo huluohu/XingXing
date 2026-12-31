@@ -536,6 +536,123 @@ try {
     });
     log(`tree scroll: fps=${R.treeScroll.fps.toFixed(1)} frame p50=${fmtMs(R.treeScroll.frameP50)} p95=${fmtMs(R.treeScroll.frameP95)} max=${fmtMs(R.treeScroll.frameMax)} long>32ms=${R.treeScroll.longFrames32}/${R.treeScroll.frames}`);
   });
+
+  /* ---------- 存储盘点 + 清理实测（PERF_STORAGE=1，性能专项第2段C） ----------
+   * 在万页语料上按真实比例造分类数据（回收站 500 页/版本 2000×5/
+   * 评论 5000/快照 200×200KB/被引用附件 100×500KB/孤儿 50×500KB），
+   * 调 storageStats 盘点、一键清理后复测。放最后，不影响前面量测。 */
+  if (process.env.PERF_STORAGE) {
+    await stage("storage-inventory-cleanup", async () => {
+      const out = await page.evaluate(async () => {
+        const s = window.__xxStorage;
+        const ws = await s.getWorkspace();
+        const pages = await s.listPages(ws.id);
+        const alive = pages.filter((p) => p.deletedAt === null && p.kind === "page");
+        const db = await new Promise((resolve, reject) => {
+          const req = indexedDB.open("xingxing");
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        const putAll = (store, rows) => new Promise((resolve, reject) => {
+          const tx = db.transaction(store, "readwrite");
+          for (const r of rows) tx.objectStore(store).put(r);
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+        });
+        const getOne = (store, key) => new Promise((resolve, reject) => {
+          const req = db.transaction(store).objectStore(store).get(key);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        const DAY = 24 * 3600 * 1000;
+        const now = Date.now();
+        const seedT0 = performance.now();
+        // 回收站：最后 500 页经真实 updatePage 软删（索引同步摘除），
+        // 再直改 deletedAt 到 40 天前（模拟存量回收站）
+        const trashPages = alive.slice(-500);
+        for (const p of trashPages) await s.updatePage(p.id, { deletedAt: now });
+        await s.searchPages("紫石英"); // flushPending：等增量摘索引落地
+        await putAll("pages", trashPages.map((p) => ({ ...p, deletedAt: now - 40 * DAY })));
+        // 版本：前 2000 页 × 5 版（正文副本）
+        for (let start = 0; start < Math.min(2000, alive.length); start += 200) {
+          const rows = [];
+          for (let i = start; i < Math.min(start + 200, alive.length); i++) {
+            const doc = await getOne("docs", alive[i].id);
+            for (let v = 0; v < 5; v++) {
+              rows.push({
+                id: `perf-ver-${i}-${v}`, pageId: alive[i].id,
+                title: alive[i].title, chars: 800,
+                content: doc?.content ?? [], createdAt: now - (5 - v) * DAY,
+              });
+            }
+          }
+          await putAll("page_versions", rows);
+        }
+        // 评论 5000
+        const threads = [];
+        const comments = [];
+        for (let i = 0; i < 5000; i++) {
+          const pageId = alive[i % Math.min(5000, alive.length)].id;
+          threads.push({
+            id: `perf-th-${i}`, pageId, blockId: null, blockQuote: null,
+            resolved: false, resolvedBy: null, resolvedAt: null,
+            createdAt: now - DAY, updatedAt: now - DAY,
+          });
+          comments.push({
+            id: `perf-cm-${i}`, threadId: `perf-th-${i}`, pageId, blockId: null,
+            authorId: null, authorName: "压测",
+            body: "这条评论讨论同步引擎与搜索索引的取舍，结论是先量测再优化。".repeat(3),
+            mentions: [], createdAt: now - DAY, updatedAt: now - DAY, deletedAt: null,
+          });
+        }
+        await putAll("comment_threads", threads);
+        await putAll("comments", comments);
+        // 附件：快照 200×200KB（100 天前，挂页面引用）/被引用 100×500KB（封面引用）/孤儿 50×500KB
+        const attRows = [];
+        const pagePatches = [];
+        const mkAtt = (id, size, createdAt) => ({
+          id, mime: "application/octet-stream", size,
+          bytes: new Uint8Array(size).fill(7).buffer, createdAt,
+        });
+        for (let i = 0; i < 200; i++) {
+          attRows.push(mkAtt(`perf-snap-${i}`, 200 * 1024, now - 100 * DAY));
+          pagePatches.push({ ...alive[i % alive.length], snapshotAttachmentId: `perf-snap-${i}` });
+        }
+        for (let i = 0; i < 100; i++) {
+          attRows.push(mkAtt(`perf-ref-${i}`, 500 * 1024, now - 10 * DAY));
+          pagePatches.push({ ...alive[(1000 + i) % alive.length], cover: `attachment:perf-ref-${i}` });
+        }
+        for (let i = 0; i < 50; i++) {
+          attRows.push(mkAtt(`perf-orphan-${i}`, 500 * 1024, now - 2 * DAY));
+        }
+        await putAll("attachments", attRows);
+        await putAll("attachment_meta", attRows.map(({ bytes: _b, ...meta }) => meta));
+        await putAll("pages", pagePatches);
+        db.close();
+
+        const timings = { seedMs: Math.round(performance.now() - seedT0) };
+        const statsT0 = performance.now();
+        const before = await s.storageStats(ws.id);
+        timings.statsMs = Math.round(performance.now() - statsT0);
+        const t0 = performance.now();
+        const cleaned = await s.storageCleanup(ws.id, {
+          trash: true, orphanAttachments: true, orphanGraceHours: 0,
+          expiredSnapshots: true, snapshotMaxAgeDays: 90,
+        });
+        timings.cleanupWithStatsMs = Math.round(performance.now() - t0);
+        return {
+          before, after: cleaned.storage, result: cleaned.result, timings,
+          cleanupMs: Math.round(performance.now() - t0),
+        };
+      });
+      R.storage = out;
+      log(`storage inventory before: total=${fmtBytes(out.before.totalBytes)} estimate=${fmtBytes(out.before.estimateUsage)}`);
+      for (const c of out.before.categories) log(`  ${c.label}: ${fmtBytes(c.bytes)} (count=${c.count})`);
+      log(`storage cleanup ${fmtMs(out.cleanupMs)}: ${JSON.stringify(out.result)} timings=${JSON.stringify(out.timings)}`);
+      log(`storage inventory after: total=${fmtBytes(out.after.totalBytes)} estimate=${fmtBytes(out.after.estimateUsage)}`);
+      for (const c of out.after.categories) log(`  ${c.label}: ${fmtBytes(c.bytes)} (count=${c.count})`);
+    });
+  }
 } catch (e) {
   console.error("ERROR", e);
   R.fatal = String(e.message ?? e).slice(0, 500);

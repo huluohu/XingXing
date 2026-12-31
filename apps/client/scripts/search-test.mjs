@@ -11,9 +11,11 @@ const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/work
 const { chromium } = require("playwright");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const shots = path.join(root, "docs/m0-screenshots");
-const BASE = "http://127.0.0.1:4173";
+const PORT = Number(process.env.PREVIEW_PORT || 4173);
+const BASE = `http://127.0.0.1:${PORT}`;
 
-const server = spawn("npm", ["run", "preview"], { cwd: root, stdio: "ignore", detached: true });
+const server = spawn("npx", ["vite", "preview", "--port", String(PORT), "--strictPort"],
+  { cwd: path.join(root, "apps/client"), stdio: "ignore", detached: true });
 async function waitServer() {
   for (let i = 0; i < 60; i++) {
     try { const r = await fetch(BASE); if (r.ok) return; } catch {}

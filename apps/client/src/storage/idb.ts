@@ -1,4 +1,5 @@
 import { logDegraded } from "../errors";
+import { getTrashRetentionDays } from "../trash";
 import { openDB, type IDBPDatabase } from "idb";
 import {
   defaultDatabaseDef,
@@ -42,6 +43,15 @@ import {
 } from "../search/core";
 import type { BuildChunkInput, BuildChunkOutput } from "../search/worker";
 import { LINK_PLACEHOLDER, extractLinks } from "../links";
+import {
+  estimateRecordBytes,
+  loadLocalStorageSettings,
+  localVectorStats,
+  type LocalStorageOps,
+  type StorageCleanupOptions,
+  type StorageCleanupResult,
+  type StorageStats,
+} from "./manage";
 
 /** 旧数据补默认值（cover/tags 为 M1a 新增字段，迁移不丢页）。 */
 function normalizePage(page: PageMeta): PageMeta {
@@ -120,7 +130,7 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  *   之后保存/改名/删除增量更新单页。
  */
 const DB_NAME = "xingxing";
-const DB_VERSION = 9;
+const DB_VERSION = 10;
 
 interface TermRecord {
   term: string;
@@ -128,7 +138,7 @@ interface TermRecord {
   blob: Uint8Array;
 }
 
-export class IdbStorage implements Storage {
+export class IdbStorage implements Storage, LocalStorageOps {
   private db: IDBPDatabase | null = null;
   private pageCache = new Map<string, PageIndexRecord>();
   private cacheByIdx = new Map<number, PageIndexRecord>();
@@ -141,12 +151,13 @@ export class IdbStorage implements Storage {
   private initialPages: PageMeta[] | null = null;
   /** 热 term 的解包 postings 缓存；增量更新/构建时失效对应 term。 */
   private postingsCache = new Map<string, [number, number][]>();
-  private pendingTimers = new Map<string, number>();
+  private pendingIds = new Set<string>();
+  private flushTimer: number | null = null;
   private pendingWork = new Set<Promise<void>>();
 
   async init(): Promise<void> {
     this.db = await openDB(DB_NAME, DB_VERSION, {
-      upgrade(db, oldVersion) {
+      upgrade(db, oldVersion, _newVersion, transaction) {
         if (oldVersion < 1) {
           db.createObjectStore("workspaces", { keyPath: "id" });
           const pages = db.createObjectStore("pages", { keyPath: "id" });
@@ -199,6 +210,26 @@ export class IdbStorage implements Storage {
           // 白板（P3c）：元素一行一条增量存储，按页索引
           const board = db.createObjectStore("board_elements", { keyPath: "id" });
           board.createIndex("by-page", "pageId");
+        }
+        if (oldVersion < 10) {
+          // 存储管理（性能专项第2段C）：附件元数据独立成表，盘点/孤儿
+          // 扫描只读 meta，不把附件字节整表克隆进内存；存量附件回填。
+          db.createObjectStore("attachment_meta", { keyPath: "id" });
+          if (db.objectStoreNames.contains("attachments")) {
+            const metaStore = transaction.objectStore("attachment_meta");
+            void (async () => {
+              let cursor = await transaction.objectStore("attachments").openCursor();
+              while (cursor) {
+                const v = cursor.value as {
+                  id: string; mime: string; size: number; createdAt: number;
+                };
+                await metaStore.put({
+                  id: v.id, mime: v.mime, size: v.size, createdAt: v.createdAt ?? 0,
+                });
+                cursor = await cursor.continue();
+              }
+            })();
+          }
         }
         if (oldVersion < 3) {
           // 双链关系表：source 页正文引用 target 页（保存时提取维护）
@@ -516,27 +547,94 @@ export class IdbStorage implements Storage {
     };
   }
 
+  /** 防抖收集待重索引页，250ms 后整批处理：批量删除/镜像时逐页
+   * 摘 postings 是每页 ~700 次 IDB 操作，整批按 (shard, term)
+   * 分组后每组 blob 只读改写一次。 */
   private scheduleReindex(pageId: string): void {
-    const existing = this.pendingTimers.get(pageId);
-    if (existing) window.clearTimeout(existing);
-    const timer = window.setTimeout(() => {
-      this.pendingTimers.delete(pageId);
-      const work = this.reindexPage(pageId).catch((e) => logDegraded("搜索索引更新失败", e));
-      this.pendingWork.add(work);
-      void work.finally(() => this.pendingWork.delete(work));
+    this.pendingIds.add(pageId);
+    if (this.flushTimer) window.clearTimeout(this.flushTimer);
+    this.flushTimer = window.setTimeout(() => {
+      this.flushTimer = null;
+      void this.flushPending();
     }, 250);
-    this.pendingTimers.set(pageId, timer);
   }
 
   private async flushPending(): Promise<void> {
-    for (const [pageId, timer] of [...this.pendingTimers]) {
-      window.clearTimeout(timer);
-      this.pendingTimers.delete(pageId);
-      const work = this.reindexPage(pageId).catch((e) => logDegraded("搜索索引更新失败", e));
+    if (this.flushTimer) {
+      window.clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.pendingIds.size) {
+      const ids = [...this.pendingIds];
+      this.pendingIds.clear();
+      const work = this.batchReindex(ids).catch(
+        (e) => logDegraded("搜索索引更新失败", e));
       this.pendingWork.add(work);
       void work.finally(() => this.pendingWork.delete(work));
     }
     await Promise.all([...this.pendingWork]);
+  }
+
+  private async batchReindex(ids: string[]): Promise<void> {
+    const tx = this.store.transaction("pages", "readonly");
+    const pages = (await Promise.all(
+      ids.map((id) => tx.objectStore("pages").get(id)),
+    )) as (PageMeta | undefined)[];
+    await tx.done;
+    const removed: string[] = [];
+    const alive: string[] = [];
+    ids.forEach((id, i) => {
+      const page = pages[i];
+      if (!page || page.deletedAt !== null) removed.push(id);
+      else alive.push(id);
+    });
+    if (removed.length) await this.removeManyFromIndex(removed);
+    for (const id of alive) await this.reindexPage(id);
+  }
+
+  /** 批量摘除多页的 postings：按 (shard, term) 分组，每组 blob
+   * 只读改写一次（单页 removeFromIndex 的批量版）。 */
+  private async removeManyFromIndex(ids: string[]): Promise<void> {
+    const byShard = new Map<number, Map<string, Set<number>>>();
+    for (const id of ids) {
+      const old = this.pageCache.get(id);
+      if (old?.idx !== undefined) {
+        const shard = postingShard(old.idx);
+        let terms = byShard.get(shard);
+        if (!terms) byShard.set(shard, (terms = new Map()));
+        for (const term of Object.keys(recordTerms(old))) {
+          let set = terms.get(term);
+          if (!set) terms.set(term, (set = new Set()));
+          set.add(old.idx);
+        }
+        this.cacheByIdx.delete(old.idx);
+      }
+      this.pageCache.delete(id);
+    }
+    const tx = this.store.transaction(
+      ["search_terms", "search_pages"], "readwrite");
+    const termStore = tx.objectStore("search_terms");
+    for (const [shard, terms] of byShard) {
+      const termList = [...terms.keys()];
+      const existing = (await Promise.all(
+        termList.map((t) => termStore.get([t, shard])),
+      )) as (TermRecord | undefined)[];
+      termList.forEach((term, i) => {
+        if (!existing[i]) return;
+        const entries = new Map<number, number>(
+          decodePostings(shard, existing[i].blob));
+        for (const idx of terms.get(term)!) entries.delete(idx);
+        if (entries.size === 0) void termStore.delete([term, shard]);
+        else {
+          void termStore.put({
+            term, shard, blob: encodePostings(shard, entries),
+          } satisfies TermRecord);
+        }
+        this.postingsCache.delete(term);
+      });
+    }
+    for (const id of ids) void tx.objectStore("search_pages").delete(id);
+    await tx.done;
   }
 
   /**
@@ -983,10 +1081,10 @@ export class IdbStorage implements Storage {
 
   async purgePage(id: string): Promise<void> {
     const tx = this.store.transaction(
-      ["pages", "docs", "page_links", "databases", "row_values", "page_versions", "comment_threads", "comments"],
+      ["pages", "docs", "page_links", "databases", "row_values", "page_versions", "comment_threads", "comments", "board_elements", "pdf_annotations"],
       "readwrite",
     );
-    for (const storeName of ["comment_threads", "comments"] as const) {
+    for (const storeName of ["comment_threads", "comments", "board_elements", "pdf_annotations"] as const) {
       const store = tx.objectStore(storeName);
       const keys = (await store.index("by-page").getAllKeys(id)) as string[];
       for (const key of keys) void store.delete(key);
@@ -1242,9 +1340,15 @@ export class IdbStorage implements Storage {
   async putAttachment(bytes: ArrayBuffer, mime: string): Promise<string> {
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     const id = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-    const existing = await this.store.get("attachments", id);
+    const existing = await this.store.get("attachment_meta", id);
     if (!existing) {
-      await this.store.put("attachments", { id, mime, size: bytes.byteLength, bytes, createdAt: Date.now() });
+      const createdAt = Date.now();
+      const tx = this.store.transaction(["attachments", "attachment_meta"], "readwrite");
+      void tx.objectStore("attachments").put(
+        { id, mime, size: bytes.byteLength, bytes, createdAt });
+      void tx.objectStore("attachment_meta").put(
+        { id, mime, size: bytes.byteLength, createdAt });
+      await tx.done;
     }
     return id;
   }
@@ -1257,9 +1361,15 @@ export class IdbStorage implements Storage {
 
   /** 联机镜像附件字节（解绑后 PDF 原文件不丢）；同 id 跳过。 */
   async mirrorAttachment(id: string, bytes: ArrayBuffer, mime: string): Promise<void> {
-    const existing = await this.store.get("attachments", id);
+    const existing = await this.store.get("attachment_meta", id);
     if (!existing) {
-      await this.store.put("attachments", { id, mime, size: bytes.byteLength, bytes, createdAt: Date.now() });
+      const createdAt = Date.now();
+      const tx = this.store.transaction(["attachments", "attachment_meta"], "readwrite");
+      void tx.objectStore("attachments").put(
+        { id, mime, size: bytes.byteLength, bytes, createdAt });
+      void tx.objectStore("attachment_meta").put(
+        { id, mime, size: bytes.byteLength, createdAt });
+      await tx.done;
     }
   }
 
@@ -1440,4 +1550,299 @@ export class IdbStorage implements Storage {
     }
     await tx.done;
   }
+  /* ---------- 存储管理（性能专项第2段C，单机 IDB 估算口径） ---------- */
+
+  /** 被引用的附件 id：页面字段直引 + 正文/版本/模板/白板/行值 JSON 里
+   * 出现的 attachment:<id>、/api/attachments/<id> 与裸 sha256 id。
+   * 回收站页面同样算引用，彻底删除后才变孤儿。 */
+  private referencedAttachmentIds(
+    pages: PageMeta[],
+    texts: string[],
+  ): Set<string> {
+    const ids = new Set<string>();
+    for (const p of pages) {
+      if (p.cover?.startsWith("attachment:")) ids.add(p.cover.slice("attachment:".length));
+      if (p.snapshotAttachmentId) ids.add(p.snapshotAttachmentId);
+      if (p.pdfAttachmentId) ids.add(p.pdfAttachmentId);
+    }
+    const re = /(?:\/api\/attachments\/|attachment:)([0-9a-fA-F-]{36,64})/g;
+    for (const t of texts) {
+      for (const m of t.matchAll(re)) ids.add(m[1]);
+    }
+    return ids;
+  }
+
+  private async attachmentInventoryLocal(preloaded?: {
+    pages: PageMeta[];
+    docs: PageDoc[];
+    versions: PageVersion[];
+    templates: PageTemplate[];
+    board: BoardElement[];
+    rowValues: RowValuesRecord[];
+  }) {
+    const [pages, docs, versions, templates, board, rowValues, attachments] =
+      await Promise.all([
+        preloaded?.pages ?? (this.store.getAll("pages") as Promise<PageMeta[]>),
+        preloaded?.docs ?? (this.store.getAll("docs") as Promise<PageDoc[]>),
+        preloaded?.versions ??
+          (this.store.getAll("page_versions") as Promise<PageVersion[]>),
+        preloaded?.templates ??
+          (this.store.getAll("templates") as Promise<PageTemplate[]>),
+        preloaded?.board ??
+          (this.store.getAll("board_elements") as Promise<BoardElement[]>),
+        preloaded?.rowValues ??
+          (this.store.getAll("row_values") as Promise<RowValuesRecord[]>),
+        this.store.getAll("attachment_meta") as Promise<
+          { id: string; size: number; createdAt: number }[]
+        >,
+      ]);
+    const texts = [
+      ...docs.map((d) => JSON.stringify(d.content ?? "")),
+      ...versions.map((v) => JSON.stringify(v.content ?? "")),
+      ...templates.map((t) => JSON.stringify(t.content ?? "")),
+      ...board.map((b) => JSON.stringify(b)),
+      ...rowValues.map((r) => JSON.stringify(r.values ?? {})),
+    ];
+    const referenced = this.referencedAttachmentIds(pages, texts);
+    const snapshotIds = new Set(
+      pages.map((p) => p.snapshotAttachmentId).filter(Boolean) as string[],
+    );
+    const inv = {
+      snapshots: { count: 0, bytes: 0 },
+      referenced: { count: 0, bytes: 0 },
+      orphans: { count: 0, bytes: 0, oldestAt: null as number | null },
+      orphanRows: [] as { id: string; size: number; createdAt: number }[],
+    };
+    for (const a of attachments) {
+      const size = a.size ?? 0;
+      if (snapshotIds.has(a.id)) {
+        inv.snapshots.count += 1;
+        inv.snapshots.bytes += size;
+      } else if (referenced.has(a.id)) {
+        inv.referenced.count += 1;
+        inv.referenced.bytes += size;
+      } else {
+        inv.orphans.count += 1;
+        inv.orphans.bytes += size;
+        inv.orphans.oldestAt = inv.orphans.oldestAt === null
+          ? a.createdAt
+          : Math.min(inv.orphans.oldestAt, a.createdAt);
+        inv.orphanRows.push({ id: a.id, size, createdAt: a.createdAt ?? 0 });
+      }
+    }
+    return inv;
+  }
+
+
+  /** 批量彻底删除页面（存储清理用）：逐页 purgePage 会对每页的
+   * ~700 个 term 逐条读改写 postings，500 页即 35 万次 IDB 操作；
+   * 这里按 (shard, term) 分组，每组 blob 只读改写一次，主表删除
+   * 合并进单个事务。 */
+  private async purgePagesBulk(ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    await this.removeManyFromIndex(ids);
+
+    const tx = this.store.transaction(
+      ["pages", "docs", "page_links", "databases", "row_values",
+        "page_versions", "comment_threads", "comments",
+        "board_elements", "pdf_annotations"],
+      "readwrite",
+    );
+    for (const id of ids) {
+      void tx.objectStore("pages").delete(id);
+      void tx.objectStore("docs").delete(id);
+      void tx.objectStore("databases").delete(id);
+      void tx.objectStore("row_values").delete(id);
+    }
+    for (const storeName of
+      ["comment_threads", "comments", "board_elements", "pdf_annotations",
+        "page_versions"] as const) {
+      const store = tx.objectStore(storeName);
+      const keyLists = await Promise.all(
+        ids.map((id) => store.index("by-page").getAllKeys(id)),
+      );
+      for (const keys of keyLists) {
+        for (const key of keys) void store.delete(key as string);
+      }
+    }
+    const linkStore = tx.objectStore("page_links");
+    for (const index of ["by-source", "by-target"] as const) {
+      const keyLists = await Promise.all(
+        ids.map((id) => linkStore.index(index).getAllKeys(id)),
+      );
+      for (const keys of keyLists) {
+        for (const key of keys) void linkStore.delete(key as string);
+      }
+    }
+    await tx.done;
+  }
+
+  async storageStats(workspaceId: string): Promise<StorageStats> {
+    const getAll = <T,>(name: string) => this.store.getAll(name) as Promise<T[]>;
+    const [pages, docs, versions, searchTerms, searchPages, comments, threads,
+      rowValues, databases, templates, board, annotations, links, vectors,
+      estimate] = await Promise.all([
+      getAll<PageMeta>("pages"),
+      getAll<PageDoc>("docs"),
+      getAll<PageVersion>("page_versions"),
+      getAll<TermRecord>("search_terms"),
+      getAll<PersistedIndexRecord>("search_pages"),
+      getAll<Comment>("comments"),
+      getAll<unknown>("comment_threads"),
+      getAll<RowValuesRecord>("row_values"),
+      getAll<DatabaseDef>("databases"),
+      getAll<PageTemplate>("templates"),
+      getAll<BoardElement>("board_elements"),
+      getAll<PdfAnnotation>("pdf_annotations"),
+      getAll<LinkRecord>("page_links"),
+      localVectorStats(),
+      navigator.storage?.estimate?.().catch(() => null) ?? Promise.resolve(null),
+    ]);
+    const inv = await this.attachmentInventoryLocal({
+      pages, docs, versions, templates, board, rowValues,
+    });
+    const wsPages = pages.filter((p) => p.workspaceId === workspaceId);
+    const aliveIds = new Set(wsPages.filter((p) => p.deletedAt === null).map((p) => p.id));
+    const trashPages = wsPages.filter((p) => p.deletedAt !== null);
+    const trashIds = new Set(trashPages.map((p) => p.id));
+    let docsBytes = 0;
+    let trashBytes = 0;
+    let yjsBytes = 0;
+    let yjsCount = 0;
+    for (const d of docs) {
+      const yjs = d.yjsState ? estimateRecordBytes(d.yjsState) : 0;
+      if (yjs) { yjsBytes += yjs; yjsCount += 1; }
+      const bytes = Math.max(0, estimateRecordBytes(d) - yjs);
+      if (aliveIds.has(d.pageId)) docsBytes += bytes;
+      else if (trashIds.has(d.pageId)) trashBytes += bytes;
+    }
+    const sum = (rows: unknown[]) =>
+      rows.reduce((a: number, r: unknown) => a + estimateRecordBytes(r), 0);
+    const categories = [
+      { key: "docs", label: "页面正文", count: aliveIds.size, bytes: docsBytes },
+      { key: "trash", label: "回收站", count: trashPages.length, bytes: trashBytes },
+      { key: "versions", label: "版本历史", count: versions.length, bytes: sum(versions) },
+      { key: "snapshots", label: "剪藏快照", count: inv.snapshots.count, bytes: inv.snapshots.bytes },
+      { key: "attachments", label: "附件（被引用）", count: inv.referenced.count, bytes: inv.referenced.bytes },
+      { key: "orphans", label: "孤儿附件", count: inv.orphans.count, bytes: inv.orphans.bytes },
+      {
+        key: "searchIndex", label: "搜索索引",
+        count: searchPages.length, bytes: sum(searchTerms) + sum(searchPages),
+      },
+      { key: "embeddings", label: "向量索引", count: vectors.count, bytes: vectors.bytes },
+      { key: "comments", label: "评论", count: comments.length, bytes: sum(comments) + sum(threads) },
+      { key: "yjs", label: "Yjs 同步状态", count: yjsCount, bytes: yjsBytes },
+      {
+        key: "databases", label: "数据库行",
+        count: rowValues.length, bytes: sum(rowValues) + sum(databases),
+      },
+      {
+        key: "other", label: "模板/白板/批注/双链", count: 0,
+        bytes: sum(templates) + sum(board) + sum(annotations) + sum(links),
+      },
+    ];
+    return {
+      mode: "local",
+      totalBytes: categories.reduce((s, c) => s + c.bytes, 0),
+      categories,
+      trashOldestAt: trashPages.length
+        ? Math.min(...trashPages.map((p) => p.deletedAt ?? Infinity))
+        : null,
+      orphans: inv.orphans,
+      settings: loadLocalStorageSettings(),
+      trashRetentionDays: getTrashRetentionDays(),
+      estimateUsage: estimate?.usage ?? null,
+      estimateQuota: estimate?.quota ?? null,
+    };
+  }
+
+  async storageCleanup(
+    workspaceId: string,
+    opts: StorageCleanupOptions,
+  ): Promise<{ result: StorageCleanupResult; storage: StorageStats }> {
+    const result: StorageCleanupResult = {};
+    const dayMs = 24 * 3600 * 1000;
+    // 顺序同服务端：过期快照 → 回收站 → 孤儿，同轮回收新产生的无引用附件
+    if (opts.expiredSnapshots) {
+      const cutoff = Date.now() - Math.max(0, opts.snapshotMaxAgeDays ?? 90) * dayMs;
+      const pages = await this.listPages(workspaceId);
+      let count = 0;
+      let bytes = 0;
+      for (const p of pages) {
+        if (!p.snapshotAttachmentId) continue;
+        const att = (await this.store.get("attachment_meta", p.snapshotAttachmentId)) as
+          | { size: number; createdAt: number }
+          | undefined;
+        // 单机快照附件可能不在本地库（联机镜像未拉）：无记录按页面创建时间判
+        const createdAt = att?.createdAt ?? p.createdAt;
+        if (createdAt <= cutoff) {
+          await this.updatePage(p.id, { snapshotAttachmentId: null });
+          count += 1;
+          bytes += att?.size ?? 0;
+        }
+      }
+      result.snapshots = { pages: count, bytes };
+    }
+    if (opts.trash) {
+      const cutoff = opts.trashMaxAgeDays == null
+        ? null
+        : Date.now() - opts.trashMaxAgeDays * dayMs;
+      let purged = 0;
+      let bytes = 0;
+      let skipped = 0;
+      for (let pass = 0; pass < 20; pass++) {
+        const pages = await this.listPages(workspaceId);
+        const alive = new Set(pages.filter((p) => p.deletedAt === null).map((p) => p.id));
+        const hasAliveChild = (id: string) =>
+          pages.some((p) => (p.parentId === id || p.databaseId === id) && alive.has(p.id));
+        const targets = pages.filter(
+          (p) => p.deletedAt !== null && (cutoff === null || p.deletedAt <= cutoff),
+        );
+        const purgeable = targets.filter((p) => !hasAliveChild(p.id));
+        skipped = targets.length - purgeable.length;
+        if (!purgeable.length) break;
+        const docTx = this.store.transaction("docs", "readonly");
+        const docs = (await Promise.all(
+          purgeable.map((p) => docTx.objectStore("docs").get(p.id)),
+        )) as (PageDoc | undefined)[];
+        await docTx.done;
+        for (const doc of docs) if (doc) bytes += estimateRecordBytes(doc);
+        await this.purgePagesBulk(purgeable.map((p) => p.id));
+        purged += purgeable.length;
+        if (!skipped) break;
+      }
+      result.trash = { pages: purged, bytes, skipped };
+    }
+    if (opts.orphanAttachments) {
+      const graceMs = Math.max(0, opts.orphanGraceHours ?? 24) * 3600 * 1000;
+      const inv = await this.attachmentInventoryLocal();
+      const cutoff = Date.now() - graceMs;
+      const targets = inv.orphanRows.filter((r) => r.createdAt <= cutoff);
+      const delTx = this.store.transaction(
+        ["attachments", "attachment_meta"], "readwrite");
+      for (const t of targets) {
+        void delTx.objectStore("attachments").delete(t.id);
+        void delTx.objectStore("attachment_meta").delete(t.id);
+      }
+      await delTx.done;
+      result.orphans = {
+        count: targets.length,
+        bytes: targets.reduce((s, t) => s + t.size, 0),
+        keptInGrace: inv.orphanRows.length - targets.length,
+      };
+    }
+    return { result, storage: await this.storageStats(workspaceId) };
+  }
+
+  /** 全量重建本地搜索索引（分片 Worker，同启动冷构建路径）。 */
+  async rebuildSearchIndex(workspaceId: string): Promise<{ pages: number; ms: number }> {
+    const pages = await this.listPages(workspaceId);
+    const alive = pages.filter((p) => p.deletedAt === null);
+    let firstChunk!: () => void;
+    this.ready = new Promise<void>((r) => (firstChunk = r));
+    this.fullReady = this.buildAll(alive, false, firstChunk);
+    await this.fullReady;
+    return { pages: alive.length, ms: this.indexBuildMs };
+  }
+
 }

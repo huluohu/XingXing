@@ -68,6 +68,8 @@ pub fn run() {
             storage::list_board_elements,
             storage::upsert_board_elements,
             storage::delete_board_elements,
+            storage::storage_stats,
+            storage::storage_cleanup,
             mcp_client::mcp_stdio,
         ])
         .run(tauri::generate_context!())

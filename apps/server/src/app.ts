@@ -9,7 +9,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
@@ -1492,6 +1492,83 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    * search_pages 全量重建 postings 并刷新拼音字段，完成后写 kv 标记。
    * 重建在单事务内：中途崩溃回滚，下次启动重试，不留半成品。
    */
+  /** 从 search_pages（title/body_text）整片重建一个工作区的 postings 并刷新拼音字段。 */
+  async function rebuildPostingsFromSearchPages(
+    tx: Db, workspaceId: string, wsSeq: number,
+  ): Promise<number> {
+    let count = 0;
+      // 按 shard 整片处理：该片 postings 一次算完直插，不做读-改-写合并
+      const shardRows = await tx.query<Row>(
+        `SELECT DISTINCT (seq >> ${POSTING_SHARD_SHIFT}) AS shard FROM search_pages
+         WHERE workspace_id=$1 ORDER BY shard`,
+        [workspaceId],
+      );
+      for (const sr of shardRows) {
+        const shard = Number(sr.shard);
+        const lo = shard << POSTING_SHARD_SHIFT;
+        const pages = await tx.query<Row>(
+          `SELECT page_id, seq, title, body_text FROM search_pages
+           WHERE workspace_id=$1 AND seq >= $2 AND seq < $3 ORDER BY seq`,
+          [workspaceId, lo, lo + (1 << POSTING_SHARD_SHIFT)],
+        );
+        count += pages.length;
+        const byTerm = new Map<string, [number, number][]>();
+        const pyIds: string[] = [];
+        const pyFull: string[] = [];
+        const pyInit: string[] = [];
+        const pyBody: string[] = [];
+        for (const pg of pages) {
+          const seq = Number(pg.seq);
+          const idx = indexTermsFor(
+            pg.title as string,
+            pg.body_text as string,
+          );
+          for (const [term, score] of idx.terms) {
+            let arr = byTerm.get(term);
+            if (!arr) byTerm.set(term, (arr = []));
+            arr.push([seq, score]);
+          }
+          pyIds.push(pg.page_id as string);
+          pyFull.push(idx.titlePinyin);
+          pyInit.push(idx.titleInitials);
+          pyBody.push(idx.bodyInitials);
+        }
+        const terms = [...byTerm.entries()];
+        for (let i = 0; i < terms.length; i += 1000) {
+          const part = terms.slice(i, i + 1000);
+          await tx.query(
+            `INSERT INTO search_postings(ws_seq, term, shard, postings)
+             SELECT $1, t, $2, decode(h, 'hex')
+             FROM unnest($3::text[], $4::text[]) AS u(t, h)`,
+            [
+              wsSeq,
+              shard,
+              part.map(([term]) => term),
+              part.map(([, entries]) =>
+                encodePostings(shard, entries).toString("hex"),
+              ),
+            ],
+          );
+        }
+        for (let i = 0; i < pyIds.length; i += 500) {
+          await tx.query(
+            `UPDATE search_pages sp SET title_pinyin=u.f,
+               title_initials=u.i, body_initials=u.b
+             FROM unnest($1::text[], $2::text[], $3::text[], $4::text[])
+               AS u(id, f, i, b)
+             WHERE sp.page_id = u.id`,
+            [
+              pyIds.slice(i, i + 500),
+              pyFull.slice(i, i + 500),
+              pyInit.slice(i, i + 500),
+              pyBody.slice(i, i + 500),
+            ],
+          );
+        }
+      }
+    return count;
+  }
+
   async function ensureSearchIndex(): Promise<void> {
     const rows = await db.query<Row>(
       "SELECT value FROM kv WHERE key='search_index_version'",
@@ -1513,76 +1590,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       await tx.query("DELETE FROM search_postings");
       const wss = await tx.query<Row>("SELECT id, seq FROM workspaces");
       for (const ws of wss) {
-        const wsSeq = Number(ws.seq);
-        // 按 shard 整片处理：该片 postings 一次算完直插，不做读-改-写合并
-        const shardRows = await tx.query<Row>(
-          `SELECT DISTINCT (seq >> ${POSTING_SHARD_SHIFT}) AS shard FROM search_pages
-           WHERE workspace_id=$1 ORDER BY shard`,
-          [ws.id],
+        pageCount += await rebuildPostingsFromSearchPages(
+          tx, ws.id as string, Number(ws.seq),
         );
-        for (const sr of shardRows) {
-          const shard = Number(sr.shard);
-          const lo = shard << POSTING_SHARD_SHIFT;
-          const pages = await tx.query<Row>(
-            `SELECT page_id, seq, title, body_text FROM search_pages
-             WHERE workspace_id=$1 AND seq >= $2 AND seq < $3 ORDER BY seq`,
-            [ws.id, lo, lo + (1 << POSTING_SHARD_SHIFT)],
-          );
-          pageCount += pages.length;
-          const byTerm = new Map<string, [number, number][]>();
-          const pyIds: string[] = [];
-          const pyFull: string[] = [];
-          const pyInit: string[] = [];
-          const pyBody: string[] = [];
-          for (const pg of pages) {
-            const seq = Number(pg.seq);
-            const idx = indexTermsFor(
-              pg.title as string,
-              pg.body_text as string,
-            );
-            for (const [term, score] of idx.terms) {
-              let arr = byTerm.get(term);
-              if (!arr) byTerm.set(term, (arr = []));
-              arr.push([seq, score]);
-            }
-            pyIds.push(pg.page_id as string);
-            pyFull.push(idx.titlePinyin);
-            pyInit.push(idx.titleInitials);
-            pyBody.push(idx.bodyInitials);
-          }
-          const terms = [...byTerm.entries()];
-          for (let i = 0; i < terms.length; i += 1000) {
-            const part = terms.slice(i, i + 1000);
-            await tx.query(
-              `INSERT INTO search_postings(ws_seq, term, shard, postings)
-               SELECT $1, t, $2, decode(h, 'hex')
-               FROM unnest($3::text[], $4::text[]) AS u(t, h)`,
-              [
-                wsSeq,
-                shard,
-                part.map(([term]) => term),
-                part.map(([, entries]) =>
-                  encodePostings(shard, entries).toString("hex"),
-                ),
-              ],
-            );
-          }
-          for (let i = 0; i < pyIds.length; i += 500) {
-            await tx.query(
-              `UPDATE search_pages sp SET title_pinyin=u.f,
-                 title_initials=u.i, body_initials=u.b
-               FROM unnest($1::text[], $2::text[], $3::text[], $4::text[])
-                 AS u(id, f, i, b)
-               WHERE sp.page_id = u.id`,
-              [
-                pyIds.slice(i, i + 500),
-                pyFull.slice(i, i + 500),
-                pyInit.slice(i, i + 500),
-                pyBody.slice(i, i + 500),
-              ],
-            );
-          }
-        }
       }
       await tx.query(
         `INSERT INTO kv(key, value) VALUES('search_index_version', $1)
@@ -2940,9 +2950,11 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     return { claimed: true };
   });
 
-  // 附件上传：原始二进制体（图片/文件），内容寻址去重
+  // 附件上传：原始二进制体（图片/PDF/快照 HTML/任意文件），内容寻址去重。
+  // 用 "*" 兜底：此前白名单漏了 application/pdf 与 text/html，
+  // 联机导入 PDF、上传快照文件会 415。JSON/表单等精确 parser 仍优先。
   app.addContentTypeParser(
-    ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "application/octet-stream"],
+    "*",
     { parseAs: "buffer", bodyLimit: 20 * 1024 * 1024 },
     (_req, payload, done) => done(null, payload),
   );
@@ -3195,6 +3207,493 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       out.header("content-security-policy", "sandbox");
     }
     return out.send(bytes);
+  });
+
+  /* ---------- 存储管理（性能专项第2段C） ----------
+   * 分类占用为逻辑字节（内容 JSON/文本的 octet_length、附件 size），
+   * 与 pg_total_relation_size 的物理占用（含索引/TOAST/死元组）分开报：
+   * 前者回答「哪类数据占了多少」，后者回答「库文件多大」。
+   * 清理与设置限工作区 admin/owner，API Key 不可调用（破坏性操作）。
+   * 回收站保留沿用既有机制（实例级 trashRetentionDays，默认 30 天、
+   * 管理员后台可调，见上文 purgeExpiredTrash），存储面板只展示当前值，
+   * 不再设第二套开关；本节设置只有剪藏快照保留（默认关，开启当下
+   * 立即清一轮并回报，之后启动 + 每日一轮）。
+   * 孤儿附件默认 24 小时宽限：上传与引用落库之间有窗口，刚上传
+   * 未引用的附件不能当孤儿删；面板一键清理经用户确认可传 0。 */
+  interface StorageSettings {
+    snapshotRetentionDays: number | null;
+  }
+  async function storageSettings(workspaceId: string): Promise<StorageSettings> {
+    const rows = await db.query<Row>(
+      "SELECT value FROM kv WHERE key=$1",
+      [`storage_settings:${workspaceId}`],
+    );
+    const raw = rows[0] ? asJson<Partial<StorageSettings>>(rows[0].value, {}) : {};
+    const days = (v: unknown) =>
+      typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
+    return { snapshotRetentionDays: days(raw.snapshotRetentionDays) };
+  }
+  async function saveStorageSettings(
+    workspaceId: string,
+    settings: StorageSettings,
+  ): Promise<void> {
+    await db.query(
+      `INSERT INTO kv(key, value) VALUES($1, $2)
+       ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,
+      [`storage_settings:${workspaceId}`, JSON.stringify(settings)],
+    );
+  }
+  function requireStorageAdmin(req: FastifyRequest, workspaceId: string) {
+    if (me(req).apiKey) throw forbidden();
+    return requireRole(req, workspaceId, "admin");
+  }
+
+  /** 本工作区被引用的附件 id 全集：页面字段直引 + 正文/版本/模板/白板/
+   * 行值/评论/数据库定义里出现的 attachment:<id> 与 /api/attachments/<id>。
+   * 回收站页面同样算引用（恢复后还要用），彻底删除后才变孤儿。 */
+  async function referencedAttachmentIds(workspaceId: string): Promise<Set<string>> {
+    const ids = new Set<string>();
+    const direct = await db.query<Row>(
+      `SELECT cover, snapshot_attachment_id, pdf_attachment_id
+       FROM pages WHERE workspace_id=$1`,
+      [workspaceId],
+    );
+    for (const r of direct) {
+      const cover = r.cover as string | null;
+      if (cover?.startsWith("attachment:")) ids.add(cover.slice("attachment:".length));
+      if (r.snapshot_attachment_id) ids.add(r.snapshot_attachment_id as string);
+      if (r.pdf_attachment_id) ids.add(r.pdf_attachment_id as string);
+    }
+    const pattern = "(?:/api/attachments/|attachment:)([0-9a-fA-F-]{36})";
+    const sources = [
+      `SELECT d.content::text AS t FROM page_docs d
+       JOIN pages p ON p.id=d.page_id WHERE p.workspace_id=$1`,
+      `SELECT v.content::text AS t FROM page_versions v
+       JOIN pages p ON p.id=v.page_id WHERE p.workspace_id=$1`,
+      `SELECT content::text AS t FROM templates WHERE workspace_id=$1`,
+      `SELECT be.props::text AS t FROM board_elements be
+       JOIN pages p ON p.id=be.page_id WHERE p.workspace_id=$1`,
+      `SELECT rv.values::text AS t FROM row_values rv
+       JOIN pages p ON p.id=rv.row_page_id WHERE p.workspace_id=$1`,
+      `SELECT c.body AS t FROM comments c
+       JOIN pages p ON p.id=c.page_id WHERE p.workspace_id=$1`,
+      `SELECT db.def::text AS t FROM databases db
+       JOIN pages p ON p.id=db.page_id WHERE p.workspace_id=$1`,
+    ];
+    for (const src of sources) {
+      const rows = await db.query<Row>(
+        `SELECT DISTINCT (regexp_matches(t, $2, 'g'))[1] AS id FROM (${src}) s`,
+        [workspaceId, pattern],
+      );
+      for (const r of rows) ids.add(r.id as string);
+    }
+    return ids;
+  }
+
+  interface AttachmentInventory {
+    total: { count: number; bytes: number };
+    snapshots: { count: number; bytes: number };
+    referenced: { count: number; bytes: number };
+    orphans: { count: number; bytes: number; oldestAt: number | null };
+    orphanRows: { id: string; sha256: string; size: number; createdAt: number }[];
+  }
+  async function attachmentInventory(workspaceId: string): Promise<AttachmentInventory> {
+    const [rows, referenced, snapRows] = await Promise.all([
+      db.query<Row>(
+        "SELECT id, sha256, size, created_at FROM attachments WHERE workspace_id=$1",
+        [workspaceId],
+      ),
+      referencedAttachmentIds(workspaceId),
+      db.query<Row>(
+        `SELECT DISTINCT snapshot_attachment_id AS id FROM pages
+         WHERE workspace_id=$1 AND snapshot_attachment_id IS NOT NULL`,
+        [workspaceId],
+      ),
+    ]);
+    const snapshotIds = new Set(snapRows.map((r) => r.id as string));
+    const inv: AttachmentInventory = {
+      total: { count: 0, bytes: 0 },
+      snapshots: { count: 0, bytes: 0 },
+      referenced: { count: 0, bytes: 0 },
+      orphans: { count: 0, bytes: 0, oldestAt: null },
+      orphanRows: [],
+    };
+    for (const r of rows) {
+      const size = Number(r.size);
+      inv.total.count += 1;
+      inv.total.bytes += size;
+      if (snapshotIds.has(r.id as string)) {
+        inv.snapshots.count += 1;
+        inv.snapshots.bytes += size;
+      } else if (referenced.has(r.id as string)) {
+        inv.referenced.count += 1;
+        inv.referenced.bytes += size;
+      } else {
+        inv.orphans.count += 1;
+        inv.orphans.bytes += size;
+        const createdAt = Number(r.created_at);
+        inv.orphans.oldestAt =
+          inv.orphans.oldestAt === null
+            ? createdAt
+            : Math.min(inv.orphans.oldestAt, createdAt);
+        inv.orphanRows.push({
+          id: r.id as string,
+          sha256: r.sha256 as string,
+          size,
+          createdAt,
+        });
+      }
+    }
+    return inv;
+  }
+
+  async function storageStats(workspaceId: string) {
+    const wsSeq = await workspaceSeq(db, workspaceId);
+    const agg = (
+      await db.query<Row>(
+        `SELECT
+          (SELECT count(*) FROM pages WHERE workspace_id=$1 AND deleted_at IS NULL) AS alive_pages,
+          (SELECT coalesce(sum(octet_length(d.content::text)),0) FROM page_docs d
+             JOIN pages p ON p.id=d.page_id
+             WHERE p.workspace_id=$1 AND p.deleted_at IS NULL) AS docs_bytes,
+          (SELECT count(*) FROM pages WHERE workspace_id=$1 AND deleted_at IS NOT NULL) AS trash_pages,
+          (SELECT coalesce(sum(octet_length(d.content::text)),0) FROM page_docs d
+             JOIN pages p ON p.id=d.page_id
+             WHERE p.workspace_id=$1 AND p.deleted_at IS NOT NULL) AS trash_bytes,
+          (SELECT min(deleted_at) FROM pages
+             WHERE workspace_id=$1 AND deleted_at IS NOT NULL) AS trash_oldest,
+          (SELECT count(*) FROM page_versions v JOIN pages p ON p.id=v.page_id
+             WHERE p.workspace_id=$1) AS version_count,
+          (SELECT coalesce(sum(octet_length(v.content::text)),0) FROM page_versions v
+             JOIN pages p ON p.id=v.page_id WHERE p.workspace_id=$1) AS version_bytes,
+          (SELECT count(*) FROM search_pages WHERE workspace_id=$1) AS search_pages,
+          (SELECT coalesce(sum(octet_length(body_text)+octet_length(title)
+             +octet_length(title_pinyin)+octet_length(title_initials)
+             +octet_length(body_initials)),0)
+             FROM search_pages WHERE workspace_id=$1) AS search_pages_bytes,
+          (SELECT count(*) FROM search_postings WHERE ws_seq=$2) AS postings_count,
+          (SELECT coalesce(sum(octet_length(postings)),0)
+             FROM search_postings WHERE ws_seq=$2) AS postings_bytes,
+          (SELECT count(*) FROM page_embeddings WHERE workspace_id=$1) AS embedding_chunks,
+          (SELECT count(DISTINCT page_id) FROM page_embeddings
+             WHERE workspace_id=$1) AS embedding_pages,
+          (SELECT coalesce(sum(octet_length(embedding::text)+octet_length(chunk_text)),0)
+             FROM page_embeddings WHERE workspace_id=$1) AS embedding_bytes,
+          (SELECT count(*) FROM comments c JOIN pages p ON p.id=c.page_id
+             WHERE p.workspace_id=$1) AS comment_count,
+          (SELECT coalesce(sum(octet_length(c.body)),0) FROM comments c
+             JOIN pages p ON p.id=c.page_id WHERE p.workspace_id=$1) AS comment_bytes,
+          (SELECT count(*) FROM page_docs d JOIN pages p ON p.id=d.page_id
+             WHERE p.workspace_id=$1 AND d.yjs_state IS NOT NULL) AS yjs_count,
+          (SELECT coalesce(sum(octet_length(d.yjs_state)),0) FROM page_docs d
+             JOIN pages p ON p.id=d.page_id WHERE p.workspace_id=$1) AS yjs_bytes,
+          (SELECT count(*) FROM row_values rv JOIN pages p ON p.id=rv.row_page_id
+             WHERE p.workspace_id=$1) AS row_count,
+          (SELECT coalesce(sum(octet_length(rv.values::text)),0) FROM row_values rv
+             JOIN pages p ON p.id=rv.row_page_id WHERE p.workspace_id=$1)
+           + (SELECT coalesce(sum(octet_length(db.def::text)),0) FROM databases db
+             JOIN pages p ON p.id=db.page_id WHERE p.workspace_id=$1) AS database_bytes,
+          (SELECT coalesce(sum(octet_length(content::text)),0)
+             FROM templates WHERE workspace_id=$1)
+           + (SELECT coalesce(sum(octet_length(be.props::text)),0) FROM board_elements be
+             JOIN pages p ON p.id=be.page_id WHERE p.workspace_id=$1)
+           + (SELECT coalesce(sum(octet_length(a.quote)+octet_length(a.note)
+             +octet_length(a.rects::text)),0) FROM pdf_annotations a
+             JOIN pages p ON p.id=a.page_id WHERE p.workspace_id=$1)
+           + (SELECT coalesce(sum(octet_length(l.context)),0) FROM page_links l
+             JOIN pages p ON p.id=l.source_page_id WHERE p.workspace_id=$1) AS other_bytes`,
+        [workspaceId, wsSeq],
+      )
+    )[0];
+    const num = (k: string) => Number(agg[k] ?? 0);
+    const inv = await attachmentInventory(workspaceId);
+    const categories = [
+      { key: "docs", label: "页面正文", count: num("alive_pages"), bytes: num("docs_bytes") },
+      { key: "trash", label: "回收站", count: num("trash_pages"), bytes: num("trash_bytes") },
+      { key: "versions", label: "版本历史", count: num("version_count"), bytes: num("version_bytes") },
+      { key: "snapshots", label: "剪藏快照", count: inv.snapshots.count, bytes: inv.snapshots.bytes },
+      { key: "attachments", label: "附件（被引用）", count: inv.referenced.count, bytes: inv.referenced.bytes },
+      { key: "orphans", label: "孤儿附件", count: inv.orphans.count, bytes: inv.orphans.bytes },
+      {
+        key: "searchIndex", label: "搜索索引",
+        count: num("search_pages"),
+        bytes: num("search_pages_bytes") + num("postings_bytes"),
+      },
+      { key: "embeddings", label: "向量索引", count: num("embedding_chunks"), bytes: num("embedding_bytes") },
+      { key: "comments", label: "评论", count: num("comment_count"), bytes: num("comment_bytes") },
+      { key: "yjs", label: "Yjs 同步状态", count: num("yjs_count"), bytes: num("yjs_bytes") },
+      { key: "databases", label: "数据库行", count: num("row_count"), bytes: num("database_bytes") },
+      { key: "other", label: "模板/白板/批注/双链", count: 0, bytes: num("other_bytes") },
+    ];
+    const tableRows = await db.query<Row>(
+      `SELECT relname AS name,
+              pg_total_relation_size(c.oid)::bigint AS total_bytes
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relkind = 'r'
+       ORDER BY total_bytes DESC`,
+    );
+    return {
+      workspaceId,
+      mode: "linked" as const,
+      totalBytes: categories.reduce((s, c) => s + c.bytes, 0),
+      categories,
+      trashOldestAt: agg.trash_oldest === null ? null : Number(agg.trash_oldest),
+      orphans: inv.orphans,
+      embeddingPages: num("embedding_pages"),
+      postingsCount: num("postings_count"),
+      settings: await storageSettings(workspaceId),
+      trashRetentionDays: await trashRetentionDays(),
+      // 全库物理大小（所有工作区合计，含索引与死元组），与上方逻辑字节分开看
+      tables: tableRows.map((r) => ({
+        name: r.name as string,
+        totalBytes: Number(r.total_bytes),
+      })),
+      dbTotalBytes: tableRows.reduce((s, r) => s + Number(r.total_bytes), 0),
+    };
+  }
+
+  /** 彻底删除回收站页面（cutoff 为空 = 全部）。有存活子页/行页的父页
+   * 本轮跳过（先清子页，下一轮再清父页），避免连带删掉存活内容。 */
+  async function purgeTrashPages(
+    workspaceId: string,
+    cutoff: number | null,
+  ): Promise<{ pages: number; bytes: number; skipped: number }> {
+    let pages = 0;
+    let bytes = 0;
+    let skipped = 0;
+    for (let pass = 0; pass < 20; pass++) {
+      const rows = await db.query<Row>(
+        `SELECT p.*, coalesce(octet_length(d.content::text),0) AS doc_bytes,
+                EXISTS (SELECT 1 FROM pages c
+                        WHERE (c.parent_id=p.id OR c.database_id=p.id)
+                          AND c.deleted_at IS NULL) AS has_alive_child
+         FROM pages p LEFT JOIN page_docs d ON d.page_id=p.id
+         WHERE p.workspace_id=$1 AND p.deleted_at IS NOT NULL
+           AND ($2::bigint IS NULL OR p.deleted_at <= $2)
+         ORDER BY p.deleted_at ASC LIMIT 500`,
+        [workspaceId, cutoff],
+      );
+      if (!rows.length) break;
+      const purgeable = rows.filter((r) => !r.has_alive_child);
+      skipped = rows.length - purgeable.length;
+      if (!purgeable.length) break;
+      await db.tx(async (tx) => {
+        for (const page of purgeable) {
+          // postings 无 FK 级联：硬删前摘除（回收站页本不在索引里，兜底）
+          await reindexPage(tx, { ...page, deleted_at: now() }, []);
+          await tx.query("DELETE FROM pages WHERE id=$1", [page.id]);
+        }
+        await bumpAccessVersion(tx, workspaceId);
+      });
+      pages += purgeable.length;
+      bytes += purgeable.reduce((s, r) => s + Number(r.doc_bytes), 0);
+      if (rows.length < 500 && skipped === 0) break;
+    }
+    return { pages, bytes, skipped };
+  }
+
+  /** 删除无引用附件行；文件按 sha 内容寻址跨工作区共享，
+   * 仅当再无任何附件行引用该 sha 时才删文件。 */
+  async function cleanupOrphanAttachments(
+    workspaceId: string,
+    graceMs: number,
+  ): Promise<{ count: number; bytes: number; filesRemoved: number; keptInGrace: number }> {
+    const inv = await attachmentInventory(workspaceId);
+    const cutoff = now() - graceMs;
+    const targets = inv.orphanRows.filter((r) => r.createdAt <= cutoff);
+    let filesRemoved = 0;
+    for (const t of targets) {
+      await db.query("DELETE FROM attachments WHERE id=$1", [t.id]);
+      const remain = await db.query<Row>(
+        "SELECT count(*)::int AS n FROM attachments WHERE sha256=$1",
+        [t.sha256],
+      );
+      if (Number(remain[0].n) === 0) {
+        await unlink(path.join(attachmentDir, t.sha256)).catch(() => {});
+        filesRemoved += 1;
+      }
+    }
+    return {
+      count: targets.length,
+      bytes: targets.reduce((s, t) => s + t.size, 0),
+      filesRemoved,
+      keptInGrace: inv.orphanRows.length - targets.length,
+    };
+  }
+
+  /** 过期剪藏快照：解除页面引用（正文保留），附件随后由孤儿回收删除。 */
+  async function expireSnapshots(
+    workspaceId: string,
+    cutoff: number,
+  ): Promise<{ pages: number; bytes: number }> {
+    const rows = await db.query<Row>(
+      `UPDATE pages p SET snapshot_attachment_id=NULL
+       FROM attachments a
+       WHERE a.id=p.snapshot_attachment_id AND p.workspace_id=$1
+         AND a.created_at <= $2
+       RETURNING p.id, a.size`,
+      [workspaceId, cutoff],
+    );
+    return {
+      pages: rows.length,
+      bytes: rows.reduce((s, r) => s + Number(r.size), 0),
+    };
+  }
+
+  async function runStorageCleanup(
+    workspaceId: string,
+    opts: {
+      trash?: boolean;
+      orphanAttachments?: boolean;
+      expiredSnapshots?: boolean;
+      snapshotMaxAgeDays?: number;
+      orphanGraceHours?: number;
+    },
+  ) {
+    const result: Record<string, unknown> = {};
+    // 顺序：先解除过期快照、再清回收站，最后扫孤儿——
+    // 前两步新产生的无引用附件在同一轮被回收。
+    if (opts.expiredSnapshots) {
+      const days = Math.max(0, opts.snapshotMaxAgeDays ?? 90);
+      result.snapshots = await expireSnapshots(
+        workspaceId,
+        now() - days * 24 * 3600 * 1000,
+      );
+    }
+    if (opts.trash) {
+      result.trash = await purgeTrashPages(workspaceId, null);
+    }
+    if (opts.orphanAttachments) {
+      const graceHours = Math.max(0, opts.orphanGraceHours ?? 24);
+      result.orphans = await cleanupOrphanAttachments(
+        workspaceId,
+        graceHours * 3600 * 1000,
+      );
+    }
+    // 大批量删除后回收死元组：外部 PG 有 autovacuum，PGlite 嵌入式
+    // 没有后台进程，不主动 VACUUM 物理文件只涨不缩。普通 VACUUM
+    // 不锁表（FULL 才重写），空间标为可复用、尾部空页截断还给 OS。
+    await db.exec(
+      "VACUUM pages, page_docs, page_versions, attachments, search_pages, search_postings",
+    ).catch(() => {});
+    return result;
+  }
+
+  /** 自动清理一轮：所有开启保留天数的工作区（启动 + 每日）。 */
+  async function autoStorageCleanupAll(): Promise<void> {
+    const rows = await db.query<Row>(
+      "SELECT key, value FROM kv WHERE key LIKE 'storage_settings:%'",
+    );
+    for (const r of rows) {
+      const workspaceId = (r.key as string).slice("storage_settings:".length);
+      const settings = await storageSettings(workspaceId);
+      const dayMs = 24 * 3600 * 1000;
+      if (settings.snapshotRetentionDays) {
+        await expireSnapshots(
+          workspaceId,
+          now() - settings.snapshotRetentionDays * dayMs,
+        );
+        await cleanupOrphanAttachments(workspaceId, dayMs);
+      }
+    }
+  }
+
+  app.get("/api/workspaces/:id/storage", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireStorageAdmin(req, id);
+    return { storage: await storageStats(id) };
+  });
+
+  app.put("/api/workspaces/:id/storage/settings", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireStorageAdmin(req, id);
+    const b = body(req);
+    const parseDays = (v: unknown, field: string): number | null => {
+      if (v === null || v === undefined) return null;
+      if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 3650) {
+        throw bad(`${field} 须为 1–3650 的整数天数或 null（关）`);
+      }
+      return v;
+    };
+    const settings: StorageSettings = {
+      snapshotRetentionDays: parseDays(b.snapshotRetentionDays, "snapshotRetentionDays"),
+    };
+    await saveStorageSettings(id, settings);
+    // 开启即清一轮并回报，避免「开了但没动静」的误解
+    const dayMs = 24 * 3600 * 1000;
+    const expired = settings.snapshotRetentionDays
+      ? await expireSnapshots(id, now() - settings.snapshotRetentionDays * dayMs)
+      : null;
+    if (expired?.pages) await cleanupOrphanAttachments(id, dayMs);
+    return { settings, expired, storage: await storageStats(id) };
+  });
+
+  app.post("/api/workspaces/:id/storage/cleanup", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireStorageAdmin(req, id);
+    const b = body(req);
+    const result = await runStorageCleanup(id, {
+      trash: b.trash === true,
+      orphanAttachments: b.orphanAttachments === true,
+      expiredSnapshots: b.expiredSnapshots === true,
+      snapshotMaxAgeDays:
+        typeof b.snapshotMaxAgeDays === "number" ? b.snapshotMaxAgeDays : undefined,
+      orphanGraceHours:
+        typeof b.orphanGraceHours === "number" ? b.orphanGraceHours : undefined,
+    });
+    emit(req, id, "page", undefined);
+    return { result, storage: await storageStats(id) };
+  });
+
+  app.post("/api/workspaces/:id/storage/rebuild-index", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireStorageAdmin(req, id);
+    const kind = body(req).kind;
+    if (kind === "embeddings") {
+      // 向量重建需要客户端的嵌入模型配置（BYOK），服务端只能清空旧向量，
+      // 由客户端在 AI 问答面板重新嵌入；清空前 UI 必须明示。
+      const rows = await db.query<Row>(
+        "DELETE FROM page_embeddings WHERE workspace_id=$1 RETURNING page_id",
+        [id],
+      );
+      return {
+        ok: true,
+        kind,
+        clearedChunks: rows.length,
+        note: "服务端向量已清空，请在 AI 问答面板用嵌入模型重新建索引",
+        storage: await storageStats(id),
+      };
+    }
+    if (kind !== "search") throw bad("kind 须为 search 或 embeddings");
+    const t0 = Date.now();
+    let pages = 0;
+    await db.tx(async (tx) => {
+      const wsSeq = await workspaceSeq(tx, id);
+      await tx.query("DELETE FROM search_postings WHERE ws_seq=$1", [wsSeq]);
+      await tx.query("DELETE FROM search_pages WHERE workspace_id=$1", [id]);
+      for (let offset = 0; ; offset += 200) {
+        const rows = await tx.query<Row>(
+          `SELECT p.id, p.workspace_id, p.title, p.icon, p.deleted_at, d.content
+           FROM pages p LEFT JOIN page_docs d ON d.page_id=p.id
+           WHERE p.workspace_id=$1 AND p.deleted_at IS NULL
+           ORDER BY p.id LIMIT 200 OFFSET $2`,
+          [id, offset],
+        );
+        if (!rows.length) break;
+        await reindexPagesBatch(
+          tx,
+          rows.map((page) => ({ page, content: asJson(page.content, []) })),
+        );
+        pages += rows.length;
+      }
+    });
+    return {
+      ok: true,
+      kind,
+      pages,
+      ms: Date.now() - t0,
+      storage: await storageStats(id),
+    };
   });
 
   /* ---------- P2b 网页剪藏 + 微信适配 + 快照 ---------- */
@@ -5746,6 +6245,17 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
   }, trashIntervalMs);
   trashTimer.unref?.();
   app.addHook("onClose", async () => clearInterval(trashTimer));
+  // 快照自动清理（保留天数默认关）：启动一轮 + 每日一轮，
+  // 失败只记日志不阻塞服务。
+  void autoStorageCleanupAll().catch((e) =>
+    app.log.warn(`存储自动清理失败：${(e as Error).message}`),
+  );
+  const storageTimer = setInterval(() => {
+    void autoStorageCleanupAll().catch((e) =>
+      app.log.warn(`存储自动清理失败：${(e as Error).message}`),
+    );
+  }, 24 * 3600 * 1000);
+  storageTimer.unref();
 
   return app;
 }

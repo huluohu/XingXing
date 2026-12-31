@@ -60,6 +60,7 @@ import type {
 import { IdbStorage } from "./storage/idb";
 import { CLIENT_ID, loadServerSession } from "./storage/api";
 import { LinkedStorage } from "./storage/linked";
+import { hasLocalStorageOps, loadLocalStorageSettings } from "./storage/manage";
 import {
   connectEvents,
   userColor,
@@ -860,6 +861,21 @@ function MainApp() {
         }
       }
       setPages(list);
+      // 单机快照自动清理（保留天数默认关）：打开应用时一轮，不阻塞
+      // 首屏。回收站保留走上方既有机制；联机由服务端每日执行。
+      if (!serverSession && hasLocalStorageOps(storage)) {
+        const retention = loadLocalStorageSettings();
+        if (retention.snapshotRetentionDays) {
+          void storage
+            .storageCleanup(ws.id, {
+              expiredSnapshots: true,
+              snapshotMaxAgeDays: retention.snapshotRetentionDays,
+              orphanAttachments: true,
+              orphanGraceHours: 24,
+            })
+            .catch(() => {});
+        }
+      }
       const first = list
         .filter((p) => p.deletedAt === null && p.parentId === null && p.kind !== "row")
         .sort((a, b) => a.sortOrder - b.sortOrder)[0];
@@ -3448,6 +3464,8 @@ function MainApp() {
         <Suspense fallback={null}>
         <SettingsPanel
           api={linkedStorage?.api ?? null}
+          storage={storage}
+          onStorageChanged={() => void reloadPages()}
           workspaceId={workspace.id}
           initialTab={settingsInitialTab}
           pageCount={alivePages.length}

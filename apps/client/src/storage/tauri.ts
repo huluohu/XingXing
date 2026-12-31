@@ -1,4 +1,5 @@
 import { logDegraded } from "../errors";
+import { getTrashRetentionDays } from "../trash";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   Backlink,
@@ -24,6 +25,14 @@ import type {
   Workspace,
 } from "@xingxing/core";
 import {
+  loadLocalStorageSettings,
+  localVectorStats,
+  type LocalStorageOps,
+  type StorageCleanupOptions,
+  type StorageCleanupResult,
+  type StorageStats,
+} from "./manage";
+import {
   makeSnippet,
   parseQuery,
   segmentText,
@@ -46,7 +55,7 @@ interface SearchRow {
   bodyText: string;
 }
 
-export class TauriStorage implements Storage {
+export class TauriStorage implements Storage, LocalStorageOps {
   private metaCache = new Map<string, PageMeta>();
   private pendingTimers = new Map<string, number>();
   private pendingWork = new Set<Promise<void>>();
@@ -314,6 +323,56 @@ export class TauriStorage implements Storage {
         titleHighlights: titleHighlights(row.title, q),
       };
     });
+  }
+  /* ---------- 存储管理（性能专项第2段C，桌面 SQLite + 本机向量 IDB） ---------- */
+  async storageStats(workspaceId: string): Promise<StorageStats> {
+    const [stats, vectors, estimate] = await Promise.all([
+      invoke<Omit<StorageStats, "settings" | "estimateUsage" | "estimateQuota">>(
+        "storage_stats",
+        { workspaceId },
+      ),
+      localVectorStats(),
+      navigator.storage?.estimate?.().catch(() => null) ?? Promise.resolve(null),
+    ]);
+    const categories = stats.categories.map((c) =>
+      c.key === "embeddings"
+        ? { ...c, count: vectors.count, bytes: vectors.bytes }
+        : c,
+    );
+    return {
+      ...stats,
+      categories,
+      totalBytes: categories.reduce((sum, c) => sum + c.bytes, 0),
+      settings: loadLocalStorageSettings(),
+      trashRetentionDays: getTrashRetentionDays(),
+      estimateUsage: estimate?.usage ?? null,
+      estimateQuota: estimate?.quota ?? null,
+    };
+  }
+  async storageCleanup(
+    workspaceId: string,
+    opts: StorageCleanupOptions,
+  ): Promise<{ result: StorageCleanupResult; storage: StorageStats }> {
+    const result = await invoke<StorageCleanupResult>("storage_cleanup", {
+      workspaceId,
+      opts,
+    });
+    return { result, storage: await this.storageStats(workspaceId) };
+  }
+  async rebuildSearchIndex(workspaceId: string): Promise<{ pages: number; ms: number }> {
+    const t0 = performance.now();
+    const pages = await this.listPages(workspaceId);
+    let count = 0;
+    for (const page of pages) {
+      if (page.deletedAt !== null) {
+        await invoke("remove_page_index", { pageId: page.id });
+        continue;
+      }
+      const doc = await this.getPageDoc(page.id);
+      await this.indexPage(page, doc?.content ?? null);
+      count += 1;
+    }
+    return { pages: count, ms: Math.round(performance.now() - t0) };
   }
 }
 

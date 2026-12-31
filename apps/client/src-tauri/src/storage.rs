@@ -275,29 +275,7 @@ pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> C
 pub fn purge_page(state: State<'_, DbState>, id: String) -> CmdResult<()> {
     let mut conn = lock(&state)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM page_docs WHERE page_id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM pages_fts WHERE page_id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM search_meta WHERE page_id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
-    tx.execute(
-        "DELETE FROM page_links WHERE source_id = ?1 OR target_id = ?1",
-        params![id],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM databases WHERE page_id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM row_values WHERE row_page_id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM page_versions WHERE page_id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM comments WHERE page_id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM comment_threads WHERE page_id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM pages WHERE id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
+    purge_page_tx(&tx, &id)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1602,4 +1580,379 @@ pub fn delete_board_elements(
         .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/* ---------- 存储管理（性能专项第2段C，桌面 SQLite 估算口径） ----------
+ * 分类字节为内容文本的 UTF-8 长度合计（length(cast(x as blob))），
+ * 与服务端逻辑字节同口径；向量索引在本机 IDB（xingxing-rag），
+ * 由 TS 侧合并进面板，Rust 只报 SQLite 部分。 */
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageCategory {
+    pub key: String,
+    pub label: String,
+    pub count: i64,
+    pub bytes: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageOrphans {
+    pub count: i64,
+    pub bytes: i64,
+    pub oldest_at: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStatsOut {
+    pub mode: String,
+    pub total_bytes: i64,
+    pub categories: Vec<StorageCategory>,
+    pub trash_oldest_at: Option<i64>,
+    pub orphans: StorageOrphans,
+}
+
+fn scalar(conn: &Connection, sql: &str, ws: &str) -> CmdResult<i64> {
+    conn.query_row(sql, params![ws], |r| r.get::<_, Option<i64>>(0))
+        .map(|v| v.unwrap_or(0))
+        .map_err(|e| e.to_string())
+}
+
+struct AttachmentRow {
+    id: String,
+    size: i64,
+    created_at: i64,
+}
+
+fn attachment_inventory(
+    conn: &Connection,
+    workspace_id: &str,
+) -> CmdResult<(Vec<AttachmentRow>, std::collections::HashSet<String>, std::collections::HashSet<String>)> {
+    let mut stmt = conn
+        .prepare("SELECT id, size, created_at FROM attachments")
+        .map_err(|e| e.to_string())?;
+    let attachments: Vec<AttachmentRow> = stmt
+        .query_map([], |r| {
+            Ok(AttachmentRow { id: r.get(0)?, size: r.get(1)?, created_at: r.get(2)? })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    drop(stmt);
+
+    let mut referenced = std::collections::HashSet::new();
+    let mut snapshot_ids = std::collections::HashSet::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT cover, snapshot_attachment_id, pdf_attachment_id
+                 FROM pages WHERE workspace_id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![workspace_id], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (cover, snapshot, pdf) = row.map_err(|e| e.to_string())?;
+            if let Some(c) = cover {
+                if let Some(id) = c.strip_prefix("attachment:") {
+                    referenced.insert(id.to_string());
+                }
+            }
+            if let Some(id) = snapshot {
+                snapshot_ids.insert(id.clone());
+                referenced.insert(id);
+            }
+            if let Some(id) = pdf {
+                referenced.insert(id);
+            }
+        }
+    }
+    // 正文/版本/模板/白板/行值/评论里出现的附件 id（attachment:<id> 等形态）
+    let mut texts: Vec<String> = Vec::new();
+    for sql in [
+        "SELECT content_json FROM page_docs",
+        "SELECT content_json FROM page_versions",
+        "SELECT content_json FROM templates",
+        "SELECT props_json FROM board_elements",
+        "SELECT values_json FROM row_values",
+        "SELECT body FROM comments",
+    ] {
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            texts.push(row.map_err(|e| e.to_string())?);
+        }
+    }
+    for att in &attachments {
+        if !referenced.contains(&att.id)
+            && texts.iter().any(|t| t.contains(&att.id))
+        {
+            referenced.insert(att.id.clone());
+        }
+    }
+    Ok((attachments, referenced, snapshot_ids))
+}
+
+#[tauri::command]
+pub fn storage_stats(
+    state: State<'_, DbState>,
+    workspace_id: String,
+) -> CmdResult<StorageStatsOut> {
+    let conn = lock(&state)?;
+    let ws = workspace_id.as_str();
+    let (attachments, referenced, snapshot_ids) = attachment_inventory(&conn, ws)?;
+    let (mut snap_c, mut snap_b, mut ref_c, mut ref_b, mut orp_c, mut orp_b) =
+        (0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
+    let mut orp_oldest: Option<i64> = None;
+    for a in &attachments {
+        if snapshot_ids.contains(&a.id) {
+            snap_c += 1;
+            snap_b += a.size;
+        } else if referenced.contains(&a.id) {
+            ref_c += 1;
+            ref_b += a.size;
+        } else {
+            orp_c += 1;
+            orp_b += a.size;
+            orp_oldest = Some(orp_oldest.map_or(a.created_at, |v| v.min(a.created_at)));
+        }
+    }
+    let cat = |key: &str, label: &str, count: i64, bytes: i64| StorageCategory {
+        key: key.into(),
+        label: label.into(),
+        count,
+        bytes,
+    };
+    let categories = vec![
+        cat("docs", "页面正文",
+            scalar(&conn, "SELECT count(*) FROM pages WHERE workspace_id=?1 AND deleted_at IS NULL", ws)?,
+            scalar(&conn, "SELECT coalesce(sum(length(cast(d.content_json as blob))),0) FROM page_docs d JOIN pages p ON p.id=d.page_id WHERE p.workspace_id=?1 AND p.deleted_at IS NULL", ws)?),
+        cat("trash", "回收站",
+            scalar(&conn, "SELECT count(*) FROM pages WHERE workspace_id=?1 AND deleted_at IS NOT NULL", ws)?,
+            scalar(&conn, "SELECT coalesce(sum(length(cast(d.content_json as blob))),0) FROM page_docs d JOIN pages p ON p.id=d.page_id WHERE p.workspace_id=?1 AND p.deleted_at IS NOT NULL", ws)?),
+        cat("versions", "版本历史",
+            scalar(&conn, "SELECT count(*) FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.workspace_id=?1", ws)?,
+            scalar(&conn, "SELECT coalesce(sum(length(cast(v.content_json as blob))),0) FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.workspace_id=?1", ws)?),
+        cat("snapshots", "剪藏快照", snap_c, snap_b),
+        cat("attachments", "附件（被引用）", ref_c, ref_b),
+        cat("orphans", "孤儿附件", orp_c, orp_b),
+        cat("searchIndex", "搜索索引",
+            scalar(&conn, "SELECT count(*) FROM search_meta", ws)?,
+            scalar(&conn, "SELECT coalesce(sum(length(cast(body_text as blob))+length(cast(title_pinyin as blob))+length(cast(title_initials as blob))+length(cast(body_initials as blob))),0) FROM search_meta", ws)?),
+        // 向量索引在 TS 侧合并（本机 IDB），这里占位零
+        cat("embeddings", "向量索引", 0, 0),
+        cat("comments", "评论",
+            scalar(&conn, "SELECT count(*) FROM comments c JOIN pages p ON p.id=c.page_id WHERE p.workspace_id=?1", ws)?,
+            scalar(&conn, "SELECT coalesce(sum(length(cast(c.body as blob))),0) FROM comments c JOIN pages p ON p.id=c.page_id WHERE p.workspace_id=?1", ws)?),
+        cat("yjs", "Yjs 同步状态",
+            scalar(&conn, "SELECT count(*) FROM page_docs d JOIN pages p ON p.id=d.page_id WHERE p.workspace_id=?1 AND d.yjs_state IS NOT NULL", ws)?,
+            scalar(&conn, "SELECT coalesce(sum(length(cast(d.yjs_state as blob))),0) FROM page_docs d JOIN pages p ON p.id=d.page_id WHERE p.workspace_id=?1", ws)?),
+        cat("databases", "数据库行",
+            scalar(&conn, "SELECT count(*) FROM row_values rv JOIN pages p ON p.id=rv.row_page_id WHERE p.workspace_id=?1", ws)?,
+            scalar(&conn, "SELECT coalesce(sum(length(cast(rv.values_json as blob))),0) FROM row_values rv JOIN pages p ON p.id=rv.row_page_id WHERE p.workspace_id=?1", ws)?
+                + scalar(&conn, "SELECT coalesce(sum(length(cast(db.def_json as blob))),0) FROM databases db JOIN pages p ON p.id=db.page_id WHERE p.workspace_id=?1", ws)?),
+        cat("other", "模板/白板/批注/双链", 0,
+            scalar(&conn, "SELECT coalesce(sum(length(cast(content_json as blob))),0) FROM templates", ws)?
+                + scalar(&conn, "SELECT coalesce(sum(length(cast(be.props_json as blob))),0) FROM board_elements be JOIN pages p ON p.id=be.page_id WHERE p.workspace_id=?1", ws)?
+                + scalar(&conn, "SELECT coalesce(sum(length(cast(a.quote as blob))+length(cast(a.note as blob))+length(cast(a.rects_json as blob))),0) FROM pdf_annotations a JOIN pages p ON p.id=a.page_id WHERE p.workspace_id=?1", ws)?
+                + scalar(&conn, "SELECT coalesce(sum(length(cast(l.context as blob))),0) FROM page_links l JOIN pages p ON p.id=l.source_id WHERE p.workspace_id=?1", ws)?),
+    ];
+    let trash_oldest_at = conn
+        .query_row(
+            "SELECT min(deleted_at) FROM pages WHERE workspace_id=?1 AND deleted_at IS NOT NULL",
+            params![ws],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(StorageStatsOut {
+        mode: "local".into(),
+        total_bytes: categories.iter().map(|c| c.bytes).sum(),
+        categories,
+        trash_oldest_at,
+        orphans: StorageOrphans { count: orp_c, bytes: orp_b, oldest_at: orp_oldest },
+    })
+}
+
+/// 彻底删除一页及其附属数据（含数据库行页，与服务端 FK 级联同语义）。
+fn purge_page_tx(tx: &rusqlite::Transaction, id: &str) -> CmdResult<()> {
+    // 数据库页：先清行页（行页本身可能不在回收站）
+    let row_ids: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT id FROM pages WHERE database_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![id], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+    };
+    for row_id in &row_ids {
+        purge_page_tx(tx, row_id)?;
+    }
+    for sql in [
+        "DELETE FROM page_docs WHERE page_id = ?1",
+        "DELETE FROM pages_fts WHERE page_id = ?1",
+        "DELETE FROM search_meta WHERE page_id = ?1",
+        "DELETE FROM page_links WHERE source_id = ?1 OR target_id = ?1",
+        "DELETE FROM databases WHERE page_id = ?1",
+        "DELETE FROM row_values WHERE row_page_id = ?1 OR database_id = ?1",
+        "DELETE FROM page_versions WHERE page_id = ?1",
+        "DELETE FROM comments WHERE page_id = ?1",
+        "DELETE FROM comment_threads WHERE page_id = ?1",
+        "DELETE FROM board_elements WHERE page_id = ?1",
+        "DELETE FROM pdf_annotations WHERE page_id = ?1",
+        "DELETE FROM pages WHERE id = ?1",
+    ] {
+        tx.execute(sql, params![id]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StorageCleanupOpts {
+    pub trash: bool,
+    pub trash_max_age_days: Option<i64>,
+    pub orphan_attachments: bool,
+    pub orphan_grace_hours: Option<i64>,
+    pub expired_snapshots: bool,
+    pub snapshot_max_age_days: Option<i64>,
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageCleanupOut {
+    pub trash: Option<serde_json::Value>,
+    pub orphans: Option<serde_json::Value>,
+    pub snapshots: Option<serde_json::Value>,
+}
+
+#[tauri::command]
+pub fn storage_cleanup(
+    state: State<'_, DbState>,
+    workspace_id: String,
+    opts: StorageCleanupOpts,
+) -> CmdResult<StorageCleanupOut> {
+    let mut conn = lock(&state)?;
+    let ws = workspace_id.as_str();
+    let day_ms: i64 = 24 * 3600 * 1000;
+    let mut out = StorageCleanupOut::default();
+
+    if opts.expired_snapshots {
+        let cutoff = now_ms() - opts.snapshot_max_age_days.unwrap_or(90).max(0) * day_ms;
+        let rows: Vec<(String, i64)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT p.id, coalesce(a.size, 0) FROM pages p
+                     LEFT JOIN attachments a ON a.id = p.snapshot_attachment_id
+                     WHERE p.workspace_id = ?1 AND p.snapshot_attachment_id IS NOT NULL
+                       AND coalesce(a.created_at, p.created_at) <= ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map(params![ws, cutoff], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            mapped.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+        };
+        let bytes: i64 = rows.iter().map(|r| r.1).sum();
+        for (id, _) in &rows {
+            conn.execute(
+                "UPDATE pages SET snapshot_attachment_id = NULL WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        out.snapshots = Some(serde_json::json!({ "pages": rows.len(), "bytes": bytes }));
+    }
+
+    if opts.trash {
+        let cutoff = opts.trash_max_age_days.map(|d| now_ms() - d * day_ms);
+        let mut purged = 0i64;
+        let mut bytes = 0i64;
+        let mut skipped = 0i64;
+        for _ in 0..20 {
+            let rows: Vec<(String, i64, bool)> = {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT p.id,
+                                coalesce(length(cast(d.content_json as blob)), 0),
+                                EXISTS (SELECT 1 FROM pages c
+                                        WHERE (c.parent_id = p.id OR c.database_id = p.id)
+                                          AND c.deleted_at IS NULL)
+                         FROM pages p LEFT JOIN page_docs d ON d.page_id = p.id
+                         WHERE p.workspace_id = ?1 AND p.deleted_at IS NOT NULL
+                           AND (?2 IS NULL OR p.deleted_at <= ?2)",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let mapped = stmt
+                    .query_map(params![ws, cutoff], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, bool>(2)?,
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?;
+                mapped.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+            };
+            let purgeable: Vec<&(String, i64, bool)> =
+                rows.iter().filter(|r| !r.2).collect();
+            skipped = (rows.len() - purgeable.len()) as i64;
+            if purgeable.is_empty() {
+                break;
+            }
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            for (id, doc_bytes, _) in &purgeable {
+                purge_page_tx(&tx, id)?;
+                purged += 1;
+                bytes += doc_bytes;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            if skipped == 0 {
+                break;
+            }
+        }
+        out.trash = Some(serde_json::json!({
+            "pages": purged, "bytes": bytes, "skipped": skipped
+        }));
+    }
+
+    if opts.orphan_attachments {
+        let grace_ms = opts.orphan_grace_hours.unwrap_or(24).max(0) * 3600 * 1000;
+        let cutoff = now_ms() - grace_ms;
+        let (attachments, referenced, snapshot_ids) = attachment_inventory(&conn, ws)?;
+        let targets: Vec<&AttachmentRow> = attachments
+            .iter()
+            .filter(|a| {
+                !referenced.contains(&a.id)
+                    && !snapshot_ids.contains(&a.id)
+                    && a.created_at <= cutoff
+            })
+            .collect();
+        let kept = attachments
+            .iter()
+            .filter(|a| !referenced.contains(&a.id) && a.created_at > cutoff)
+            .count();
+        let bytes: i64 = targets.iter().map(|a| a.size).sum();
+        for a in &targets {
+            conn.execute("DELETE FROM attachments WHERE id = ?1", params![a.id])
+                .map_err(|e| e.to_string())?;
+        }
+        out.orphans = Some(serde_json::json!({
+            "count": targets.len(), "bytes": bytes, "keptInGrace": kept
+        }));
+    }
+    Ok(out)
 }

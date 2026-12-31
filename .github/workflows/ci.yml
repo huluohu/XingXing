@@ -80,6 +80,10 @@ jobs:
         env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
         run: |
           set -o pipefail; node apps/client/scripts/search-test.mjs 2>&1 | tee /tmp/verify.log || { grep -E 'PASS|FAIL|ERROR|Timeout|passed|PAGEERROR' /tmp/verify.log | tail -n 30 | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+      - name: 性能防回归 verify-perf（CI 档 1000 页/500 行，阈值见脚本）
+        env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
+        run: |
+          set -o pipefail; node apps/client/scripts/verify-perf.mjs 2>&1 | tee /tmp/verify.log || { grep -E 'PASS|FAIL|ERROR|Timeout|passed|PAGEERROR' /tmp/verify.log | tail -n 30 | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: 失败时上传截图
         if: failure()
         uses: actions/upload-artifact@v4
@@ -98,6 +102,7 @@ jobs:
           node apps/server/scripts/verify-mcp.mjs
           node apps/server/scripts/verify-p1-security.mjs
           node apps/server/scripts/verify-security.mjs
+          node apps/server/scripts/verify-storage.mjs
       - name: 联机与实时同步验收
         env:
           PLAYWRIGHT_ANCHOR: ${{ github.workspace }}/anchor.js
@@ -107,6 +112,7 @@ jobs:
           node apps/client/scripts/verify-p2b-comments.mjs
           node apps/client/scripts/verify-p2b.mjs
           node apps/client/scripts/verify-p2c.mjs
+          node apps/client/scripts/verify-storage-web.mjs
 
   desktop-check:
     name: 桌面 cargo check (${{ matrix.os }})
