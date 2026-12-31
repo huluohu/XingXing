@@ -256,7 +256,7 @@ export function QuickNoteDialog(props: {
         <div className="quick-foot">
           <span className="quick-hint">
             {savedCount > 0
-              ? `已存 ${savedCount} 条，可继续写`
+              ? `已存 ${savedCount} 条到${target === "diary" ? "今日日记" : "收件箱"}，可继续写`
               : "回车即存，不用想标题和分类"}
           </span>
           {props.onSaveToDiary && (
