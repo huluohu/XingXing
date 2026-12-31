@@ -81,15 +81,45 @@ const MIME_EXT: Record<string, string> = {
   "image/svg+xml": "svg",
 };
 
+export interface ExportAttachmentFailure {
+  /** 附件 id（attachment:<id> / 签名 URL 里的 id）。 */
+  id: string;
+  reason: string;
+}
+
+/** 附件字节魔数嗅探扩展名（导出打包用，判定不了给 bin）。 */
+function sniffExt(bytes: Uint8Array): string {
+  const head = [...bytes.slice(0, 12)];
+  const ascii = (from: number, to: number) =>
+    String.fromCharCode(...head.slice(from, to));
+  if (head[0] === 0x89 && ascii(1, 4) === "PNG") return "png";
+  if (head[0] === 0xff && head[1] === 0xd8) return "jpg";
+  if (ascii(0, 4) === "GIF8") return "gif";
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "webp";
+  if (ascii(0, 4) === "%PDF") return "pdf";
+  if (ascii(0, 5) === "<?xml" || ascii(0, 4) === "<svg") return "svg";
+  return "bin";
+}
+
 /**
  * 全工作区导出：每页一个 MD、按页面树目录（有子页的页放进同名文件夹），
- * 数据库导出 CSV（行页 MD 在库文件夹内），data: 图片抽成 assets/ 附件。
+ * 数据库导出 CSV（行页 MD 在库文件夹内）。图片默认打包进 assets/：
+ * data: 直接抽字节；附件引用（attachment:<id> / 本站签名 URL，含
+ * S3 后端附件）经 storage.getAttachment 取字节打包，MD 改相对引用。
+ * 取不到的逐项记入 attachmentFailures 并在 ZIP 内附「导出失败报告.txt」，
+ * MD 里保留原引用，不静默缺图。外链图片保持原链接。
  */
 export async function exportWorkspace(
   storage: Storage,
   workspaceName: string,
   pages: PageMeta[],
-): Promise<{ blob: Blob; filename: string; pageCount: number }> {
+): Promise<{
+  blob: Blob;
+  filename: string;
+  pageCount: number;
+  attachmentsPackaged: number;
+  attachmentFailures: ExportAttachmentFailure[];
+}> {
   const alive = pages.filter((p) => p.deletedAt === null);
   const byId = new Map(alive.map((p) => [p.id, p]));
   const childrenOf = new Map<string, PageMeta[]>();
@@ -122,19 +152,40 @@ export async function exportWorkspace(
 
   let assetSeq = 0;
   const assetEntries: ZipEntry[] = [];
-  /** data: 图片抽附件，返回相对引用；外链原样。 */
+  // 附件引用先占位、MD 生成完再统一取字节打包（imageUrl 回调是同步的）：
+  // 占位符带附件 id 与页面目录深度，成功换相对 assets/ 引用，
+  // 失败换回原引用并逐项报告。同一附件多处引用只打包一份。
+  const pendingAttachments = new Map<
+    string,
+    { original: string; placeholders: { token: string; depth: number }[] }
+  >();
+  let placeholderSeq = 0;
   const extractImage = (pageDir: string) => (url: string): string => {
-    const match = url.match(/^data:([^;,]+);base64,(.*)$/s);
-    if (!match) return url;
-    assetSeq += 1;
-    const ext = MIME_EXT[match[1]] ?? "bin";
-    const name = `assets/image-${assetSeq}.${ext}`;
-    const binary = atob(match[2]);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    assetEntries.push({ name, data: bytes });
     const depth = pageDir ? pageDir.split("/").length : 0;
-    return `${"../".repeat(depth)}${name}`;
+    const match = url.match(/^data:([^;,]+);base64,(.*)$/s);
+    if (match) {
+      assetSeq += 1;
+      const ext = MIME_EXT[match[1]] ?? "bin";
+      const name = `assets/image-${assetSeq}.${ext}`;
+      const binary = atob(match[2]);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      assetEntries.push({ name, data: bytes });
+      return `${"../".repeat(depth)}${name}`;
+    }
+    const attId =
+      url.match(/^attachment:([0-9a-fA-F-]{36,64})$/)?.[1] ??
+      url.match(/\/api\/attachments\/([0-9a-fA-F-]{36})/)?.[1];
+    if (!attId) return url; // 外链图片保持原链接
+    placeholderSeq += 1;
+    const token = `xx-export-attachment-${placeholderSeq}`;
+    const entry = pendingAttachments.get(attId) ?? {
+      original: url,
+      placeholders: [],
+    };
+    entry.placeholders.push({ token, depth });
+    pendingAttachments.set(attId, entry);
+    return token;
   };
 
   const pageTitle = (id: string) => {
@@ -189,11 +240,68 @@ export async function exportWorkspace(
   };
 
   for (const root of childrenOf.get("") ?? []) await writePage(root, "");
+
+  // 附件打包：逐个取字节（S3 后端经服务端代理读回），失败逐项报告
+  const attachmentFailures: ExportAttachmentFailure[] = [];
+  let attachmentsPackaged = 0;
+  const replacements = new Map<string, string>();
+  for (const [attId, pending] of pendingAttachments) {
+    let bytes: Uint8Array | null = null;
+    let reason = "";
+    try {
+      const buf = await storage.getAttachment(attId);
+      if (buf && buf.byteLength > 0) bytes = new Uint8Array(buf);
+      else reason = "附件字节取不到（已删除、后端不可达或无权限）";
+    } catch (e) {
+      reason = humanizeError(e, "附件读取失败");
+    }
+    if (bytes) {
+      assetSeq += 1;
+      const name = `assets/image-${assetSeq}.${sniffExt(bytes)}`;
+      assetEntries.push({ name, data: bytes });
+      attachmentsPackaged += 1;
+      for (const p of pending.placeholders) {
+        replacements.set(p.token, `${"../".repeat(p.depth)}${name}`);
+      }
+    } else {
+      attachmentFailures.push({ id: attId, reason });
+      for (const p of pending.placeholders) {
+        replacements.set(p.token, pending.original);
+      }
+    }
+  }
+  if (replacements.size) {
+    for (const entry of entries) {
+      if (!entry.name.endsWith(".md")) continue;
+      let text = decoder.decode(entry.data);
+      let changed = false;
+      for (const [token, replacement] of replacements) {
+        if (text.includes(token)) {
+          text = text.split(token).join(replacement);
+          changed = true;
+        }
+      }
+      if (changed) entry.data = encoder.encode(text);
+    }
+  }
   entries.push(...assetEntries);
+  if (attachmentFailures.length) {
+    const report = [
+      `导出附件失败报告（${attachmentFailures.length} 项）`,
+      "以下附件未能打包进 assets/，Markdown 里保留了原引用；",
+      "修复后（恢复附件/后端配置）重新导出即可。",
+      "",
+      ...attachmentFailures.map((f) => `- attachment:${f.id}：${f.reason}`),
+      "",
+    ].join("\n");
+    entries.push({ name: "导出失败报告.txt", data: encoder.encode(report) });
+  }
   return {
     blob: createZip(entries),
     filename: `${safeName(workspaceName)}-导出.zip`,
     pageCount: alive.length,
+    attachmentsPackaged,
+    attachmentFailures,
   };
 }
 

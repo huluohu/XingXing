@@ -39,9 +39,13 @@ export function safeHref(raw: unknown): string | null {
   if (!m) return href; // 无协议的相对引用
   return ["http", "https", "mailto"].includes(m[1].toLowerCase()) ? href : null;
 }
-/** 图片 src：safeHref 之外允许 data:image/*（本地图片内嵌导出）。 */
+/** 图片 src：safeHref 之外允许 data:image/*（本地图片内嵌导出）
+ * 与 attachment:<id> 附件引用（导出时打包进 assets/，见 transfer.ts）。 */
 function safeImageSrc(raw: unknown): string | null {
   if (typeof raw === "string" && /^data:image\/(png|jpeg|gif|webp|avif|bmp|x-icon);/i.test(raw)) {
+    return raw;
+  }
+  if (typeof raw === "string" && /^attachment:[0-9a-fA-F-]{36,64}$/.test(raw)) {
     return raw;
   }
   return safeHref(raw);
@@ -224,9 +228,9 @@ function blocksMd(
       case "video":
       case "audio":
       case "file": {
-        const url = safeHref(props.url);
+        const url = safeImageSrc(props.url);
         const name = String(props.name ?? props.caption ?? props.url ?? "");
-        if (url) lines.push(`[${name}](${url})`, "");
+        if (url) lines.push(`[${name}](${opts.imageUrl ? opts.imageUrl(url) : url})`, "");
         break;
       }
       case "table": {
@@ -346,8 +350,8 @@ function blocksHtml(blocks: Block[], opts: ExportOptions, nest = 0): string {
       case "video":
       case "audio":
       case "file": {
-        const url = safeHref(props.url);
-        if (url) out += `<p><a href="${escHtml(url)}">${escHtml(String(props.name ?? url))}</a></p>\n`;
+        const url = safeImageSrc(props.url);
+        if (url) out += `<p><a href="${escHtml(opts.imageUrl ? opts.imageUrl(url) : url)}">${escHtml(String(props.name ?? url))}</a></p>\n`;
         break;
       }
       case "table": {

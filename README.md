@@ -86,12 +86,24 @@ docker compose pull && docker compose up -d   # 升级，数据在 ./data 里不
 - **公网访问**：请套 HTTPS 反向代理（Nginx/Caddy/Cloudflare Tunnel 均可），把 `PUBLIC_URL` 填成你的域名，并设 `TRUST_PROXY=1`（默认不信任 `X-Forwarded-*` 头，直连暴露时伪造头可污染分享/邀请链接与限速判定；只在反代确实会覆写这些头时开启）。
 - 多实例/大并发才需要外部 PostgreSQL，属可选升级，见仓库 `docker-compose.yml` 的 scale profile 说明。
 
+**附件存 S3 兼容对象存储（可选，默认本地）**：服务端附件默认存 `./data/attachments`。想把附件字节放进 R2 / OSS / COS / MinIO / AWS S3，在 compose 的 app 环境变量里配置（桶须预先建好，凭据只走环境变量、不进数据库）：
+
+| 变量 | 说明 |
+|---|---|
+| `S3_BUCKET` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` | 三者齐全才启用；缺一按未配置运行（附件存本地） |
+| `S3_ENDPOINT` | R2：`https://<account>.r2.cloudflarestorage.com`；OSS：`https://oss-cn-hangzhou.aliyuncs.com`；COS：`https://cos.ap-guangzhou.myqcloud.com`；MinIO：`http://minio:9000`；AWS 不填 |
+| `S3_REGION` | R2 填 `auto`，OSS/COS 填桶所在地域，MinIO/AWS 默认 `us-east-1` |
+| `S3_PUBLIC_URL` | 可选。公开桶/自定义域名直链前缀；填了读取走直链——等同公开链接，知道链接的人都能看，私有桶不要填 |
+| `S3_FORCE_PATH_STYLE` | 可选。`1`=path-style、`0`=virtual-hosted；不填时 MinIO 类自建自动 path-style，云厂商自动 virtual-hosted |
+
+启用后新附件（含剪藏图片）进桶，读取现签 1 小时预签名 URL，页面权限与分享规则不变；上传失败自动回退本地并标记待同步，服务端定期重试。存量附件在设置页「存储」面板一键迁移（本地↔S3 双向，逐个校验哈希后切换，不先删源，源副本可在一键清理里回收）。正文引用始终是本站附件 id，换后端不改文；导出工作区 ZIP 默认把附件（含 S3 附件）打包进 `assets/`，失败逐项附报告。注意 OSS/COS 有出口流量费，R2 免出口费；建议用只限该桶的受限子账号密钥。
+
 部署好后，在客户端侧栏「连接 / 绑定服务端」登录，即可把本地工作区绑上去开启多端同步；也可以直接用浏览器打开服务端地址当 Web 版用。
 
 ## 数据与退出
 
 - **数据存哪**：单机版存在你设备本地；自托管版存在你服务器的 `./data`。狌狌没有云端账号体系，你的数据不经过任何第三方服务器。
-- **随时带走**：侧栏「导出工作区」生成 ZIP——每页一个 Markdown 文件（目录镜像页面树，双链写成 `[[标题]]`）、数据库另有 CSV（Excel 可直接开）、本地图片抽到 `assets/` 相对引用。解压后用任意 Markdown 阅读器（Typora/Obsidian/VS Code）即可完整打开，不依赖狌狌。
+- **随时带走**：侧栏「导出工作区」生成 ZIP——每页一个 Markdown 文件（目录镜像页面树，双链写成 `[[标题]]`）、数据库另有 CSV（Excel 可直接开）、图片（含 S3 后端附件）抽到 `assets/` 相对引用，打包失败逐项附报告。解压后用任意 Markdown 阅读器（Typora/Obsidian/VS Code）即可完整打开，不依赖狌狌。
 - 导出不包含：回收站页面、评论、版本历史、权限/分享链接、账号与 API Key；外链图片保持原链接。
 - **AI 数据去向**：AI 功能默认关闭；开启后内容只发往你自己配置的接口（你的 API Key 或本地 Ollama），Key 只存本机。单机/桌面端直连供应商；联机 Web 版因浏览器跨域限制，请求经你自托管的服务端转发，Key 只随请求经手、不落库、不记日志。
 
@@ -118,7 +130,7 @@ docker compose pull && docker compose up -d   # 升级，数据在 ./data 里不
 ## 还在规划中（现状说明）
 
 下面这些还没做，写在这里免得你按图索骥找不到：通行密钥 / OIDC 登录
-（现状邮箱+密码）、S3 附件存储（现状存本地/服务端目录）、桌面自动更新
+（现状邮箱+密码）、桌面自动更新
 （现状手动下载新版）、块级引用/嵌入（现状页面级双链）、Skill 宿主执行与
 官方技能库（现状技能页只作页面、官方 Skill 包给外部 Agent）、定时自动化
 （现状只有数据库触发器）、浏览器扩展（现状书签小书签+粘贴链接剪藏）、

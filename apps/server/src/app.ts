@@ -48,6 +48,13 @@ import {
 } from "./clip.js";
 import { EventsHub, createCollab } from "./collab.js";
 import {
+  S3Client,
+  S3Error,
+  attachmentObjectKey,
+  s3ConfigFromEnv,
+  s3PublicUrlFromEnv,
+} from "./s3.js";
+import {
   LINK_PLACEHOLDER,
   POSTING_SHARD_SHIFT,
   SEARCH_INDEX_VERSION,
@@ -982,37 +989,168 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const b = Buffer.from(expect);
     return a.length === b.length && timingSafeEqual(a, b);
   }
-  /** 内容寻址存附件（本地文件系统起步；S3 兼容接口预留，见 compose 的 S3_*）。 */
+  /* ---------- 附件后端（图床一期：local / s3 / external） ----------
+   * 正文引用不变（attachment:<id> 与 /api/attachments/<id> 签名 URL），
+   * 字节放哪由附件记录的 backend/object_key/external_url 映射。
+   * S3 未配置（默认）时与纯本地行为完全一致；配置后新附件进桶，
+   * PUT 失败回退本地并标 sync_state=pending 待迁移/重试补传，
+   * 绝不因图床故障丢图或卡编辑。凭据只走 env（见 s3.ts）。 */
+  const s3Cfg = s3ConfigFromEnv((m) => app.log.warn(m));
+  const s3 = s3Cfg ? new S3Client(s3Cfg) : null;
+  const s3PublicUrl = s3Cfg?.publicUrl ?? s3PublicUrlFromEnv();
+  /** 预签名读取有效期：短时 1 小时（与 Notion 同档），每次读取现签。 */
+  const S3_PRESIGN_SECONDS = 3600;
+
+  type AttachmentBackend = "local" | "s3" | "external";
+  const backendOf = (att: Row): AttachmentBackend =>
+    att.backend === "s3" || att.backend === "external"
+      ? att.backend
+      : "local";
+
+  async function writeLocalAttachment(sha: string, bytes: Buffer): Promise<void> {
+    await mkdir(attachmentDir, { recursive: true });
+    const file = path.join(attachmentDir, sha);
+    if (!existsSync(file)) await writeFile(file, bytes);
+  }
+  async function readLocalAttachment(sha: string): Promise<Buffer | null> {
+    try {
+      return await readFile(path.join(attachmentDir, sha));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 按后端读附件字节（快照渲染、迁移校验、Bearer 直读、导出代理共用）。
+   * s3 后端但本机已撤 S3 配置时回退本地副本（迁移不先删源，副本可能
+   * 还在）；external 走 SSRF 防护后抓取。读不到返回 null。
+   */
+  async function readAttachmentBytes(att: Row): Promise<Buffer | null> {
+    const backend = backendOf(att);
+    if (backend === "s3" && att.object_key && s3) {
+      try {
+        return await s3.getObject(att.object_key as string);
+      } catch (e) {
+        app.log.warn(
+          `附件 ${att.id} S3 读取失败：${e instanceof S3Error ? e.summary() : (e as Error).message}`,
+        );
+        return readLocalAttachment(att.sha256 as string);
+      }
+    }
+    if (backend === "external" && att.external_url) {
+      try {
+        const url = await assertPublicUrlAllowed(att.external_url as string, {
+          purpose: "读取外链附件",
+        });
+        const res = await fetch(url, {
+          redirect: "manual",
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!res.ok) return null;
+        return Buffer.from(await res.arrayBuffer());
+      } catch {
+        return null;
+      }
+    }
+    return readLocalAttachment(att.sha256 as string);
+  }
+
+  /**
+   * 现签读取 URL：s3 私有桶给预签名短时 URL、公开桶给直链、external
+   * 原样、local 给既有 HMAC 签名 URL。s3 后端但配置已撤且无公开直链
+   * 时返回 null（调用方回退本地副本或报错，不伪造链接）。
+   */
+  async function attachmentReadUrl(att: Row): Promise<string | null> {
+    const backend = backendOf(att);
+    if (backend === "external") return (att.external_url as string) ?? null;
+    if (backend === "s3" && att.object_key) {
+      const key = att.object_key as string;
+      if (s3PublicUrl) return `${s3PublicUrl}/${key.split("/").map(encodeURIComponent).join("/")}`;
+      if (s3) return s3.presignedGetUrl(key, S3_PRESIGN_SECONDS);
+      return null;
+    }
+    return signedAttachmentUrl(att.id as string);
+  }
+
+  /**
+   * 内容寻址存附件：同工作区同 sha 直接复用（去重，不重复上传）。
+   * 返回的 url 恒为本站签名 URL（会进正文长期引用，不能放短时
+   * 预签名）；读取时由 GET /api/attachments/:id 按后端现签跳转。
+   */
   async function storeAttachment(
     workspaceId: string,
     userId: string,
     bytes: Buffer,
     mime: string,
-  ): Promise<{ id: string; url: string; size: number; mime: string }> {
+  ): Promise<{
+    id: string; url: string; size: number; mime: string;
+    backend: AttachmentBackend; syncState: "synced" | "pending";
+  }> {
     mime = normalizeMime(mime);
     const sha = createHash("sha256").update(bytes).digest("hex");
     const existing = await db.query<Row>(
-      "SELECT id FROM attachments WHERE workspace_id=$1 AND sha256=$2",
+      "SELECT id, backend, sync_state FROM attachments WHERE workspace_id=$1 AND sha256=$2",
       [workspaceId, sha],
     );
-    let id = existing[0]?.id as string | undefined;
-    if (!id) {
-      id = randomUUID();
-      await mkdir(attachmentDir, { recursive: true });
-      const file = path.join(attachmentDir, sha);
-      if (!existsSync(file)) await writeFile(file, bytes);
-      await db.query(
-        `INSERT INTO attachments(id,workspace_id,sha256,mime,size,created_by,created_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,sha256) DO NOTHING`,
-        [id, workspaceId, sha, mime, bytes.length, userId, now()],
-      );
-      const rows = await db.query<Row>(
-        "SELECT id FROM attachments WHERE workspace_id=$1 AND sha256=$2",
-        [workspaceId, sha],
-      );
-      id = rows[0].id as string;
+    if (existing[0]) {
+      return {
+        id: existing[0].id as string,
+        url: await signedAttachmentUrl(existing[0].id as string),
+        size: bytes.length,
+        mime,
+        backend: backendOf(existing[0]),
+        syncState: existing[0].sync_state === "pending" ? "pending" : "synced",
+      };
     }
-    return { id, url: await signedAttachmentUrl(id), size: bytes.length, mime };
+    let backend: AttachmentBackend = "local";
+    let objectKey: string | null = null;
+    let syncState: "synced" | "pending" = "synced";
+    let syncError: string | null = null;
+    if (s3) {
+      objectKey = attachmentObjectKey(sha, mime);
+      try {
+        // 跨工作区同内容同 key：桶里已有且大小一致就不重复 PUT
+        const head = await s3.headObject(objectKey);
+        if (!head || head.size !== bytes.length) {
+          await s3.putObject(objectKey, bytes, mime);
+        }
+        backend = "s3";
+      } catch (e) {
+        // 失败回退本地 + 标记待同步（存储面板可见、迁移任务可重试）
+        backend = "local";
+        syncState = "pending";
+        syncError = e instanceof S3Error ? e.summary() : (e as Error).message;
+        app.log.warn(`附件 S3 上传失败回退本地待同步：${syncError}`);
+        await writeLocalAttachment(sha, bytes);
+      }
+    } else {
+      await writeLocalAttachment(sha, bytes);
+    }
+    const id = randomUUID();
+    await db.query(
+      `INSERT INTO attachments(id,workspace_id,sha256,mime,size,created_by,created_at,
+         backend,object_key,sync_state,sync_error,sync_attempts)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       ON CONFLICT(workspace_id,sha256) DO NOTHING`,
+      [
+        id, workspaceId, sha, mime, bytes.length, userId, now(),
+        backend, objectKey, syncState, syncError,
+        syncState === "pending" ? 1 : 0,
+      ],
+    );
+    const rows = await db.query<Row>(
+      "SELECT id, backend, sync_state FROM attachments WHERE workspace_id=$1 AND sha256=$2",
+      [workspaceId, sha],
+    );
+    const row = rows[0];
+    return {
+      id: row.id as string,
+      url: await signedAttachmentUrl(row.id as string),
+      size: bytes.length,
+      mime,
+      backend: backendOf(row),
+      syncState: row.sync_state === "pending" ? "pending" : "synced",
+    };
   }
   /**
    * 把内容 JSON 里的 data: 图片抽成附件并改写为签名 URL（绑定上行/粘贴图片）。
@@ -3167,28 +3305,62 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (!rows[0]) throw notFound("附件");
     await requireRole(req, rows[0].workspace_id as string, "viewer");
     if (!(await canReadAttachment(me(req).id, rows[0]))) throw forbidden();
-    return { url: await signedAttachmentUrl(id) };
+    // 现签：s3 私有桶预签名短时 URL / 公开直链 / external 原样 /
+    // local 既有签名 URL。权限判定在签发前，模型不变。
+    const url = await attachmentReadUrl(rows[0]);
+    if (!url) {
+      throw new ApiError(
+        503, "attachment_backend_unavailable",
+        "附件在 S3 后端但服务端未配置 S3，无法签发读取链接",
+      );
+    }
+    return { url, backend: backendOf(rows[0]) };
   });
   app.get("/api/attachments/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
     const rows = await db.query<Row>("SELECT * FROM attachments WHERE id=$1", [id]);
     if (!rows[0]) throw notFound("附件");
     const att = rows[0];
-    // 鉴权：签名 URL（<img> 用）或 Bearer + 工作区成员
+    // 鉴权：签名 URL（<img> 用）或 Bearer + 页面引用权限门
     const t = ((req.query as Row)?.t as string) ?? "";
     const signed = t ? await verifyAttachmentSig(id, t) : false;
+    let bearer = false;
     if (!signed) {
       const auth = req.headers.authorization ?? "";
-      const user = await verifyAccessToken(
-        auth.startsWith("Bearer ") ? auth.slice(7) : "",
-      );
+      const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+      const user = token.startsWith("xxk_")
+        ? await verifyApiKey(token)
+        : await verifyAccessToken(token);
       if (!user) throw new ApiError(401, "unauthorized", "请先登录");
+      // API Key 限定工作区时不越界（与 requireRole 同口径）
+      if (user.apiKey?.workspaceId && user.apiKey.workspaceId !== att.workspace_id) {
+        throw forbidden();
+      }
       if (!(await canReadAttachment(user.id, att))) throw forbidden();
+      bearer = true;
     }
-    let bytes: Buffer;
-    try {
-      bytes = await readFile(path.join(attachmentDir, att.sha256 as string));
-    } catch {
+    // s3/external 且非 Bearer 直读：302 到现签的预签名/直链/外链，
+    // 字节不经服务端（CDN/桶直出）；Bearer 直读（PDF/导出取字节）
+    // 由服务端代理读回，免桶 CORS 配置且行为与本地一致。
+    if (!bearer && backendOf(att) !== "local") {
+      const url = await attachmentReadUrl(att);
+      if (url) {
+        return reply
+          .code(302)
+          .header("location", url)
+          .header("cache-control", "private, max-age=300")
+          .send();
+      }
+      // 配置已撤：落到下方读本地副本，没有副本再报后端不可用
+    }
+    const bytes = await readAttachmentBytes(att);
+    if (!bytes) {
+      if (backendOf(att) === "s3" && !s3) {
+        throw new ApiError(
+          503, "attachment_backend_unavailable",
+          "附件在 S3 后端但服务端未配置 S3，且无本地副本",
+        );
+      }
       throw notFound("附件文件");
     }
     // MIME 由上传请求头决定、不可信：规范化后仅白名单（图片/音视频/PDF）内联，
@@ -3295,12 +3467,19 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     snapshots: { count: number; bytes: number };
     referenced: { count: number; bytes: number };
     orphans: { count: number; bytes: number; oldestAt: number | null };
-    orphanRows: { id: string; sha256: string; size: number; createdAt: number }[];
+    orphanRows: {
+      id: string; sha256: string; size: number; createdAt: number;
+      backend: AttachmentBackend; objectKey: string | null;
+    }[];
+    /** 按后端分布（图床一期存储面板）：local/s3/external + 待同步。 */
+    backends: Record<AttachmentBackend, { count: number; bytes: number }>;
+    pending: { count: number; bytes: number };
   }
   async function attachmentInventory(workspaceId: string): Promise<AttachmentInventory> {
     const [rows, referenced, snapRows] = await Promise.all([
       db.query<Row>(
-        "SELECT id, sha256, size, created_at FROM attachments WHERE workspace_id=$1",
+        `SELECT id, sha256, size, created_at, backend, object_key, sync_state
+         FROM attachments WHERE workspace_id=$1`,
         [workspaceId],
       ),
       referencedAttachmentIds(workspaceId),
@@ -3317,11 +3496,24 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       referenced: { count: 0, bytes: 0 },
       orphans: { count: 0, bytes: 0, oldestAt: null },
       orphanRows: [],
+      backends: {
+        local: { count: 0, bytes: 0 },
+        s3: { count: 0, bytes: 0 },
+        external: { count: 0, bytes: 0 },
+      },
+      pending: { count: 0, bytes: 0 },
     };
     for (const r of rows) {
       const size = Number(r.size);
       inv.total.count += 1;
       inv.total.bytes += size;
+      const backend = backendOf(r);
+      inv.backends[backend].count += 1;
+      inv.backends[backend].bytes += size;
+      if (r.sync_state === "pending") {
+        inv.pending.count += 1;
+        inv.pending.bytes += size;
+      }
       if (snapshotIds.has(r.id as string)) {
         inv.snapshots.count += 1;
         inv.snapshots.bytes += size;
@@ -3341,6 +3533,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           sha256: r.sha256 as string,
           size,
           createdAt,
+          backend,
+          objectKey: (r.object_key as string | null) ?? null,
         });
       }
     }
@@ -3439,6 +3633,14 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       categories,
       trashOldestAt: agg.trash_oldest === null ? null : Number(agg.trash_oldest),
       orphans: inv.orphans,
+      // 附件后端分布（图床一期）：只报配置状态与占用，
+      // 不回 endpoint/桶名/任何凭据信息。
+      attachmentBackends: {
+        s3Configured: Boolean(s3),
+        s3PublicUrl: Boolean(s3PublicUrl),
+        backends: inv.backends,
+        pending: inv.pending,
+      },
       embeddingPages: num("embedding_pages"),
       postingsCount: num("postings_count"),
       settings: await storageSettings(workspaceId),
@@ -3492,16 +3694,20 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     return { pages, bytes, skipped };
   }
 
-  /** 删除无引用附件行；文件按 sha 内容寻址跨工作区共享，
-   * 仅当再无任何附件行引用该 sha 时才删文件。 */
+  /** 删除无引用附件行；文件/对象按内容寻址跨工作区共享，
+   * 仅当再无附件行引用时才删。external 外链不归我们管，永不删。 */
   async function cleanupOrphanAttachments(
     workspaceId: string,
     graceMs: number,
-  ): Promise<{ count: number; bytes: number; filesRemoved: number; keptInGrace: number }> {
+  ): Promise<{
+    count: number; bytes: number; filesRemoved: number;
+    objectsRemoved: number; keptInGrace: number;
+  }> {
     const inv = await attachmentInventory(workspaceId);
     const cutoff = now() - graceMs;
     const targets = inv.orphanRows.filter((r) => r.createdAt <= cutoff);
     let filesRemoved = 0;
+    let objectsRemoved = 0;
     for (const t of targets) {
       await db.query("DELETE FROM attachments WHERE id=$1", [t.id]);
       const remain = await db.query<Row>(
@@ -3509,16 +3715,104 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         [t.sha256],
       );
       if (Number(remain[0].n) === 0) {
+        const existed = existsSync(path.join(attachmentDir, t.sha256));
         await unlink(path.join(attachmentDir, t.sha256)).catch(() => {});
-        filesRemoved += 1;
+        if (existed) filesRemoved += 1;
+      }
+      if (t.backend === "s3" && t.objectKey && s3) {
+        const remainObj = await db.query<Row>(
+          `SELECT count(*)::int AS n FROM attachments
+           WHERE object_key=$1 AND backend='s3'`,
+          [t.objectKey],
+        );
+        if (Number(remainObj[0].n) === 0) {
+          try {
+            await s3.deleteObject(t.objectKey);
+            objectsRemoved += 1;
+          } catch (e) {
+            app.log.warn(
+              `孤儿附件 S3 对象删除失败（${t.objectKey}）：${
+                e instanceof S3Error ? e.summary() : (e as Error).message
+              }`,
+            );
+          }
+        }
       }
     }
     return {
       count: targets.length,
       bytes: targets.reduce((s, t) => s + t.size, 0),
       filesRemoved,
+      objectsRemoved,
       keptInGrace: inv.orphanRows.length - targets.length,
     };
+  }
+
+  /**
+   * 回收已迁移附件的源副本（迁移不先删源，确认后由存储清理回收）：
+   * backend=s3 的行删本地文件（无 local 行引用同 sha 时）；
+   * backend=local 且已同步的行删 S3 对象（无 s3 行引用同 key 时，
+   * pending 行不算——它的对象可能还没传上去）。external 不动。
+   */
+  async function reclaimMigratedSources(
+    workspaceId: string,
+  ): Promise<{ localFilesRemoved: number; objectsRemoved: number; bytes: number }> {
+    const rows = await db.query<Row>(
+      `SELECT id, sha256, size, backend, object_key, sync_state
+       FROM attachments WHERE workspace_id=$1 AND backend IN ('local','s3')`,
+      [workspaceId],
+    );
+    let localFilesRemoved = 0;
+    let objectsRemoved = 0;
+    let bytes = 0;
+    const seenSha = new Set<string>();
+    const seenKey = new Set<string>();
+    for (const r of rows) {
+      const sha = r.sha256 as string;
+      const key = (r.object_key as string | null) ?? null;
+      if (backendOf(r) === "s3" && !seenSha.has(sha)) {
+        seenSha.add(sha);
+        const remainLocal = await db.query<Row>(
+          `SELECT count(*)::int AS n FROM attachments
+           WHERE sha256=$1 AND backend='local'`,
+          [sha],
+        );
+        const file = path.join(attachmentDir, sha);
+        if (Number(remainLocal[0].n) === 0 && existsSync(file)) {
+          await unlink(file).catch(() => {});
+          localFilesRemoved += 1;
+          bytes += Number(r.size);
+        }
+      }
+      if (
+        backendOf(r) === "local" && r.sync_state !== "pending" &&
+        key && s3 && !seenKey.has(key)
+      ) {
+        seenKey.add(key);
+        const remainS3 = await db.query<Row>(
+          `SELECT count(*)::int AS n FROM attachments
+           WHERE object_key=$1 AND backend='s3'`,
+          [key],
+        );
+        if (Number(remainS3[0].n) === 0) {
+          const head = await s3.headObject(key).catch(() => null);
+          if (head) {
+            try {
+              await s3.deleteObject(key);
+              objectsRemoved += 1;
+              bytes += head.size;
+            } catch (e) {
+              app.log.warn(
+                `回收 S3 源对象失败（${key}）：${
+                  e instanceof S3Error ? e.summary() : (e as Error).message
+                }`,
+              );
+            }
+          }
+        }
+      }
+    }
+    return { localFilesRemoved, objectsRemoved, bytes };
   }
 
   /** 过期剪藏快照：解除页面引用（正文保留），附件随后由孤儿回收删除。 */
@@ -3548,6 +3842,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       expiredSnapshots?: boolean;
       snapshotMaxAgeDays?: number;
       orphanGraceHours?: number;
+      reclaimMigratedSources?: boolean;
     },
   ) {
     const result: Record<string, unknown> = {};
@@ -3569,6 +3864,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         workspaceId,
         graceHours * 3600 * 1000,
       );
+    }
+    if (opts.reclaimMigratedSources) {
+      result.reclaimed = await reclaimMigratedSources(workspaceId);
     }
     // 大批量删除后回收死元组：外部 PG 有 autovacuum，PGlite 嵌入式
     // 没有后台进程，不主动 VACUUM 物理文件只涨不缩。普通 VACUUM
@@ -3640,6 +3938,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         typeof b.snapshotMaxAgeDays === "number" ? b.snapshotMaxAgeDays : undefined,
       orphanGraceHours:
         typeof b.orphanGraceHours === "number" ? b.orphanGraceHours : undefined,
+      reclaimMigratedSources: b.reclaimMigratedSources === true,
     });
     emit(req, id, "page", undefined);
     return { result, storage: await storageStats(id) };
@@ -3694,6 +3993,185 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       ms: Date.now() - t0,
       storage: await storageStats(id),
     };
+  });
+
+  /* ---------- 附件后端迁移（图床一期 §4.5） ----------
+   * 管理员触发的后台批量任务：local↔s3 双向，逐个校验 SHA-256 后
+   * 才切换 backend 字段，切换前不删源（源副本由存储清理回收）。
+   * 失败逐项记录、任务可续跑（已迁移的按 backend 过滤自动跳过，
+   * pending 待同步行在 toS3 方向一并补传）。external 行不参与。
+   * 任务状态在内存（单实例口径；多实例部署时在触发实例上查询）。 */
+  interface AttachmentMigrationJob {
+    id: string;
+    workspaceId: string;
+    direction: "toS3" | "toLocal";
+    status: "running" | "done" | "failed";
+    total: number;
+    processed: number;
+    migrated: number;
+    skipped: number;
+    failed: { id: string; error: string }[];
+    startedAt: number;
+    finishedAt: number | null;
+  }
+  const migrationJobs = new Map<string, AttachmentMigrationJob>();
+
+  async function migrateOneAttachment(
+    att: Row,
+    direction: "toS3" | "toLocal",
+  ): Promise<"migrated" | "skipped"> {
+    const backend = backendOf(att);
+    if (backend === "external") return "skipped";
+    const sha = att.sha256 as string;
+    const mime = normalizeMime(att.mime);
+    if (direction === "toS3") {
+      if (backend === "s3") return "skipped";
+      if (!s3) throw new Error("服务端未配置 S3");
+      const bytes = await readLocalAttachment(sha);
+      if (!bytes) throw new Error("本地文件缺失，无法迁移");
+      if (createHash("sha256").update(bytes).digest("hex") !== sha) {
+        throw new Error("本地文件哈希与记录不一致，已跳过不切换");
+      }
+      const key =
+        (att.object_key as string | null) ?? attachmentObjectKey(sha, mime);
+      const head = await s3.headObject(key);
+      if (!head || head.size !== bytes.length) {
+        await s3.putObject(key, bytes, mime);
+      }
+      // 切字段前回读校验：桶里字节哈希对上才算迁移成功
+      const back = await s3.getObject(key);
+      if (createHash("sha256").update(back).digest("hex") !== sha) {
+        throw new Error("S3 回读哈希不一致，已跳过不切换");
+      }
+      await db.query(
+        `UPDATE attachments SET backend='s3', object_key=$1,
+           sync_state='synced', sync_error=NULL,
+           sync_attempts=sync_attempts+1 WHERE id=$2`,
+        [key, att.id],
+      );
+      return "migrated";
+    }
+    // toLocal
+    if (backend === "local") return "skipped";
+    if (!s3 || !att.object_key) throw new Error("服务端未配置 S3，无法读回");
+    const bytes = await s3.getObject(att.object_key as string);
+    if (createHash("sha256").update(bytes).digest("hex") !== sha) {
+      throw new Error("S3 对象哈希与记录不一致，已跳过不切换");
+    }
+    await writeLocalAttachment(sha, bytes);
+    const back = await readLocalAttachment(sha);
+    if (!back || createHash("sha256").update(back).digest("hex") !== sha) {
+      throw new Error("本地回读哈希不一致，已跳过不切换");
+    }
+    // object_key 保留：源对象不删，存储清理回收时凭它定位
+    await db.query(
+      `UPDATE attachments SET backend='local', sync_state='synced',
+         sync_error=NULL WHERE id=$1`,
+      [att.id],
+    );
+    return "migrated";
+  }
+
+  async function runAttachmentMigration(
+    job: AttachmentMigrationJob,
+  ): Promise<void> {
+    try {
+      const rows = await db.query<Row>(
+        `SELECT * FROM attachments WHERE workspace_id=$1
+           AND backend IN ('local','s3') ORDER BY created_at`,
+        [job.workspaceId],
+      );
+      job.total = rows.length;
+      for (const att of rows) {
+        try {
+          const out = await migrateOneAttachment(att, job.direction);
+          if (out === "migrated") job.migrated += 1;
+          else job.skipped += 1;
+        } catch (e) {
+          const error =
+            e instanceof S3Error ? e.summary() : (e as Error).message;
+          if (job.failed.length < 100) {
+            job.failed.push({ id: att.id as string, error });
+          }
+          if (job.direction === "toS3" && backendOf(att) === "local") {
+            await db.query(
+              `UPDATE attachments SET sync_state='pending', sync_error=$1,
+                 sync_attempts=sync_attempts+1 WHERE id=$2`,
+              [error.slice(0, 300), att.id],
+            ).catch(() => {});
+          }
+        }
+        job.processed += 1;
+      }
+      job.status = "done";
+    } catch (e) {
+      job.status = "failed";
+      job.failed.push({
+        id: "",
+        error: e instanceof S3Error ? e.summary() : (e as Error).message,
+      });
+    } finally {
+      job.finishedAt = now();
+    }
+  }
+
+  app.post("/api/workspaces/:id/storage/migrate-attachments", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    await requireStorageAdmin(req, id);
+    const b = body(req);
+    const direction = b.direction;
+    if (direction !== "toS3" && direction !== "toLocal") {
+      throw bad("direction 须为 toS3 或 toLocal");
+    }
+    if (!s3) {
+      throw bad("服务端未配置 S3（S3_BUCKET/S3_ACCESS_KEY/S3_SECRET_KEY），无法迁移");
+    }
+    const running = [...migrationJobs.values()].find(
+      (j) => j.workspaceId === id && j.status === "running",
+    );
+    if (running) {
+      return reply.code(409).send({
+        error: { code: "migration_running", message: "已有迁移任务在运行" },
+        job: running,
+      });
+    }
+    const job: AttachmentMigrationJob = {
+      id: randomUUID(),
+      workspaceId: id,
+      direction,
+      status: "running",
+      total: 0,
+      processed: 0,
+      migrated: 0,
+      skipped: 0,
+      failed: [],
+      startedAt: now(),
+      finishedAt: null,
+    };
+    migrationJobs.set(job.id, job);
+    // 任务表只留最近 50 个已完成任务，防长期运行无限增长
+    const finished = [...migrationJobs.values()]
+      .filter((j) => j.status !== "running")
+      .sort((a, b2) => a.startedAt - b2.startedAt);
+    for (const old of finished.slice(0, Math.max(0, finished.length - 50))) {
+      migrationJobs.delete(old.id);
+    }
+    const run = runAttachmentMigration(job);
+    if (b.wait === true) {
+      await run;
+      return { job, storage: await storageStats(id) };
+    }
+    void run;
+    return reply.code(202).send({ job });
+  });
+
+  app.get("/api/workspaces/:id/storage/migrate-attachments", async (req) => {
+    const { id } = req.params as { id: string };
+    await requireStorageAdmin(req, id);
+    const jobs = [...migrationJobs.values()]
+      .filter((j) => j.workspaceId === id)
+      .sort((a, b2) => b2.startedAt - a.startedAt);
+    return { job: jobs[0] ?? null };
   });
 
   /* ---------- P2b 网页剪藏 + 微信适配 + 快照 ---------- */
@@ -3953,12 +4431,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (!rows[0] || rows[0].workspace_id !== page.workspace_id) {
       throw notFound("快照");
     }
-    let bytes: Buffer;
-    try {
-      bytes = await readFile(path.join(attachmentDir, rows[0].sha256 as string));
-    } catch {
-      throw notFound("快照文件");
-    }
+    const bytes = await readAttachmentBytes(rows[0]);
+    if (!bytes) throw notFound("快照文件");
     return reply
       .header("content-type", "text/html; charset=utf-8")
       .header(
@@ -4855,14 +5329,20 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       })
       .join("");
   }
-  function renderBlocks(blocks: unknown, depth = 0): string {
+  function renderBlocks(
+    blocks: unknown,
+    depth = 0,
+    attachmentUrls?: Map<string, string>,
+  ): string {
     if (!Array.isArray(blocks) || depth > 64) return "";
     return blocks
       .map((raw) => {
         const b = raw as Row;
         const props = (b.props ?? {}) as Row;
         const inner = renderInline(b.content);
-        const children = b.children ? renderBlocks(b.children, depth + 1) : "";
+        const children = b.children
+          ? renderBlocks(b.children, depth + 1, attachmentUrls)
+          : "";
         switch (b.type) {
           case "heading": {
             const level = Math.min(3, Math.max(1, Number(props.level ?? 1)));
@@ -4881,7 +5361,16 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           case "divider":
             return "<hr>";
           case "image": {
-            const src = safeHref(props.url);
+            // 附件引用（attachment:<id> 或本站签名 URL）在分享 SSR
+            // 时现签：s3 给预签名短时 URL，权限随分享页本身判定，
+            // 正文里不落长效外链。解析不到（跨工作区/已删）不渲染。
+            const rawUrl = typeof props.url === "string" ? props.url : "";
+            const attId =
+              rawUrl.match(/^attachment:([0-9a-fA-F-]{36})$/)?.[1] ??
+              rawUrl.match(/\/api\/attachments\/([0-9a-fA-F-]{36})/)?.[1];
+            const src = attId
+              ? (attachmentUrls?.get(attId) ?? null)
+              : safeHref(props.url);
             return src ? `<img src="${esc(src)}" alt="${esc(props.caption ?? "")}">` : "";
           }
           case "table": {
@@ -4992,6 +5481,30 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
       );
     }
     const content = await docContent(db, sh.page_id as string);
+    // 分享 SSR 现签附件：只签本工作区附件（防正文里塞别的工作区
+    // 附件 id 借分享页读出），s3 预签名/local 签名/external 原样。
+    const attachmentUrls = new Map<string, string>();
+    {
+      const ids = [
+        ...new Set(
+          [...JSON.stringify(content ?? []).matchAll(
+            /(?:attachment:|\/api\/attachments\/)([0-9a-fA-F-]{36})/g,
+          )].map((m) => m[1]),
+        ),
+      ].slice(0, 200);
+      if (ids.length) {
+        const rows = await db.query<Row>(
+          "SELECT * FROM attachments WHERE id = ANY($1) AND workspace_id=$2",
+          [ids, sh.workspace_id],
+        );
+        for (const att of rows) {
+          const url =
+            (await attachmentReadUrl(att)) ??
+            (await signedAttachmentUrl(att.id as string));
+          attachmentUrls.set(att.id as string, url);
+        }
+      }
+    }
     const title = (sh.title as string) || "无标题";
     const descRows = await db.query<Row>(
       "SELECT body_text FROM search_pages WHERE page_id=$1",
@@ -5010,7 +5523,7 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
       publicHtml(
         title,
         `<main>${sh.icon ? `<div style="font-size:56px">${esc(sh.icon)}</div>` : ""}
-<h1 class="page-title">${esc(title)}</h1>${renderBlocks(content)}${commentsHtml}
+<h1 class="page-title">${esc(title)}</h1>${renderBlocks(content, 0, attachmentUrls)}${commentsHtml}
 <footer>由 狌狌 Xingxing 分享${sh.allow_comments ? "" : " · 只读"}</footer></main>`,
         desc,
       ),
@@ -6256,6 +6769,41 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
     );
   }, 24 * 3600 * 1000);
   storageTimer.unref();
+  // S3 待同步附件后台重试：上传失败回退本地的 pending 行定期补传
+  // （管理员也可经存储面板迁移任务立即重试）。未配置 S3 不启动。
+  if (s3) {
+    const retryPending = async (): Promise<void> => {
+      const rows = await db.query<Row>(
+        `SELECT * FROM attachments
+         WHERE backend='local' AND sync_state='pending'
+         ORDER BY created_at LIMIT 100`,
+      );
+      for (const att of rows) {
+        try {
+          await migrateOneAttachment(att, "toS3");
+        } catch (e) {
+          const error =
+            e instanceof S3Error ? e.summary() : (e as Error).message;
+          await db.query(
+            `UPDATE attachments SET sync_error=$1,
+               sync_attempts=sync_attempts+1 WHERE id=$2`,
+            [error.slice(0, 300), att.id],
+          ).catch(() => {});
+        }
+      }
+    };
+    const retryMs = Math.max(
+      1000,
+      Number(process.env.XX_ATTACHMENT_RETRY_INTERVAL_MS) || 10 * 60 * 1000,
+    );
+    const retryTimer = setInterval(() => {
+      void retryPending().catch((e) =>
+        app.log.warn(`附件待同步重试失败：${(e as Error).message}`),
+      );
+    }, retryMs);
+    retryTimer.unref();
+    app.addHook("onClose", async () => clearInterval(retryTimer));
+  }
 
   return app;
 }

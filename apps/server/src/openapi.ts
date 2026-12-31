@@ -415,11 +415,25 @@ export function buildOpenApiSpec(version: string): Json {
           }, ["url", "workspaceId"]) }, { 201: ok("剪藏建的页面"), ...std }),
       },
       "/api/workspaces/{id}/attachments": {
-        post: op("上传附件（请求体为原始字节，Content-Type 即 MIME；内容寻址）", { tags: ["页面"],
+        post: op("上传附件（请求体为原始字节，Content-Type 即 MIME；内容寻址，S3 后端启用时进桶、失败回退本地待同步）", { tags: ["页面"],
           parameters: [idParam("id", "工作区 id")],
           requestBody: { required: true, content: {
             "application/octet-stream": { schema: { type: "string", format: "binary" } },
-          } } }, { 201: ok("附件"), ...std }),
+          } } }, { 201: ok("附件（含 backend/syncState）"), ...std }),
+      },
+      "/api/attachments/{id}/url": {
+        get: op("现签附件读取 URL（S3 私有桶预签名短时链接/公开直链/本地签名 URL）", { tags: ["页面"],
+          parameters: [idParam("id", "附件 id")] }),
+      },
+      "/api/workspaces/{id}/storage/migrate-attachments": {
+        post: op("附件后端迁移（工作区管理员；后台批量、哈希校验后切换、失败可续跑）", { tags: ["管理员"],
+          parameters: [idParam("id", "工作区 id")],
+          requestBody: body({
+            direction: { type: "string", enum: ["toS3", "toLocal"] },
+            wait: { type: "boolean", description: "true 时等任务完成再返回" },
+          }, ["direction"]) }, { 202: ok("迁移任务"), ...std }),
+        get: op("最近一次附件迁移任务状态", { tags: ["管理员"],
+          parameters: [idParam("id", "工作区 id")] }),
       },
       "/api/pages/{id}/embeddings": {
         post: op("写入页面向量块（整页替换，知识库问答索引）", { tags: ["集成"],

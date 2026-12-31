@@ -26,6 +26,31 @@ export interface StorageStats {
   /** 联机：全库各表物理大小（pg_total_relation_size）。 */
   tables?: { name: string; totalBytes: number }[];
   dbTotalBytes?: number;
+  /** 联机：附件后端分布（图床一期）。只含配置状态与占用，无凭据。 */
+  attachmentBackends?: {
+    s3Configured: boolean;
+    s3PublicUrl: boolean;
+    backends: Record<
+      "local" | "s3" | "external",
+      { count: number; bytes: number }
+    >;
+    pending: { count: number; bytes: number };
+  };
+}
+
+/** 附件后端迁移任务（管理员触发、后台批量、失败可续跑）。 */
+export interface AttachmentMigrationJob {
+  id: string;
+  workspaceId: string;
+  direction: "toS3" | "toLocal";
+  status: "running" | "done" | "failed";
+  total: number;
+  processed: number;
+  migrated: number;
+  skipped: number;
+  failed: { id: string; error: string }[];
+  startedAt: number;
+  finishedAt: number | null;
 }
 export interface StorageCleanupOptions {
   trash?: boolean;
@@ -36,11 +61,17 @@ export interface StorageCleanupOptions {
   orphanGraceHours?: number;
   expiredSnapshots?: boolean;
   snapshotMaxAgeDays?: number;
+  /** 回收已迁移附件的源副本（本地文件/S3 对象）。 */
+  reclaimMigratedSources?: boolean;
 }
 export interface StorageCleanupResult {
   trash?: { pages: number; bytes: number; skipped: number };
-  orphans?: { count: number; bytes: number; filesRemoved?: number; keptInGrace: number };
+  orphans?: {
+    count: number; bytes: number; filesRemoved?: number;
+    objectsRemoved?: number; keptInGrace: number;
+  };
   snapshots?: { pages: number; bytes: number };
+  reclaimed?: { localFilesRemoved: number; objectsRemoved: number; bytes: number };
 }
 /** 单机存储实现（IDB / Tauri）提供的存储管理操作。 */
 export interface LocalStorageOps {

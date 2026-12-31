@@ -111,6 +111,7 @@ jobs:
           node apps/server/scripts/verify-p1-security.mjs
           node apps/server/scripts/verify-security.mjs
           node apps/server/scripts/verify-storage.mjs
+          node apps/server/scripts/verify-s3-attachments.mjs
       - name: 联机与实时同步验收
         env:
           PLAYWRIGHT_ANCHOR: ${{ github.workspace }}/anchor.js

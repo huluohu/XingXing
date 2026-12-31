@@ -9,6 +9,7 @@ import {
   formatBytes,
   hasLocalStorageOps,
   saveLocalStorageSettings,
+  type AttachmentMigrationJob,
   type StorageCleanupOptions,
   type StorageCleanupResult,
   type StorageSettings,
@@ -37,6 +38,8 @@ export default function StoragePane(props: {
   const [cleanTrash, setCleanTrash] = useState(true);
   const [cleanOrphans, setCleanOrphans] = useState(true);
   const [cleanSnapshots, setCleanSnapshots] = useState(false);
+  const [cleanReclaim, setCleanReclaim] = useState(false);
+  const [migration, setMigration] = useState<AttachmentMigrationJob | null>(null);
   const [snapshotDays, setSnapshotDays] = useState(90);
   const [settings, setSettings] = useState<StorageSettings>({
     snapshotRetentionDays: null,
@@ -73,7 +76,49 @@ export default function StoragePane(props: {
     if (r.trash) parts.push(`回收站彻底删除 ${r.trash.pages} 页`);
     if (r.orphans) parts.push(`孤儿附件回收 ${r.orphans.count} 个（${formatBytes(r.orphans.bytes)}）`);
     if (r.snapshots) parts.push(`过期快照解除 ${r.snapshots.pages} 页`);
+    if (r.reclaimed && (r.reclaimed.localFilesRemoved || r.reclaimed.objectsRemoved)) {
+      parts.push(
+        `回收已迁移源副本 ${r.reclaimed.localFilesRemoved + r.reclaimed.objectsRemoved} 份（${formatBytes(r.reclaimed.bytes)}）`,
+      );
+    }
     return parts.length ? parts.join("，") : "没有可清理的内容";
+  };
+
+  /** 附件后端迁移：管理员触发后台批量，轮询到完成刷新盘点。 */
+  const runMigration = async (direction: "toS3" | "toLocal") => {
+    if (!api) return;
+    setBusy(`migrate-${direction}`);
+    try {
+      const out = await api.call<{ job: AttachmentMigrationJob }>(
+        "POST",
+        `/api/workspaces/${workspaceId}/storage/migrate-attachments`,
+        { direction },
+      );
+      setMigration(out.job);
+      let job = out.job;
+      while (job.status === "running") {
+        await new Promise((r) => setTimeout(r, 1000));
+        const next = await api.call<{ job: AttachmentMigrationJob | null }>(
+          "GET",
+          `/api/workspaces/${workspaceId}/storage/migrate-attachments`,
+        );
+        if (!next.job) break;
+        job = next.job;
+        setMigration(job);
+      }
+      props.toast(
+        `附件迁移${direction === "toS3" ? "到 S3" : "回本地"}完成：` +
+          `迁移 ${job.migrated} 个，跳过 ${job.skipped} 个` +
+          (job.failed.length ? `，失败 ${job.failed.length} 个（可再次触发续跑）` : ""),
+      );
+      await load();
+      props.onChanged?.();
+    } catch (e) {
+      props.toast((e as Error).message);
+    } finally {
+      setBusy("");
+      setConfirmKey("");
+    }
   };
 
   const runCleanup = async () => {
@@ -84,6 +129,7 @@ export default function StoragePane(props: {
       orphanGraceHours: 0,
       expiredSnapshots: cleanSnapshots,
       snapshotMaxAgeDays: snapshotDays,
+      reclaimMigratedSources: cleanReclaim,
     };
     setBusy("cleanup");
     try {
@@ -267,6 +313,63 @@ export default function StoragePane(props: {
         </p>
       )}
 
+      {api && stats.attachmentBackends && (
+        <>
+          <div className="share-label-row">
+            <span className="share-label">附件存储后端</span>
+          </div>
+          <p className="share-hint" data-testid="storage-attachment-backends">
+            {stats.attachmentBackends.s3Configured
+              ? `S3 兼容对象存储已启用${stats.attachmentBackends.s3PublicUrl ? "（公开直链，知道链接的人都能看）" : "（私有桶，读取现签短时链接）"}，新附件进桶。`
+              : "附件存服务端本地目录（默认）。在服务端环境变量配置 S3_BUCKET/S3_ACCESS_KEY/S3_SECRET_KEY 后启用 S3 兼容后端。"}
+            {" "}本地 {stats.attachmentBackends.backends.local.count} 个（
+            {formatBytes(stats.attachmentBackends.backends.local.bytes)}）、
+            S3 {stats.attachmentBackends.backends.s3.count} 个（
+            {formatBytes(stats.attachmentBackends.backends.s3.bytes)}）
+            {stats.attachmentBackends.backends.external.count > 0
+              ? `、外链 ${stats.attachmentBackends.backends.external.count} 个`
+              : ""}
+            。
+          </p>
+          {stats.attachmentBackends.pending.count > 0 && (
+            <p className="share-hint">
+              有 {stats.attachmentBackends.pending.count} 个附件上传 S3 失败已回退本地待同步（
+              {formatBytes(stats.attachmentBackends.pending.bytes)}），
+              服务端会定期重试，也可点下方「迁移到 S3」立即补传。
+            </p>
+          )}
+          {stats.attachmentBackends.s3Configured && (
+            <div className="storage-clean-opts">
+              <button
+                className="ghost-btn small" data-testid="storage-migrate-to-s3"
+                disabled={Boolean(busy)}
+                onClick={() => void runMigration("toS3")}
+              >
+                <HardDrive size={14} />
+                {busy === "migrate-toS3" ? "迁移中…" : "本地附件迁移到 S3"}
+              </button>
+              <button
+                className="ghost-btn small" data-testid="storage-migrate-to-local"
+                disabled={Boolean(busy)}
+                onClick={() => void runMigration("toLocal")}
+              >
+                <HardDrive size={14} />
+                {busy === "migrate-toLocal" ? "迁移中…" : "S3 附件迁回本地"}
+              </button>
+            </div>
+          )}
+          {migration && (
+            <p className="share-hint">
+              最近迁移（{migration.direction === "toS3" ? "到 S3" : "回本地"}）：
+              {migration.status === "running"
+                ? `进行中 ${migration.processed}/${migration.total}`
+                : `迁移 ${migration.migrated} 个、跳过 ${migration.skipped} 个、失败 ${migration.failed.length} 个`}
+              。迁移逐个校验哈希后切换，不先删源副本。
+            </p>
+          )}
+        </>
+      )}
+
       <div className="share-label-row">
         <span className="share-label">一键清理</span>
       </div>
@@ -281,6 +384,13 @@ export default function StoragePane(props: {
             onChange={(e) => setCleanOrphans(e.target.checked)} />
           回收孤儿附件
         </label>
+        {api && (
+          <label className="check-label">
+            <input type="checkbox" checked={cleanReclaim}
+              onChange={(e) => setCleanReclaim(e.target.checked)} />
+            回收已迁移附件的源副本
+          </label>
+        )}
         <label className="check-label">
           <input type="checkbox" checked={cleanSnapshots}
             onChange={(e) => setCleanSnapshots(e.target.checked)} />

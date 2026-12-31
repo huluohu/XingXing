@@ -1602,13 +1602,16 @@ function MainApp() {
     if (!workspace) return;
     await flushDoc();
     const { exportWorkspace, downloadBlob } = await import("./io/transfer");
-    const { blob, filename, pageCount } = await exportWorkspace(
-      storage,
-      workspace.name,
-      pages,
-    );
+    const { blob, filename, pageCount, attachmentsPackaged, attachmentFailures } =
+      await exportWorkspace(storage, workspace.name, pages);
     downloadBlob(blob, filename);
-    showToast(`已导出工作区（${pageCount} 页）`);
+    showToast(
+      attachmentFailures.length
+        ? `已导出工作区（${pageCount} 页，附件打包 ${attachmentsPackaged} 个，` +
+            `${attachmentFailures.length} 个失败，见 ZIP 内「导出失败报告.txt」）`
+        : `已导出工作区（${pageCount} 页` +
+            `${attachmentsPackaged ? `，附件打包 ${attachmentsPackaged} 个` : ""}）`,
+    );
   };
 
   const finishImport = async (report: ImportReport) => {

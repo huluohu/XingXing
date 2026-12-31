@@ -370,16 +370,21 @@ export class ApiStorage implements Storage {
       throw e;
     }
     const data = (await r.json()) as { attachment: { url: string } };
-    return this.session.baseUrl + data.attachment.url;
+    return this.absoluteUrl(data.attachment.url);
   }
-  /** attachment:<id> 封面换新鲜签名 URL。 */
+  /** 服务端返回的附件 URL：local 为相对签名路径，s3 预签名/公开
+   * 直链/external 为绝对 URL——绝对的原样用，相对的拼 baseUrl。 */
+  private absoluteUrl(url: string): string {
+    return /^https?:\/\//i.test(url) ? url : this.session.baseUrl + url;
+  }
+  /** attachment:<id> 封面换新鲜读取 URL（s3 现签预签名短时链接）。 */
   async resolveAttachment(id: string): Promise<string | null> {
     try {
       const r = await this.request<{ url: string }>(
         "GET",
         `/api/attachments/${id}/url`,
       );
-      return this.session.baseUrl + r.url;
+      return this.absoluteUrl(r.url);
     } catch (e) {
       logDegraded("附件地址解析失败", e);
       return null;
@@ -588,6 +593,16 @@ export class ApiStorage implements Storage {
     return m[1];
   }
   async getAttachment(id: string): Promise<ArrayBuffer | null> {
+    // Bearer 直读由服务端代理字节（s3 后端免桶 CORS）；失败再退
+    // 现签 URL 直取（公开直链等场景）。
+    try {
+      const r = await fetch(`${this.session.baseUrl}/api/attachments/${id}`, {
+        headers: { authorization: `Bearer ${this.session.accessToken}` },
+      });
+      if (r.ok) return r.arrayBuffer();
+    } catch (e) {
+      logDegraded("附件直读失败，退现签 URL", e);
+    }
     const url = await this.resolveAttachment(id);
     if (!url) return null;
     const r = await fetch(url);
