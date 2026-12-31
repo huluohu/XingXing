@@ -22,7 +22,7 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? " — " + detail : ""}`);
 };
 
-const server = spawn("npx", ["vite", "preview", "--port", PORT, "--strictPort"], {
+const server = spawn("npx", ["vite", "preview", "--port", PORT, "--strictPort", "--host", "127.0.0.1", "--bypass-lock"], {
   cwd: path.join(root, "apps/client"),
   stdio: ["ignore", "pipe", "pipe"],
 });
