@@ -547,11 +547,20 @@ try {
   const cargoBin = existsSync(path.join(process.env.HOME, ".cargo/bin/cargo"))
     ? path.join(process.env.HOME, ".cargo/bin/cargo")
     : "cargo";
-  const build = spawnSync(cargoBin, ["build", "--offline"], {
+  // 先离线构建（本地 cargo 缓存命中、沙盒无外网也能跑）；
+  // 缓存缺失时（如 CI runner）再联网拉 crates 重试。
+  let build = spawnSync(cargoBin, ["build", "--offline"], {
     cwd: harnessDir,
     encoding: "utf8",
     timeout: 600000,
   });
+  if (build.status !== 0) {
+    build = spawnSync(cargoBin, ["build"], {
+      cwd: harnessDir,
+      encoding: "utf8",
+      timeout: 600000,
+    });
+  }
   check(
     "本地 harness 构建（同源 mcp.rs）",
     build.status === 0,
