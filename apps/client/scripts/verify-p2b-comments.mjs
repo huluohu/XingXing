@@ -344,7 +344,8 @@ try {
     p.on("pageerror", (e) => console.log("PAGEERROR", email, e.stack || e.message));
     await p.goto(BASE, { waitUntil: "networkidle" });
     await p.waitForSelector(".empty-state img");
-    await p.click("text=连接 / 绑定服务端");
+    await p.click("[data-testid='nav-foot-more']");
+  await p.click(".foot-more-menu button:has-text('连接 / 绑定服务端')");
     await p.waitForSelector(".connect-modal");
     await p.fill("[aria-label='邮箱']", email);
     await p.fill("[aria-label='密码']", "password123");

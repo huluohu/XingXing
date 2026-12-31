@@ -166,7 +166,8 @@ try {
   check("左缘右滑开抽屉", drawerOpen);
 
   // 数据库：移动横滑 + 冻结首列
-  await page.tap(".sidebar-foot .foot-row:has-text('新建数据库')");
+  await page.tap("[data-testid='nav-new-menu']");
+  await page.tap(".new-menu button:has-text('新建数据库')");
   await page.waitForSelector("[data-testid='database-view']");
   await page.tap(".db-new-btn");
   await page.waitForSelector("td.db-title-cell");

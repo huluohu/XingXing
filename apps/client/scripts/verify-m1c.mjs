@@ -331,8 +331,8 @@ z.close()
   );
 
   /* 模板：内置建页 / 存为模板 / 删除 */
-  await page.click("[data-testid='nav-foot-more']");
-  await page.click(".foot-more-menu button:has-text('模板')");
+  await page.click("[data-testid='nav-new-menu']");
+  await page.click(".new-menu button:has-text('从模板新建')");
   await page.waitForSelector(".template-grid");
   await page.click(".template-card:has-text('会议纪要')");
   await page.waitForSelector("[data-testid='editor']");
@@ -350,8 +350,8 @@ z.close()
   await page.fill(".tpl-name-input", "我的会议模板");
   await page.click(".modal .primary-btn:has-text('保存模板')");
   await page.waitForTimeout(500);
-  await page.click("[data-testid='nav-foot-more']");
-  await page.click(".foot-more-menu button:has-text('模板')");
+  await page.click("[data-testid='nav-new-menu']");
+  await page.click(".new-menu button:has-text('从模板新建')");
   await page.waitForSelector(".template-grid");
   const hasCustom =
     (await page.locator(".template-card:has-text('我的会议模板')").count()) === 1;

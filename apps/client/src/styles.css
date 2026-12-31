@@ -331,13 +331,14 @@ input {
 }
 /* 工作区头：14px/500 名称，hover 整行浅底，右侧操作钮 hover 显 */
 .workspace-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
-  margin: 8px 8px 6px;
-  padding: 5px 4px 5px 8px;
+  margin: 4px 8px 2px;
+  padding: 3px 4px 3px 8px;
   border-radius: var(--xx-radius-sm);
-  min-height: 44px;
+  min-height: 40px;
 }
 .workspace-head:hover {
   background: var(--xx-hover);
@@ -386,12 +387,18 @@ input {
   flex: none;
   display: inline-flex;
 }
+/* hover 操作钮浮层：不占布局宽，工作区名/状态文案不被挤截断 */
 .ws-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   gap: 1px;
-  flex: none;
   opacity: 0;
   transition: opacity 120ms ease;
+  background: color-mix(in srgb, var(--xx-bg-sidebar) 88%, var(--xx-ink) 12%);
+  border-radius: 6px;
 }
 .workspace-head:hover .ws-actions,
 .ws-actions:focus-within {
@@ -413,7 +420,7 @@ input {
 /* 导航行（搜索/主页）：不是盒式输入框，是 Notion 式菜单行 */
 .sidebar-nav {
   flex: none;
-  padding: 2px 8px 0;
+  padding: 0 8px;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -478,6 +485,68 @@ input {
   background: color-mix(in srgb, var(--xx-bg-raised) 55%, transparent);
   font-variant-numeric: tabular-nums;
 }
+/* 工具图标行：速记/剪藏/收件箱/日记/AI问答 五入口一行（原五整行），
+   图标+11px 小标签，wolai 图标工具条式但保中文可发现性 */
+.nav-tools {
+  display: flex;
+  gap: 2px;
+  margin-top: 2px;
+}
+.nav-tool {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border-radius: var(--xx-radius-sm);
+  font-size: 11px;
+  line-height: 1;
+  color: color-mix(in srgb, var(--xx-ink) 72%, transparent);
+  white-space: nowrap;
+}
+.nav-tool:hover {
+  background: var(--xx-hover);
+  color: var(--xx-ink);
+}
+.nav-tool.active {
+  background: var(--xx-selected);
+  color: var(--xx-ink);
+  font-weight: 500;
+}
+.nav-tool > svg,
+.nav-tool-icon > svg {
+  color: var(--xx-ink-faint);
+  flex: none;
+}
+.nav-tool:hover > svg,
+.nav-tool.active > svg,
+.nav-tool:hover .nav-tool-icon > svg,
+.nav-tool.active .nav-tool-icon > svg {
+  color: var(--xx-ink-soft);
+}
+.nav-tool-icon {
+  position: relative;
+  display: inline-flex;
+}
+.nav-badge {
+  position: absolute;
+  top: -6px;
+  right: -12px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--xx-cinnabar);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 .search-clear {
   flex: none;
   width: 20px;
@@ -494,9 +563,9 @@ input {
 }
 /* 分组标：12px/500 弱灰，组间 18px、标下 4px，hover 显组操作 */
 .sidebar-section {
-  margin: 20px 8px 4px;
+  margin: 8px 8px 4px;
   padding: 0 8px;
-  height: 24px;
+  height: 22px;
   font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.04em;
@@ -528,29 +597,47 @@ input {
   background: var(--xx-hover-strong);
   color: var(--xx-ink);
 }
-/* 收藏区与页面区同规格；收藏多时自身滚动，上下渐隐 */
+/* 收藏区：分组标可折叠（Notion 式），展开时列表限高 3.5 行内滚，
+   页面树始终是侧栏主体；折叠时只剩分组标一行 */
 .fav-section {
   flex: none;
-  max-height: 45%;
-  overflow-y: auto;
-  padding: 0 8px 12px;
-  margin-bottom: -10px;
-  scrollbar-width: none;
-  mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    black 10px,
-    black calc(100% - 10px),
-    transparent
-  );
-}
-.fav-section::-webkit-scrollbar {
-  display: none;
+  padding: 0 8px;
 }
 .fav-section .sidebar-section {
   margin-left: 0;
   margin-right: 0;
-  margin-top: 14px;
+  margin-top: 6px;
+  width: 100%;
+}
+.section-toggle {
+  text-align: left;
+  cursor: pointer;
+}
+.section-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: -4px;
+}
+.section-chevron {
+  color: var(--xx-ink-ghost);
+  transition: transform 160ms var(--xx-ease);
+}
+.section-chevron.open {
+  transform: rotate(90deg);
+}
+.section-count {
+  color: var(--xx-ink-ghost);
+  font-variant-numeric: tabular-nums;
+}
+.fav-list {
+  max-height: 96px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to bottom, black calc(100% - 10px), transparent);
+}
+.fav-list::-webkit-scrollbar {
+  display: none;
 }
 .page-tree {
   flex: 1;
@@ -732,17 +819,23 @@ input {
   background: var(--xx-bg-raised);
   outline: none;
 }
-/* 底部：新建页面整行 + 回收站 + 单机状态，分隔线极浅 */
+/* 底部：新建分体钮（主钮建页+箭头开新建菜单）+ 回收站/设置/更多工具行，
+   分隔线极浅；同步状态已并入工作区头 */
 .sidebar-foot {
   border-top: 1px solid var(--xx-border);
-  padding: 6px 8px 8px;
+  padding: 6px 8px;
   flex: none;
+}
+.new-split {
+  display: flex;
+  gap: 2px;
 }
 .new-page-btn {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: 32px;
   padding: 0 8px;
   border-radius: var(--xx-radius-sm);
@@ -757,6 +850,58 @@ input {
 }
 .new-page-btn svg {
   color: var(--xx-ink-faint);
+}
+.new-menu-btn {
+  width: 30px;
+  height: 32px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--xx-radius-sm);
+  color: var(--xx-ink-faint);
+}
+.new-menu-btn:hover,
+.new-menu-btn[aria-expanded="true"] {
+  background: var(--xx-hover);
+  color: var(--xx-ink);
+}
+.foot-tools {
+  display: flex;
+  gap: 2px;
+  margin-top: 2px;
+}
+.foot-tools .foot-tool {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 4px;
+  border-radius: var(--xx-radius-sm);
+  font-size: 13px;
+  color: color-mix(in srgb, var(--xx-ink) 78%, transparent);
+  white-space: nowrap;
+}
+.foot-tools .foot-tool:hover {
+  background: var(--xx-hover);
+  color: var(--xx-ink);
+}
+.foot-tools .foot-tool svg {
+  color: var(--xx-ink-faint);
+  flex: none;
+}
+.foot-tool-count {
+  color: var(--xx-ink-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* 更新提示行（有新版时才渲染）在分体钮与工具行之间 */
+.sidebar-foot > .foot-row {
+  margin-top: 2px;
 }
 .foot-row {
   display: flex;
@@ -823,16 +968,11 @@ input {
   color: var(--xx-ink-faint);
   font-size: 12px;
 }
+/* 同步状态：工作区头第二行，状态点+短文案（原底部状态行） */
 .sync-bar {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 8px 2px;
-  font-size: 12px;
-  color: var(--xx-ink-faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  gap: 6px;
 }
 .sync-dot {
   width: 7px;
@@ -840,7 +980,6 @@ input {
   border-radius: 50%;
   background: #2e9e62;
   flex: none;
-  margin-left: 4px;
 }
 .sync-bar.offline .sync-dot { background: #d97706; }
 .sync-bar.syncing .sync-dot {
@@ -2291,6 +2430,8 @@ button.crumb:hover {
   }
   .app.drawer-open .sidebar {
     transform: translateX(0);
+    /* 抽屉盖住底部导航：页面树不再被底栏预留高度挤压 */
+    z-index: 46;
     /* 第四轮：抽屉边缘柔和阴影（大半径低浓度，暖色） */
     box-shadow:
       rgba(15, 15, 15, 0.05) 1px 0 0,
@@ -2310,7 +2451,7 @@ button.crumb:hover {
     inset: 0;
     /* 第四轮：遮罩减轻一档，暖棕半透明不压黑 */
     background: rgba(15, 15, 15, 0.18);
-    z-index: 25;
+    z-index: 45;
     animation: xx-fade 200ms ease;
   }
   .topbar {
@@ -2365,7 +2506,35 @@ button.crumb:hover {
   }
   .nav-row,
   .foot-row {
+    height: 34px;
+  }
+  .nav-tool {
+    height: 42px;
+    font-size: 11.5px;
+  }
+  .new-page-btn,
+  .new-menu-btn {
     height: 36px;
+  }
+  .new-menu-btn {
+    width: 36px;
+  }
+  .foot-tools .foot-tool {
+    height: 36px;
+    font-size: 13.5px;
+  }
+  /* 移动端收藏另有底栏弹层，抽屉内收藏限高 1.5 行，页面树优先 */
+  .fav-row {
+    height: 38px;
+  }
+  .fav-list {
+    max-height: 60px;
+  }
+  .fav-section .sidebar-section {
+    margin-top: 4px;
+  }
+  .sidebar > .sidebar-section {
+    margin-top: 6px;
   }
   .workspace-head {
     min-height: 42px;
@@ -4720,9 +4889,9 @@ td.db-cell .db-checkbox {
     max-width: 100%;
   }
   .settings-tabs button { flex: none; }
-  /* 抽屉底部留出底栏高度，侧栏脚（新建页面等）不被底栏遮住 */
+  /* 抽屉已盖住底部导航（z 46），底部只留安全区 */
   .sidebar {
-    padding-bottom: calc(var(--xx-mobile-nav-h, 58px) + env(safe-area-inset-bottom));
+    padding-bottom: env(safe-area-inset-bottom);
     box-sizing: border-box;
   }
   .settings-modal {

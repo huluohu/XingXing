@@ -63,7 +63,8 @@ try {
   await page.waitForSelector(".empty-state img");
   check("服务端托管 Web 客户端（单机空状态）", true);
 
-  await page.click("text=连接 / 绑定服务端");
+  await page.click("[data-testid='nav-foot-more']");
+  await page.click(".foot-more-menu button:has-text('连接 / 绑定服务端')");
   await page.waitForSelector(".connect-modal");
   await page.click("text=没有账号？注册");
   await page.fill("[aria-label='邮箱']", "web@test.dev");
@@ -108,7 +109,8 @@ try {
   page2.on("pageerror", (e) => console.log("PAGEERROR2", e.message));
   await page2.goto(BASE, { waitUntil: "networkidle" });
   await page2.waitForSelector(".empty-state img");
-  await page2.click("text=连接 / 绑定服务端");
+  await page2.click("[data-testid='nav-foot-more']");
+  await page2.click(".foot-more-menu button:has-text('连接 / 绑定服务端')");
   await page2.waitForSelector(".connect-modal");
   await page2.fill("[aria-label='邮箱']", "web@test.dev");
   await page2.fill("[aria-label='密码']", "password-web");

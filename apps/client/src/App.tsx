@@ -367,6 +367,17 @@ function MainApp() {
   );
   const [themePop, setThemePop] = useState<{ x: number; y: number } | null>(null);
   const [footMore, setFootMore] = useState<{ x: number; y: number } | null>(null);
+  /* 侧栏改造：底部「新建」分体钮的菜单 + 收藏区折叠（持久化） */
+  const [newMenu, setNewMenu] = useState<{ x: number; y: number } | null>(null);
+  const [favOpen, setFavOpen] = useState(
+    () => localStorage.getItem("xx-fav-open") !== "0",
+  );
+  const toggleFavOpen = () => {
+    setFavOpen((v) => {
+      localStorage.setItem("xx-fav-open", v ? "0" : "1");
+      return !v;
+    });
+  };
   const [coverPop, setCoverPop] = useState<{ x: number; y: number } | null>(null);
   const [propsOpen, setPropsOpen] = useState(
     () => localStorage.getItem("xx-props-open") !== "0",
@@ -530,6 +541,7 @@ function MainApp() {
         [Boolean(iconPicker), () => setIconPicker(null)],
         [Boolean(themePop), () => setThemePop(null)],
         [Boolean(footMore), () => setFootMore(null)],
+        [Boolean(newMenu), () => setNewMenu(null)],
         [Boolean(coverPop), () => setCoverPop(null)],
         [Boolean(topMenu), () => setTopMenu(null)],
         [drawerOpen, () => setDrawerOpen(false)],
@@ -546,22 +558,23 @@ function MainApp() {
     deleteTarget, versionPreview, saveTplName, importReport, importOpen,
     templatesOpen, trashOpen, settingsOpen, diaryOpen, connectOpen,
     shareOpen, ragOpen, clipOpen, quickOpen, paletteOpen, mobileMeOpen,
-    mobileFavOpen, iconPicker, themePop, coverPop, topMenu, drawerOpen, footMore,
+    mobileFavOpen, iconPicker, themePop, coverPop, topMenu, drawerOpen, footMore, newMenu,
   ]);
 
   /* 点击空白关闭浮层 */
   useEffect(() => {
-    if (!iconPicker && !topMenu && !themePop && !coverPop && !footMore) return;
+    if (!iconPicker && !topMenu && !themePop && !coverPop && !footMore && !newMenu) return;
     const close = () => {
       setIconPicker(null);
       setTopMenu(null);
       setThemePop(null);
       setCoverPop(null);
       setFootMore(null);
+      setNewMenu(null);
     };
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
-  }, [iconPicker, topMenu, themePop, coverPop, footMore]);
+  }, [iconPicker, topMenu, themePop, coverPop, footMore, newMenu]);
 
   const toggleFavorite = (id: string) => {
     setFavorites((prev) => {
@@ -1853,19 +1866,45 @@ function MainApp() {
     >
       {drawerOpen && <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)} />}
 
-      {/* 左栏：Notion 式导航行 + 分组 + 页面树 */}
+      {/* 左栏（2026-12-31 改造）：工作区头（含同步状态）+ 搜索/主页两行 +
+          工具图标行 + 可折叠收藏 + 页面树主体 + 底部新建分体钮/工具行。
+          设计依据与占比实测见 docs/sidebar-design.md */}
       <aside className="sidebar">
         <div className="workspace-head">
           <button
             className="workspace-main"
-            title={serverSession ? (serverSession.bound ? "已绑定服务端 · 本地与服务端实时同步" : "服务端工作区") : "本地工作区"}
+            title={
+              serverSession
+                ? `${serverSession.baseUrl} · ${serverSession.email}（点开连接/绑定）`
+                : "本地工作区 · 数据只在这台设备（点开连接/绑定服务端）"
+            }
             onClick={() => setConnectOpen(true)}
           >
             <img src="/icon-512.png" alt="狌狌" />
             <span className="workspace-text">
               <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
-              <span className="workspace-sub">
-                {serverSession ? (serverSession.bound ? "已绑定 · 实时同步" : "服务端工作区") : "本地工作区"}
+              {/* 同步状态并入工作区头第二行（原侧栏底部状态行取消，信息不丢） */}
+              <span
+                className={
+                  "workspace-sub sync-bar" +
+                  (serverSession && !eventsOnline ? " offline" : "") +
+                  (serverSession && eventsOnline && pendingSync > 0 ? " syncing" : "")
+                }
+              >
+                <span className="sync-dot" />
+                {!serverSession
+                  ? "本地工作区 · 数据在本机"
+                  : !eventsOnline
+                    ? pendingSync > 0
+                      ? `离线 · ${pendingSync} 项待同步`
+                      : "离线 · 改动保存在本地"
+                    : pendingSync > 0
+                      ? `同步中 · 还剩 ${pendingSync} 项`
+                      : collabOnline
+                        ? "已同步 · 实时协作中"
+                        : serverSession.bound
+                          ? "已绑定 · 已同步"
+                          : "服务器工作区 · 已同步"}
               </span>
             </span>
             <span className="ws-switch">
@@ -1904,6 +1943,7 @@ function MainApp() {
           </button>
           <button
             className={"nav-row" + (!selectedId ? " active" : "")}
+            aria-label="主页"
             onClick={() => {
               setSelectedId(null);
               setDrawerOpen(false);
@@ -1912,76 +1952,101 @@ function MainApp() {
             <Home size={17} strokeWidth={1.8} />
             <span className="nav-label">主页</span>
           </button>
-          <button
-            className="nav-row"
-            aria-label="快速记录"
-            title="快速记录（Ctrl/Cmd+Alt+N）"
-            onClick={() => {
-              setQuickOpen(true);
-              setDrawerOpen(false);
-            }}
-          >
-            <PenLine size={17} strokeWidth={1.8} />
-            <span className="nav-label">速记</span>
-            <kbd className="kbd">⌘⌥N</kbd>
-          </button>
-          <button
-            className="nav-row"
-            aria-label="剪藏网页"
-            title="剪藏网页 / 公众号文章"
-            onClick={() => openClip()}
-          >
-            <Bookmark size={17} strokeWidth={1.8} />
-            <span className="nav-label">剪藏</span>
-          </button>
-          <button
-            className={
-              "nav-row" + (inboxPage && selectedId === inboxPage.id ? " active" : "")
-            }
-            aria-label="收件箱"
-            title="收件箱（整理速记）"
-            onClick={() => void openInbox()}
-          >
-            <Inbox size={17} strokeWidth={1.8} />
-            <span className="nav-label">收件箱</span>
-            {inboxEntries.length > 0 && (
-              <span className="nav-count">{inboxEntries.length}</span>
-            )}
-          </button>
-          <button
-            className="nav-row"
-            aria-label="日记"
-            title="日记与每日笔记"
-            data-testid="nav-diary"
-            onClick={() => {
-              setDiaryOpen(true);
-              setDrawerOpen(false);
-            }}
-          >
-            <Calendar size={17} strokeWidth={1.8} />
-            <span className="nav-label">日记</span>
-          </button>
-          {aiCfg.enabled && (
+          {/* 工具图标行（wolai 式图标工具条 + 中文小标签保可发现性）：
+              原速记/剪藏/收件箱/日记/AI问答五整行收成一行，功能与快捷键不变 */}
+          <div className="nav-tools" role="group" aria-label="工具">
             <button
-              className={"nav-row" + (ragOpen ? " active" : "")}
-              aria-label="AI 问答"
-              title="向知识库提问，回答带引用"
-              data-testid="nav-rag"
+              className="nav-tool"
+              aria-label="快速记录"
+              title="快速记录（Ctrl/Cmd+Alt+N）"
               onClick={() => {
-                setRagOpen(true);
+                setQuickOpen(true);
                 setDrawerOpen(false);
               }}
             >
-              <MessagesSquare size={17} strokeWidth={1.8} />
-              <span className="nav-label">AI 问答</span>
+              <PenLine size={18} strokeWidth={1.8} />
+              <span>速记</span>
             </button>
-          )}
+            <button
+              className="nav-tool"
+              aria-label="剪藏网页"
+              title="剪藏网页 / 公众号文章"
+              onClick={() => openClip()}
+            >
+              <Bookmark size={18} strokeWidth={1.8} />
+              <span>剪藏</span>
+            </button>
+            <button
+              className={
+                "nav-tool" + (inboxPage && selectedId === inboxPage.id ? " active" : "")
+              }
+              aria-label="收件箱"
+              title="收件箱（整理速记）"
+              onClick={() => void openInbox()}
+            >
+              <span className="nav-tool-icon">
+                <Inbox size={18} strokeWidth={1.8} />
+                {inboxEntries.length > 0 && (
+                  <span className="nav-badge">
+                    {inboxEntries.length > 99 ? "99+" : inboxEntries.length}
+                  </span>
+                )}
+              </span>
+              <span>收件箱</span>
+            </button>
+            <button
+              className="nav-tool"
+              aria-label="日记"
+              title="日记与每日笔记"
+              data-testid="nav-diary"
+              onClick={() => {
+                setDiaryOpen(true);
+                setDrawerOpen(false);
+              }}
+            >
+              <Calendar size={18} strokeWidth={1.8} />
+              <span>日记</span>
+            </button>
+            {aiCfg.enabled && (
+              <button
+                className={"nav-tool" + (ragOpen ? " active" : "")}
+                aria-label="AI 问答"
+                title="向知识库提问，回答带引用"
+                data-testid="nav-rag"
+                onClick={() => {
+                  setRagOpen(true);
+                  setDrawerOpen(false);
+                }}
+              >
+                <MessagesSquare size={18} strokeWidth={1.8} />
+                <span>AI 问答</span>
+              </button>
+            )}
+          </div>
         </div>
         {favPages.length > 0 && (
-          <div className="fav-section">
-            <div className="sidebar-section">
-              <span>收藏</span>
-            </div>
+          <div className={"fav-section" + (favOpen ? "" : " collapsed")}>
+            {/* 收藏分组可折叠（Notion 分组标点按折叠），展开时列表限高内滚，
+                不再把页面树挤出主体位置 */}
+            <button
+              className="sidebar-section section-toggle"
+              data-testid="fav-toggle"
+              aria-expanded={favOpen}
+              title={favOpen ? "折叠收藏" : "展开收藏"}
+              onClick={toggleFavOpen}
+            >
+              <span className="section-toggle-label">
+                <ChevronRight
+                  size={13}
+                  strokeWidth={2}
+                  className={"section-chevron" + (favOpen ? " open" : "")}
+                />
+                收藏
+              </span>
+              {!favOpen && <span className="section-count">{favPages.length}</span>}
+            </button>
+            {favOpen && (
+              <div className="fav-list">
             {favPages.map((p) => (
               <div
                 key={p.id}
@@ -2010,6 +2075,8 @@ function MainApp() {
                 )}
               </div>
             ))}
+              </div>
+            )}
           </div>
         )}
         <div className="sidebar-section">
@@ -2054,47 +2121,73 @@ function MainApp() {
           </div>
         )}
         <div className="sidebar-foot">
-          <button className="new-page-btn" onClick={() => void createPage(null)}>
-            <Plus size={16} strokeWidth={1.8} /> 新建页面
-          </button>
-          {/* 常用直达（P2 收纳）：数据库/白板/回收站/设置/连接；
-              其余低频入口进「更多」菜单，侧栏底部不再堆 11 行 */}
-          <button className="foot-row" onClick={() => void createDatabase()}>
-            <Database size={16} strokeWidth={1.8} /> 新建数据库
-          </button>
-          <button className="foot-row" data-testid="nav-new-whiteboard" onClick={() => void createWhiteboard()}>
-            <Presentation size={16} strokeWidth={1.8} /> 新建白板
-          </button>
-          <button className="foot-row" onClick={() => setTrashOpen(true)}>
-            <Trash2 size={16} strokeWidth={1.8} /> 回收站
-            <span className="count">{trashPages.length || ""}</span>
-          </button>
-          <button className="foot-row" onClick={() => openSettings()}>
-            <Settings size={16} strokeWidth={1.8} /> 设置
-          </button>
+          {/* 新建分体钮：主钮一键建页（Notion 底部 New page），右侧箭头开
+              「新建」菜单收纳 数据库/白板/技能页/模板（原底部四整行） */}
+          <div className="new-split">
+            <button className="new-page-btn" onClick={() => void createPage(null)}>
+              <Plus size={16} strokeWidth={1.8} /> 新建页面
+            </button>
+            <button
+              className="new-menu-btn"
+              data-testid="nav-new-menu"
+              aria-label="新建菜单"
+              title="新建数据库 / 白板 / 技能页 / 从模板新建"
+              aria-haspopup="menu"
+              aria-expanded={Boolean(newMenu)}
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                setFootMore(null);
+                setNewMenu(newMenu ? null : { x: rect.right, y: rect.top - 8 });
+              }}
+            >
+              <ChevronUp size={15} strokeWidth={1.8} />
+            </button>
+          </div>
+          {/* 有新版提示（版本更新检查路）：平时不渲染，有更新时占一行 */}
           <UpdateSidebarHint onOpen={() => openSettings("about")} />
-          <button className="foot-row" onClick={() => setConnectOpen(true)}>
-            <Cloud size={16} strokeWidth={1.8} />{" "}
-            {serverSession
-              ? serverSession.bound
-                ? "已绑定服务端"
-                : "服务器工作区"
-              : "连接 / 绑定服务端"}
-          </button>
-          <button
-            className="foot-row"
-            data-testid="nav-foot-more"
-            aria-haspopup="menu"
-            aria-expanded={Boolean(footMore)}
-            onClick={(e) => {
-              e.stopPropagation();
-              const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
-              setFootMore(footMore ? null : { x: rect.left, y: rect.top - 8 });
-            }}
-          >
-            <MoreHorizontal size={16} strokeWidth={1.8} /> 更多
-            <ChevronRight size={14} strokeWidth={1.8} className="foot-more-chevron" />
-          </button>
+          {/* 底部工具行：回收站/设置/更多 三等分（wolai 底部两栏式），
+              连接/导入/导出/主题进「更多」菜单 */}
+          <div className="foot-tools">
+            <button
+              className="foot-tool"
+              aria-label="回收站"
+              title="回收站"
+              onClick={() => setTrashOpen(true)}
+            >
+              <Trash2 size={16} strokeWidth={1.8} />
+              <span>回收站</span>
+              {trashPages.length > 0 && (
+                <span className="foot-tool-count">{trashPages.length}</span>
+              )}
+            </button>
+            <button
+              className="foot-row foot-tool"
+              aria-label="设置"
+              title="设置"
+              onClick={() => openSettings()}
+            >
+              <Settings size={16} strokeWidth={1.8} />
+              <span>设置</span>
+            </button>
+            <button
+              className="foot-tool"
+              data-testid="nav-foot-more"
+              aria-label="更多"
+              title="连接 / 导入 / 导出 / 主题"
+              aria-haspopup="menu"
+              aria-expanded={Boolean(footMore)}
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                setNewMenu(null);
+                setFootMore(footMore ? null : { x: rect.right, y: rect.top - 8 });
+              }}
+            >
+              <MoreHorizontal size={16} strokeWidth={1.8} />
+              <span>更多</span>
+            </button>
+          </div>
           <input
             ref={pdfInputRef} type="file" accept="application/pdf,.pdf" hidden
             aria-label="选择 PDF 文件"
@@ -2104,31 +2197,6 @@ function MainApp() {
               e.target.value = "";
             }}
           />
-          <div
-            className={
-              "sync-bar" +
-              (serverSession && !eventsOnline ? " offline" : "") +
-              (serverSession && eventsOnline && pendingSync > 0 ? " syncing" : "")
-            }
-            title={
-              serverSession
-                ? `${serverSession.baseUrl} · ${serverSession.email}`
-                : "单机模式：不注册、不联网，功能完整"
-            }
-          >
-            <span className="sync-dot" />
-            {!serverSession
-              ? "本地工作区 · 数据只在这台设备"
-              : !eventsOnline
-                ? pendingSync > 0
-                  ? `离线 · ${pendingSync} 项待同步`
-                  : "离线 · 改动保存在本地"
-                : pendingSync > 0
-                  ? `同步中 · 还剩 ${pendingSync} 项`
-                  : collabOnline
-                    ? "已同步 · 实时协作中"
-                    : "已同步"}
-          </div>
         </div>
       </aside>
 
@@ -3176,33 +3244,68 @@ function MainApp() {
         />
       )}
 
-      {/* 侧栏底部「更多」菜单（P2 收纳低频入口） */}
+      {/* 侧栏底部「新建」菜单：页面/数据库/白板/技能页/模板（原底部整行收纳） */}
+      {newMenu && (
+        <div
+          className="foot-more-menu new-menu"
+          role="menu"
+          aria-label="新建"
+          style={{
+            left: Math.max(8, Math.min(newMenu.x - 248, window.innerWidth - 264)),
+            bottom: window.innerHeight - newMenu.y,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button role="menuitem" onClick={() => { setNewMenu(null); void createPage(null); }}>
+            <FileText size={16} strokeWidth={1.8} /> 新建页面
+          </button>
+          <button role="menuitem" onClick={() => { setNewMenu(null); void createDatabase(); }}>
+            <Database size={16} strokeWidth={1.8} /> 新建数据库
+          </button>
+          <button role="menuitem" data-testid="nav-new-whiteboard" onClick={() => { setNewMenu(null); void createWhiteboard(); }}>
+            <Presentation size={16} strokeWidth={1.8} /> 新建白板
+          </button>
+          <button role="menuitem" onClick={() => { setNewMenu(null); void createSkillPage(); }}>
+            <Sparkles size={16} strokeWidth={1.8} /> 新建技能页
+          </button>
+          <div className="menu-sep" />
+          <button role="menuitem" onClick={() => { setNewMenu(null); void openTemplates(); }}>
+            <LayoutTemplate size={16} strokeWidth={1.8} /> 从模板新建
+          </button>
+        </div>
+      )}
+
+      {/* 侧栏底部「更多」菜单：连接/导入/导出/主题（低频入口收纳） */}
       {footMore && (
         <div
           className="foot-more-menu"
           role="menu"
           aria-label="更多"
           style={{
-            left: Math.min(footMore.x, window.innerWidth - 264),
+            left: Math.max(8, Math.min(footMore.x - 248, window.innerWidth - 264)),
             bottom: window.innerHeight - footMore.y,
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <button role="menuitem" onClick={() => { setFootMore(null); void createSkillPage(); }}>
-            <Sparkles size={16} strokeWidth={1.8} /> 新建技能页
+          <button role="menuitem" onClick={() => { setFootMore(null); setConnectOpen(true); }}>
+            <Cloud size={16} strokeWidth={1.8} />{" "}
+            {serverSession
+              ? serverSession.bound
+                ? "已绑定服务端"
+                : "服务器工作区"
+              : "连接 / 绑定服务端"}
+          </button>
+          <div className="menu-sep" />
+          <button role="menuitem" onClick={() => { setFootMore(null); setImportOpen(true); }}>
+            <Download size={16} strokeWidth={1.8} /> 导入
           </button>
           <button role="menuitem" data-testid="nav-import-pdf" onClick={() => { setFootMore(null); pdfInputRef.current?.click(); }}>
             <FileText size={16} strokeWidth={1.8} /> 导入 PDF
           </button>
-          <button role="menuitem" onClick={() => { setFootMore(null); void openTemplates(); }}>
-            <LayoutTemplate size={16} strokeWidth={1.8} /> 模板
-          </button>
-          <button role="menuitem" onClick={() => { setFootMore(null); setImportOpen(true); }}>
-            <Download size={16} strokeWidth={1.8} /> 导入
-          </button>
           <button role="menuitem" onClick={() => { setFootMore(null); void doExportWorkspace(); }}>
             <Archive size={16} strokeWidth={1.8} /> 导出工作区
           </button>
+          <div className="menu-sep" />
           <button
             role="menuitem"
             aria-label="切换主题"

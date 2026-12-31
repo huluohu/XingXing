@@ -208,7 +208,8 @@ try {
   await p1.keyboard.type("这是本地先写的内容，绑定后应该上行。");
   await p1.waitForTimeout(1200);
 
-  await p1.click("text=连接 / 绑定服务端");
+  await p1.click("[data-testid='nav-foot-more']");
+  await p1.click(".foot-more-menu button:has-text('连接 / 绑定服务端')");
   await p1.waitForSelector(".connect-modal");
   await p1.fill("[aria-label='邮箱']", "a@m2b.dev");
   await p1.fill("[aria-label='密码']", "password-a1");
@@ -240,7 +241,8 @@ try {
   p2.on("pageerror", (e) => console.log("PAGEERROR2", e.message));
   await p2.goto(BASE, { waitUntil: "networkidle" });
   await p2.waitForSelector(".empty-state img");
-  await p2.click("text=连接 / 绑定服务端");
+  await p2.click("[data-testid='nav-foot-more']");
+  await p2.click(".foot-more-menu button:has-text('连接 / 绑定服务端')");
   await p2.waitForSelector(".connect-modal");
   await p2.fill("[aria-label='邮箱']", "a@m2b.dev");
   await p2.fill("[aria-label='密码']", "password-a1");

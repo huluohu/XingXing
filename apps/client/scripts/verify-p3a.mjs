@@ -250,7 +250,7 @@ try {
   await page.click(".diary-modal .icon-btn[aria-label='关闭']");
 
   /* 速记直达今日日记追加 */
-  await page.click(".nav-row[aria-label='快速记录']");
+  await page.click("button[aria-label='快速记录']");
   await page.waitForSelector(".quick-modal");
   await page.click(".quick-target-btn:has-text('今日日记')");
   await page.fill(".quick-modal input[aria-label='速记内容']", "速记追加验证一条");

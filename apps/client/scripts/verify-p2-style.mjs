@@ -88,24 +88,40 @@ try {
   await page.goto(BASE, { waitUntil: "networkidle" });
   await page.waitForSelector(".empty-state img");
 
-  /* ---------- 侧栏收纳：常用直达 + 更多菜单 ---------- */
-  const footRows = await page.$$eval(".sidebar-foot .foot-row", (els) =>
+  /* ---------- 侧栏收纳（2026-12-31 改造）：新建分体钮+工具行+双菜单 ---------- */
+  const footTools = await page.$$eval(".sidebar-foot .foot-tool", (els) =>
     els.map((e) => e.textContent.trim()),
   );
   check(
-    "侧栏底部常用直达（6 行含更多）",
-    footRows.length === 6 && footRows.some((t) => t.includes("更多")),
-    footRows.join("/"),
+    "侧栏底部工具行（回收站/设置/更多）",
+    footTools.length === 3 &&
+      ["回收站", "设置", "更多"].every((t) => footTools.some((m) => m.includes(t))),
+    footTools.join("/"),
   );
+  await page.click("[data-testid='nav-new-menu']");
+  await page.waitForSelector(".new-menu");
+  const newItems = await page.$$eval(".new-menu button", (els) =>
+    els.map((e) => e.textContent.trim()),
+  );
+  check(
+    "新建菜单收纳（页面/数据库/白板/技能页/模板）",
+    newItems.length === 5 &&
+      ["新建页面", "新建数据库", "新建白板", "新建技能页", "从模板新建"].every((t) =>
+        newItems.some((m) => m.includes(t)),
+      ),
+    newItems.join("/"),
+  );
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
   await page.click("[data-testid='nav-foot-more']");
   await page.waitForSelector(".foot-more-menu");
   const moreItems = await page.$$eval(".foot-more-menu button", (els) =>
     els.map((e) => e.textContent.trim()),
   );
   check(
-    "更多菜单收纳低频入口（技能页/PDF/模板/导入/导出/主题）",
-    moreItems.length === 6 &&
-      ["新建技能页", "导入 PDF", "模板", "导入", "导出工作区", "主题"].every((t) =>
+    "更多菜单收纳低频入口（连接/导入/PDF/导出/主题）",
+    moreItems.length === 5 &&
+      ["连接 / 绑定服务端", "导入", "导入 PDF", "导出工作区", "主题"].every((t) =>
         moreItems.some((m) => m.includes(t)),
       ),
     moreItems.join("/"),
@@ -157,7 +173,8 @@ try {
   );
 
   /* ---------- 数据库满幅 + 四视图 ---------- */
-  await page.click(".sidebar-foot .foot-row:has-text('新建数据库')");
+  await page.click("[data-testid='nav-new-menu']");
+  await page.click(".new-menu button:has-text('新建数据库')");
   await page.waitForSelector("[data-testid='database-view']");
   await page.fill(".page-title", "P2 项目库");
   await page.waitForTimeout(600);
@@ -192,6 +209,7 @@ try {
   await page.screenshot({ path: path.join(shots, "p2-database-full-1440.png") });
 
   /* ---------- 白板工具栏标签 ---------- */
+  await page.click("[data-testid='nav-new-menu']");
   await page.click("[data-testid='nav-new-whiteboard']");
   await page.waitForSelector("[data-testid='whiteboard']");
   await page.waitForTimeout(500);

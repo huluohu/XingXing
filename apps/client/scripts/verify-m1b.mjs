@@ -45,7 +45,8 @@ try {
   await page.waitForSelector(".empty-state img");
 
   /* 建库 */
-  await page.click(".sidebar-foot .foot-row:has-text('新建数据库')");
+  await page.click("[data-testid='nav-new-menu']");
+  await page.click(".new-menu button:has-text('新建数据库')");
   await page.waitForSelector("[data-testid='database-view']");
   await page.fill(".page-title", "项目跟踪");
   await page.waitForTimeout(700);

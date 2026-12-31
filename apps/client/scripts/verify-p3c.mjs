@@ -45,6 +45,7 @@ try {
   await page.waitForTimeout(800);
 
   /* 建白板 */
+  await page.click("[data-testid='nav-new-menu']");
   await page.click("[data-testid='nav-new-whiteboard']");
   await page.waitForSelector("[data-testid='whiteboard']", { timeout: 15000 });
   await page.fill(".page-title", "架构白板");
