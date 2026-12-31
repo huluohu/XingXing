@@ -67,6 +67,8 @@ const server = spawn("node", ["apps/server/dist/index.js"], {
     PGLITE_DATA_DIR: path.join(dataDir, "pglite"),
     ATTACHMENT_DIR: path.join(dataDir, "attachments"),
     ALLOW_REGISTRATION: "true",
+    // 本地接收端在 127.0.0.1：显式放行内网 webhook（SSRF 防护的自托管开关）
+    ALLOW_PRIVATE_WEBHOOKS: "1",
     LOG_LEVEL: "silent",
     WEBHOOK_RETRY_DELAYS_MS: "60,60,60",
   },

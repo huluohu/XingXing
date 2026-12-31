@@ -71,6 +71,7 @@ import CommentsPanel, {
   type PendingBlockComment,
 } from "./components/CommentsPanel";
 import SettingsPanel, { type SettingsTab } from "./components/SettingsPanel";
+import { getTrashRetentionDays, purgeExpiredTrashLocal } from "./trash";
 import RagPanel from "./components/RagPanel";
 import { useAiConfig } from "./ai/config";
 // ai/rag 懒加载（保存后增量重嵌时动态 import）；诊断钩子同理
@@ -799,7 +800,16 @@ function MainApp() {
       let ws = await storage.getWorkspace();
       if (!ws) ws = await storage.createWorkspace("我的知识库");
       setWorkspace(ws);
-      const list = await storage.listPages(ws.id);
+      let list = await storage.listPages(ws.id);
+      // 单机打开时清理超期回收站（默认 30 天，设置可调/关闭）；
+      // 联机由服务端按管理员设置清理，客户端不抢先删。
+      if (!linkedStorage) {
+        const purged = await purgeExpiredTrashLocal(storage, list);
+        if (purged.length) {
+          const gone = new Set(purged);
+          list = list.filter((p) => !gone.has(p.id));
+        }
+      }
       setPages(list);
       const first = list
         .filter((p) => p.deletedAt === null && p.parentId === null && p.kind !== "row")
@@ -3549,7 +3559,7 @@ function MainApp() {
         <div className="modal-backdrop" onClick={() => setDeleteTarget(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>删除「{deleteTarget.title || "无标题"}」？</h3>
-            <p>页面及其子页面会移入回收站，30 天内可恢复。</p>
+            <p>页面及其子页面会移入回收站，{getTrashRetentionDays() > 0 ? `${getTrashRetentionDays()} 天内可恢复，超期自动清理` : "可随时恢复（自动清理已关闭）"}。</p>
             <div className="modal-actions">
               <button className="ghost-btn" onClick={() => setDeleteTarget(null)}>
                 取消
@@ -3568,7 +3578,7 @@ function MainApp() {
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>回收站</h3>
             {trashPages.length === 0 ? (
-              <p>回收站是空的。删除的页面会在这里保留 30 天。</p>
+              <p>回收站是空的。删除的页面会在这里{getTrashRetentionDays() > 0 ? `保留 ${getTrashRetentionDays()} 天，超期自动清理` : "一直保留（自动清理已关闭）"}。</p>
             ) : (
               <div className="trash-list">
                 {trashPages.map((p) => (

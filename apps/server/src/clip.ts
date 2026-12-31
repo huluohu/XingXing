@@ -107,13 +107,18 @@ export function isPrivateIp(ip: string): boolean {
 const BLOCKED_HOST_SUFFIX = [".localhost", ".local", ".internal", ".intranet", ".home", ".corp"];
 
 /**
- * 校验一个待抓 URL 是否允许服务端访问。allowOrigin 为验收脚本专用精确放行
- * （如 http://127.0.0.1:34567），生产不设。
+ * 校验一个待访问 URL 是否允许服务端访问（SSRF 防护，剪藏/Webhook/AI 代理共用）：
+ * 协议白名单、禁凭据、主机名黑名单、IP 私有段、DNS 全记录校验（任一解析到
+ * 内网即拒绝）。allowOrigin 为验收脚本专用精确放行（如 http://127.0.0.1:34567），
+ * 生产不设。purpose 只影响人话报错文案（如「剪藏」「Webhook 派发」）。
+ * 注意：校验与连接之间仍有 DNS 重绑定 TOCTOU 残余（fetch 不暴露对端 IP），
+ * 调用方须逐跳复检重定向（剪藏 fetchGuarded）或拒绝跟随重定向（Webhook）。
  */
-export async function assertClipUrlAllowed(
+export async function assertPublicUrlAllowed(
   raw: string,
-  allowOrigin?: string | null,
+  opts: { allowOrigin?: string | null; purpose?: string } = {},
 ): Promise<URL> {
+  const purpose = opts.purpose ?? "访问";
   let url: URL;
   try {
     url = new URL(raw);
@@ -124,17 +129,17 @@ export async function assertClipUrlAllowed(
     throw clipBad("只支持 http/https 链接");
   }
   if (url.username || url.password) throw clipBad("链接里不能带账号密码");
-  if (allowOrigin && url.origin === allowOrigin) return url;
+  if (opts.allowOrigin && url.origin === opts.allowOrigin) return url;
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (
     host === "localhost" ||
     host === "metadata.google.internal" ||
     BLOCKED_HOST_SUFFIX.some((s) => host.endsWith(s))
   ) {
-    throw clipBad("这个地址指向内网，已拒绝剪藏");
+    throw clipBad(`这个地址指向内网，已拒绝${purpose}`);
   }
   if (isIP(host)) {
-    if (isPrivateIp(host)) throw clipBad("这个地址指向内网，已拒绝剪藏");
+    if (isPrivateIp(host)) throw clipBad(`这个地址指向内网，已拒绝${purpose}`);
     return url;
   }
   let records: { address: string }[];
@@ -144,9 +149,17 @@ export async function assertClipUrlAllowed(
     throw clipFail("域名解析失败，检查链接是否正确");
   }
   if (!records.length || records.some((r) => isPrivateIp(r.address))) {
-    throw clipBad("这个地址指向内网，已拒绝剪藏");
+    throw clipBad(`这个地址指向内网，已拒绝${purpose}`);
   }
   return url;
+}
+
+/** 剪藏专用入口（保留原签名，文案为「剪藏」）。 */
+export async function assertClipUrlAllowed(
+  raw: string,
+  allowOrigin?: string | null,
+): Promise<URL> {
+  return assertPublicUrlAllowed(raw, { allowOrigin, purpose: "剪藏" });
 }
 
 /* ---------- 抓取（逐跳校验重定向、限流式读体） ---------- */

@@ -28,7 +28,15 @@ services:
       - PGLITE_DATA_DIR=/app/data/pglite
       # 外部 PostgreSQL（可选，启用 scale profile 时取消注释并改密码）
       # - DATABASE_URL=postgres://xingxing:change-me-postgres@postgres:5432/xingxing
-      - ALLOW_REGISTRATION=true
+      # 注册安全默认：不设 ALLOW_REGISTRATION 时仅首个用户可注册（管理员），
+      # 之后自动关闭开放注册（邀请仍可注册，管理员后台开关优先）。
+      # 需要持续开放注册才取消下一行注释：
+      # - ALLOW_REGISTRATION=1
+      # Webhook 默认拒绝内网/云元数据地址（防 SSRF）；自托管同局域网
+      # 自动化（n8n 等）需要时取消下一行注释：
+      # - ALLOW_PRIVATE_WEBHOOKS=1
+      # 回收站保留天数（默认 30，超期自动清理；0=关闭，管理员后台也可调）：
+      # - TRASH_RETENTION_DAYS=30
       # 附件存本地文件系统（下面 volumes 挂载）；S3_* 为预留，尚未启用
       - ATTACHMENT_DIR=/app/data/attachments
       # - S3_ENDPOINT=http://minio:9000

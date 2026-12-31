@@ -5,6 +5,24 @@ Cargo.toml 与 tauri.conf.json、前端 `src/version.ts`），发版时一起改
 
 ## 0.1.1 — 未发布（发版准备中，资产清单待用户确认后打 tag）
 
+服务端安全加固（P1 剩余批）：
+
+- Webhook SSRF 防护：目标 URL 创建/修改/派发前过剪藏同套校验
+  （内网/回环/云元数据/DNS 解析到内网拒绝，不跟随重定向）；
+  自托管内网自动化显式 `ALLOW_PRIVATE_WEBHOOKS=1` 才放行。
+- 回收站 30 天自动清理真实现：服务端启动+每 6 小时清理超期页及
+  关联数据，单机客户端打开时清理；保留天数可调、0 关闭
+  （服务端管理员后台 / `TRASH_RETENTION_DAYS`，单机在设置「关于」）。
+- 注册安全默认：`ALLOW_REGISTRATION` 未显式设置时首个用户注册后
+  自动关闭开放注册，显式 `=1` 才持续开放；管理员后台开关优先。
+  compose 不再默认 `ALLOW_REGISTRATION=true`。
+- 服务端响应加 CSP（应用壳同源脚本，分享 SSR 页单独严格策略）。
+- 越权信息小漏修复：clientId 撞已有页无权一律 404 不漏标题、
+  快照附件跨工作区不可挂载/读出、`/api/auth/me` 不再回 sessionId。
+- AI 代理上游快速超时：首包（流式 15s/非流式 120s）与流式空闲
+  （60s）超时快速失败，`XX_AI_PROXY_FIRST_BYTE_MS` /
+  `XX_AI_PROXY_IDLE_MS` 可调。
+
 - 白板画布（P3c）：无限画布页面（文本卡/页面卡/形状/连线锚点跟随/
   自由手绘/图片拖入、小地图、框选多选、复制粘贴、撤销重做、网格吸附、
   对齐分布、导出 PNG/Markdown）；元素一行一条增量存储（单机 IndexedDB/

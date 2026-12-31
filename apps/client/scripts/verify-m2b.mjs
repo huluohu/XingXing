@@ -9,9 +9,27 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/workspace/verify-lab/anchor.js");
-const { chromium } = require("playwright");
-const WebSocket = require("ws");
+// ws 是 server 的依赖：以 apps/server/package.json 为锚解析（向上找
+// node_modules），不再依赖 verify-lab 里恰好装了 ws。
+const serverRequire = createRequire(
+  new URL("../../server/package.json", import.meta.url),
+);
+const WebSocket = serverRequire("ws");
+// playwright 非仓内依赖：先试本地解析，再试 PLAYWRIGHT_ANCHOR / verify-lab。
+let chromium;
+try {
+  ({ chromium } = createRequire(import.meta.url)("playwright"));
+} catch {
+  const anchor =
+    process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/workspace/verify-lab/anchor.js";
+  try {
+    ({ chromium } = createRequire(anchor)("playwright"));
+  } catch {
+    throw new Error(
+      "找不到 playwright：请在仓内安装或设置 PLAYWRIGHT_ANCHOR 指向装有 playwright 的 anchor 文件",
+    );
+  }
+}
 globalThis.WebSocket = WebSocket;
 const Y = await import("yjs");
 const { HocuspocusProvider } = await import("@hocuspocus/provider");

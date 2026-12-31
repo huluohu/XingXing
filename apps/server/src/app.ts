@@ -40,6 +40,7 @@ import { registerMcp } from "./mcp.js";
 import {
   ClipError,
   assertClipUrlAllowed,
+  assertPublicUrlAllowed,
   extractClip,
   fetchClipImage,
   fetchClipPage,
@@ -350,6 +351,51 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       .send({ error: { code: "internal", message: "服务器内部错误" } });
   });
 
+  /* ---------- CSP ----------
+   * 应用壳（Web 客户端 + API）：脚本只许同源（Vite 产物无内联脚本）；
+   * 样式放行内联（React/Mantine/BlockNote 运行时样式）；图片/媒体放行
+   * data/blob 与外链 http(s)（文档外链图、剪藏保留原图）；connect 放行
+   * http(s)/ws(s)——BYOK AI 直连供应商/Ollama、联机 WS 同步是核心功能，
+   * 目标由用户自己配置；worker 同源+blob（搜索/PDF worker）。
+   * 分享 SSR 页（/s/）单独严格策略：无脚本、仅内联样式与图片、表单回本源。
+   * 附件/快照路由自带更严的 sandbox CSP，onSend 不覆盖已有头。 */
+  const APP_CSP = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https: http:",
+    "media-src 'self' data: blob: https: http:",
+    "font-src 'self' data:",
+    "connect-src 'self' https: http: ws: wss:",
+    "worker-src 'self' blob:",
+    "frame-src 'self' blob:",
+    "manifest-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+  ].join("; ");
+  const SHARE_CSP = [
+    "default-src 'none'",
+    "style-src 'unsafe-inline'",
+    "img-src https: http: data: blob:",
+    "media-src https: http: data: blob:",
+    "font-src https: http: data:",
+    "form-action 'self'",
+    "base-uri 'none'",
+    "frame-ancestors 'self'",
+  ].join("; ");
+  app.addHook("onSend", async (req, reply, payload) => {
+    if (!reply.getHeader("content-security-policy")) {
+      const urlPath = req.url.split("?")[0];
+      reply.header(
+        "content-security-policy",
+        urlPath.startsWith("/s/") ? SHARE_CSP : APP_CSP,
+      );
+    }
+    return payload;
+  });
+
   /* ---------- 鉴权 ---------- */
   const publicPaths = new Set([
     "/api/health",
@@ -445,8 +491,11 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    * （共至多 4 次尝试；WEBHOOK_RETRY_DELAYS_MS 可覆盖间隔，逗号分隔毫秒，
    * 验收脚本用它加速）。重试原样重发同一 body，投递记录累计 attempts。
    * 派发全程异步且自吞异常，绝不影响主请求成败。
-   * URL 由工作区 admin/owner 配置，允许指向内网（自托管 n8n 等同局域网
-   * 自动化是核心场景），故不做剪藏那套 SSRF 拦截；仅校验 http/https。 */
+   * SSRF 防护：目标 URL 创建/修改时与每次派发前都过剪藏同套校验
+   * （内网/回环/链路本地/云元数据/DNS 解析到内网一律拒绝），且不跟随
+   * 重定向（3xx 记失败，防公网 URL 跳内网）。自托管同局域网自动化
+   * （n8n 等）需显式开 ALLOW_PRIVATE_WEBHOOKS=1 才允许内网目标，
+   * 开启后仍只许 http/https 且 URL 不得带账号密码。 */
   const WEBHOOK_EVENT_TYPES = [
     "page.created",
     "page.updated",
@@ -457,6 +506,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     "ping",
   ] as const;
   type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
+
+  /** 显式开关：ALLOW_PRIVATE_WEBHOOKS=1 才允许 webhook 指向内网（自托管 n8n 等）。 */
+  function allowPrivateWebhooks(): boolean {
+    const v = (process.env.ALLOW_PRIVATE_WEBHOOKS ?? "").trim().toLowerCase();
+    return v === "1" || v === "true";
+  }
 
   function webhookRetryDelays(): number[] {
     const raw = process.env.WEBHOOK_RETRY_DELAYS_MS;
@@ -491,6 +546,28 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       "sha256=" +
       createHmac("sha256", hook.secret as string).update(bodyStr).digest("hex");
     const delays = webhookRetryDelays();
+    // 派发前复检（防 DNS 重绑定、旧 hook 在开关关闭后继续打内网）：
+    // 不通过直接记 failed，不发请求、不重试。
+    if (!allowPrivateWebhooks()) {
+      try {
+        await assertPublicUrlAllowed(hook.url as string, {
+          purpose: "Webhook 派发",
+        });
+      } catch (e) {
+        await db
+          .query(
+            `UPDATE webhook_deliveries SET attempts=0,status='failed',
+               last_error=$1,updated_at=$2 WHERE id=$3`,
+            [
+              (e instanceof Error ? e.message : String(e)).slice(0, 500),
+              now(),
+              deliveryId,
+            ],
+          )
+          .catch(() => {});
+        return deliveryId;
+      }
+    }
     void (async () => {
       for (let attempt = 1; attempt <= delays.length + 1; attempt++) {
         let statusCode: number | null = null;
@@ -512,7 +589,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           statusCode = res.status;
           ok = res.status >= 200 && res.status < 300;
           await res.text().catch(() => {});
-          if (!ok) error = `HTTP ${res.status}`;
+          if (!ok) {
+            error =
+              res.status >= 300 && res.status < 400
+                ? `HTTP ${res.status}（Webhook 不跟随重定向，请直接填最终地址）`
+                : `HTTP ${res.status}`;
+          }
         } catch (e) {
           error = (e instanceof Error ? e.message : String(e)).slice(0, 500);
         }
@@ -1491,12 +1573,64 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   app.get("/api/health", async () => ({ ok: true, db: db.kind, version: SERVER_VERSION }));
 
   const authLimit = { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } };
+  /**
+   * 开放注册是否开启（安全默认）：
+   * 1) 管理员后台开关（kv registration_open）最优先，改了即生效；
+   * 2) 环境变量显式 ALLOW_REGISTRATION=1（或 true）才持续开放，
+   *    =0/false 显式关闭；
+   * 3) 未显式设置时：仅首个用户可注册（建管理员），之后默认关闭，
+   *    后续用户走邀请链接或管理员在后台打开。
+   * 首用户引导不受关闭影响（见 register 路由：0 用户时始终放行）。
+   */
   async function registrationOpen(): Promise<boolean> {
     const rows = await db.query<Row>(
       "SELECT value FROM kv WHERE key='registration_open'",
     );
     if (rows[0]) return rows[0].value === "true";
-    return process.env.ALLOW_REGISTRATION !== "false";
+    const env = (process.env.ALLOW_REGISTRATION ?? "").trim().toLowerCase();
+    if (env === "1" || env === "true") return true;
+    if (env === "0" || env === "false") return false;
+    const cnt = await db.query<Row>("SELECT COUNT(*)::int AS n FROM users");
+    return Number(cnt[0].n) === 0;
+  }
+
+  /* ---------- 回收站自动清理 ----------
+   * 保留天数：管理员后台设置（kv trash_retention_days）优先，
+   * 其次环境变量 TRASH_RETENTION_DAYS，默认 30 天；0 = 关闭自动清理。
+   * 清理 = 彻底删除 deleted_at 超期的页面，关联数据（文档/版本/评论/
+   * 分享/权限/向量/白板/搜索索引等）由外键 ON DELETE CASCADE 一并清；
+   * 内容寻址附件可能被其他页面共用，不随页删除（孤儿附件另行治理）。
+   * 启动时清一轮 + 定时清（默认每 6 小时，XX_TRASH_CLEANUP_INTERVAL_MS
+   * 可覆盖）；管理员改保留天数后立即清一轮。 */
+  async function trashRetentionDays(): Promise<number> {
+    const rows = await db.query<Row>(
+      "SELECT value FROM kv WHERE key='trash_retention_days'",
+    );
+    const raw = rows[0]
+      ? String(rows[0].value)
+      : (process.env.TRASH_RETENTION_DAYS ?? "");
+    const n = Number(raw);
+    if (raw.trim() === "" || !Number.isFinite(n) || n < 0) return 30;
+    return Math.floor(n);
+  }
+  async function purgeExpiredTrash(): Promise<number> {
+    const days = await trashRetentionDays();
+    if (days <= 0) return 0;
+    const cutoff = now() - days * 24 * 3600 * 1000;
+    const rows = await db.query<Row>(
+      "DELETE FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < $1 RETURNING id, workspace_id",
+      [cutoff],
+    );
+    if (rows.length) {
+      app.log.info(
+        { purged: rows.length, retentionDays: days },
+        "回收站超期页面已自动清理",
+      );
+      for (const wsId of new Set(rows.map((r) => r.workspace_id as string))) {
+        events.broadcast(wsId, { kind: "page" });
+      }
+    }
+    return rows.length;
   }
   app.post("/api/auth/register", authLimit, async (req, reply) => {
     const b = body(req);
@@ -1603,7 +1737,11 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     await db.query("DELETE FROM sessions WHERE id=$1", [me(req).sessionId]);
     return { ok: true };
   });
-  app.get("/api/auth/me", async (req) => ({ user: me(req) }));
+  app.get("/api/auth/me", async (req) => {
+    // 只回公开字段：sessionId 等内部标识不下发
+    const u = me(req);
+    return { user: { id: u.id, email: u.email, name: u.name, isAdmin: u.isAdmin } };
+  });
 
   /* ---------- 工作区 / 成员 ---------- */
   app.get("/api/workspaces", async (req) => {
@@ -1919,7 +2057,14 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (clientId) {
       const existing = await db.query<Row>("SELECT * FROM pages WHERE id=$1", [clientId]);
       if (existing[0]) {
-        if (existing[0].workspace_id !== id) throw bad("页面 id 已被占用");
+        // 幂等回已有页仅限本工作区且本人有权看；否则一律 404，
+        // 不泄露他人/他工作区页面是否存在及其标题。
+        if (
+          existing[0].workspace_id !== id ||
+          !(await pageAccessById(me(req).id, clientId))
+        ) {
+          throw notFound("页面");
+        }
         return reply.code(200).send({ page: mapPage(existing[0]) });
       }
     }
@@ -1969,10 +2114,27 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (sourceUrl !== undefined) push("source_url", sourceUrl);
     const snapshotAttachmentId = optStr(b, "snapshotAttachmentId", 100);
     if (snapshotAttachmentId !== undefined) {
+      // 附件必须属本工作区，防把他工作区附件挂到自己页面上再经快照接口读出
+      if (snapshotAttachmentId) {
+        const att = await db.query<Row>(
+          "SELECT id FROM attachments WHERE id=$1 AND workspace_id=$2",
+          [snapshotAttachmentId, page.workspace_id],
+        );
+        if (!att[0]) throw notFound("附件");
+      }
       push("snapshot_attachment_id", snapshotAttachmentId);
     }
     const pdfAttachmentId = optStr(b, "pdfAttachmentId", 200);
-    if (pdfAttachmentId !== undefined) push("pdf_attachment_id", pdfAttachmentId);
+    if (pdfAttachmentId !== undefined) {
+      if (pdfAttachmentId) {
+        const att = await db.query<Row>(
+          "SELECT id FROM attachments WHERE id=$1 AND workspace_id=$2",
+          [pdfAttachmentId, page.workspace_id],
+        );
+        if (!att[0]) throw notFound("附件");
+      }
+      push("pdf_attachment_id", pdfAttachmentId);
+    }
     if (b.pdfPageCount !== undefined) {
       if (b.pdfPageCount !== null && (typeof b.pdfPageCount !== "number" || b.pdfPageCount < 0)) {
         throw bad("pdfPageCount 不合法");
@@ -2369,7 +2531,16 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const clientId = optStr(b, "id", 100) ?? undefined;
     if (clientId) {
       const existing = await db.query<Row>("SELECT * FROM pages WHERE id=$1", [clientId]);
-      if (existing[0]) return reply.code(200).send({ page: mapPage(existing[0]) });
+      if (existing[0]) {
+        // 同上：仅本数据库的行且本人有权看才幂等回页，否则 404 不漏标题
+        if (
+          existing[0].database_id !== id ||
+          !(await pageAccessById(me(req).id, clientId))
+        ) {
+          throw notFound("页面");
+        }
+        return reply.code(200).send({ page: mapPage(existing[0]) });
+      }
     }
     const page = await db.tx((tx) =>
       createPageRow(tx, {
@@ -2839,9 +3010,43 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (!/\/(chat\/completions|embeddings)$/.test(target.pathname)) {
       throw bad("只允许转发 OpenAI 兼容的 chat/completions 与 embeddings 接口");
     }
+    /* 超时三档（快速失败，不再干等 10 分钟）：
+     * - 首包（连接+响应头）：流式/embeddings 默认 15s；非流式 chat 上游
+     *   常生成完才回头，默认 120s。XX_AI_PROXY_FIRST_BYTE_MS 覆盖两者。
+     * - 流式空闲：相邻数据块间隔默认 60s（XX_AI_PROXY_IDLE_MS 覆盖），
+     *   超时断上游并收尾响应，客户端见截断流而非无限挂起。
+     * - 总时长上限 10 分钟兜底。 */
+    const envMs = (name: string) => {
+      const n = Number(process.env[name]);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    const isStream = (payload as Row).stream === true;
+    const firstByteMs =
+      envMs("XX_AI_PROXY_FIRST_BYTE_MS") ?? (isStream ? 15_000 : 120_000);
+    const idleMs = envMs("XX_AI_PROXY_IDLE_MS") ?? 60_000;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 10 * 60 * 1000);
+    let timeoutKind: "first-byte" | "idle" | "total" | null = null;
+    const totalTimer = setTimeout(() => {
+      timeoutKind = "total";
+      ctrl.abort();
+    }, 10 * 60 * 1000);
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const armIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        timeoutKind = "idle";
+        ctrl.abort();
+      }, idleMs);
+    };
+    const clearTimers = () => {
+      clearTimeout(totalTimer);
+      if (idleTimer) clearTimeout(idleTimer);
+    };
     req.raw.on("close", () => ctrl.abort());
+    const firstByteTimer = setTimeout(() => {
+      timeoutKind = "first-byte";
+      ctrl.abort();
+    }, firstByteMs);
     let upstream: Response;
     try {
       upstream = await fetch(target, {
@@ -2855,9 +3060,16 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         redirect: "error",
       });
     } catch (e) {
-      clearTimeout(timer);
+      clearTimeout(firstByteTimer);
+      clearTimers();
       if ((e as Error)?.name === "AbortError") {
-        throw new ApiError(504, "ai_proxy_timeout", "供应商接口超时，服务端未等到响应");
+        throw new ApiError(
+          504,
+          "ai_proxy_timeout",
+          timeoutKind === "first-byte"
+            ? `供应商接口 ${Math.round(firstByteMs / 1000)} 秒内没响应，已快速失败，请检查接口地址或稍后再试`
+            : "供应商接口超时，服务端未等到响应",
+        );
       }
       throw new ApiError(
         502,
@@ -2865,10 +3077,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         `服务端无法连接供应商接口 ${target.host}，请检查接口地址`,
       );
     }
+    clearTimeout(firstByteTimer);
     reply.hijack();
     const headers: Record<string, string> = {
       "x-xx-ai-upstream": String(upstream.status),
       "cache-control": "no-store",
+      "content-security-policy": APP_CSP,
     };
     const contentType = upstream.headers.get("content-type");
     if (contentType) headers["content-type"] = contentType;
@@ -2876,18 +3090,20 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     try {
       if (upstream.body) {
         const reader = upstream.body.getReader();
+        armIdle();
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
+          armIdle();
           if (!reply.raw.write(Buffer.from(value))) {
             await new Promise((resolve) => reply.raw.once("drain", resolve));
           }
         }
       }
     } catch {
-      /* 上游中断/客户端断开：直接收尾，错误已在流内或连接已断 */
+      /* 上游中断/空闲超时/客户端断开：直接收尾，错误已在流内或连接已断 */
     } finally {
-      clearTimeout(timer);
+      clearTimers();
       reply.raw.end();
     }
   });
@@ -3019,7 +3235,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const attId = page.snapshot_attachment_id as string | null;
     if (!attId) throw notFound("快照");
     const rows = await db.query<Row>("SELECT * FROM attachments WHERE id=$1", [attId]);
-    if (!rows[0]) throw notFound("快照");
+    // 快照附件必须与页面同工作区（防历史脏数据/跨工作区挂载读出）
+    if (!rows[0] || rows[0].workspace_id !== page.workspace_id) {
+      throw notFound("快照");
+    }
     let bytes: Buffer;
     try {
       bytes = await readFile(path.join(attachmentDir, rows[0].sha256 as string));
@@ -3178,6 +3397,22 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
             );
             earlierInChunk.add(it.targetId);
           }
+          // 快照附件仅保留本工作区已有的，防导入包挂他工作区附件
+          const snapIds = [
+            ...new Set(
+              items
+                .map((it) => it.meta.snapshotAttachmentId)
+                .filter((v): v is string => typeof v === "string" && !!v),
+            ),
+          ];
+          const snapOkIds = new Set<string>();
+          if (snapIds.length) {
+            const rows = await tx.query<Row>(
+              "SELECT id FROM attachments WHERE workspace_id=$1 AND id = ANY($2)",
+              [wsId, snapIds],
+            );
+            for (const r of rows) snapOkIds.add(r.id as string);
+          }
           const pageRows = await tx.query<Row>(
             `INSERT INTO pages(id,workspace_id,parent_id,kind,database_id,
                title,icon,cover,tags,sort_order,created_at,updated_at,
@@ -3217,9 +3452,11 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
               items.map(
                 (it) => (it.meta.sourceUrl as string | null) ?? null,
               ),
-              items.map(
-                (it) =>
-                  (it.meta.snapshotAttachmentId as string | null) ?? null,
+              items.map((it) =>
+                typeof it.meta.snapshotAttachmentId === "string" &&
+                snapOkIds.has(it.meta.snapshotAttachmentId)
+                  ? it.meta.snapshotAttachmentId
+                  : null,
               ),
               // 可见范围随导入保留（此前丢弃 → private 页导入后变全工作区可见）
               items.map((it) =>
@@ -4625,17 +4862,45 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
   });
   app.get("/api/admin/settings", async (req) => {
     requireInstanceAdmin(req);
-    return { registrationOpen: await registrationOpen() };
+    return {
+      registrationOpen: await registrationOpen(),
+      trashRetentionDays: await trashRetentionDays(),
+    };
   });
   app.put("/api/admin/settings", async (req) => {
     requireInstanceAdmin(req);
-    const open = body(req).registrationOpen === true;
-    await db.query(
-      `INSERT INTO kv(key,value) VALUES('registration_open',$1)
-       ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,
-      [String(open)],
-    );
-    return { ok: true, registrationOpen: open };
+    const b = body(req);
+    if (b.registrationOpen !== undefined) {
+      await db.query(
+        `INSERT INTO kv(key,value) VALUES('registration_open',$1)
+         ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,
+        [String(b.registrationOpen === true)],
+      );
+    }
+    let purged = 0;
+    if (b.trashRetentionDays !== undefined) {
+      const days = b.trashRetentionDays;
+      if (
+        typeof days !== "number" ||
+        !Number.isInteger(days) ||
+        days < 0 ||
+        days > 3650
+      ) {
+        throw bad("trashRetentionDays 须为 0–3650 的整数（0=关闭自动清理）");
+      }
+      await db.query(
+        `INSERT INTO kv(key,value) VALUES('trash_retention_days',$1)
+         ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,
+        [String(days)],
+      );
+      purged = await purgeExpiredTrash().catch(() => 0);
+    }
+    return {
+      ok: true,
+      registrationOpen: await registrationOpen(),
+      trashRetentionDays: await trashRetentionDays(),
+      purged,
+    };
   });
 
   /* ---------- P2c Webhook 管理（owner/admin） ----------
@@ -4653,7 +4918,7 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
       ...(includeSecret ? { secret: r.secret as string } : {}),
     };
   }
-  function validWebhookUrl(raw: unknown): string {
+  async function validWebhookUrl(raw: unknown): Promise<string> {
     if (typeof raw !== "string" || raw.length > 2000) throw bad("url 不合法");
     let u: URL;
     try {
@@ -4663,6 +4928,23 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
     }
     if (u.protocol !== "http:" && u.protocol !== "https:") {
       throw bad("url 只支持 http/https");
+    }
+    if (u.username || u.password) throw bad("url 里不能带账号密码");
+    if (!allowPrivateWebhooks()) {
+      // SSRF：内网/元数据/DNS 解析到内网拒绝（剪藏同套校验）；
+      // 自托管内网自动化须服务端显式 ALLOW_PRIVATE_WEBHOOKS=1。
+      try {
+        await assertPublicUrlAllowed(raw, { purpose: "Webhook 派发" });
+      } catch (e) {
+        if (e instanceof ClipError) {
+          throw new ApiError(
+            e.status,
+            "webhook_url_blocked",
+            `${e.message}。若这是你自托管的内网服务，请在服务端设置 ALLOW_PRIVATE_WEBHOOKS=1 后重试`,
+          );
+        }
+        throw e;
+      }
     }
     return raw;
   }
@@ -4697,7 +4979,7 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
     const { id } = req.params as { id: string };
     await requireRole(req, id, "admin");
     const b = body(req);
-    const url = validWebhookUrl(b.url);
+    const url = await validWebhookUrl(b.url);
     const events =
       b.events === undefined
         ? WEBHOOK_EVENT_TYPES.filter((e) => e !== "ping")
@@ -4731,7 +5013,7 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
       params.push(val);
       sets.push(`${col}=$${params.length}${jsonb ? "::jsonb" : ""}`);
     };
-    if (b.url !== undefined) push("url", validWebhookUrl(b.url));
+    if (b.url !== undefined) push("url", await validWebhookUrl(b.url));
     if (b.events !== undefined) {
       push("events", JSON.stringify(validWebhookEvents(b.events)), true);
     }
@@ -5156,6 +5438,22 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
 
   // 搜索索引版本检查/全量重建（旧库升级在此完成，监听前同步做完）
   await ensureSearchIndex();
+
+  /* 回收站自动清理：启动时清一轮 + 定时清（失败只记日志，不影响服务） */
+  void purgeExpiredTrash().catch((e) =>
+    app.log.warn({ err: e }, "回收站启动清理失败"),
+  );
+  const trashIntervalMs = Math.max(
+    60_000,
+    Number(process.env.XX_TRASH_CLEANUP_INTERVAL_MS) || 6 * 3600 * 1000,
+  );
+  const trashTimer = setInterval(() => {
+    void purgeExpiredTrash().catch((e) =>
+      app.log.warn({ err: e }, "回收站定时清理失败"),
+    );
+  }, trashIntervalMs);
+  trashTimer.unref?.();
+  app.addHook("onClose", async () => clearInterval(trashTimer));
 
   return app;
 }

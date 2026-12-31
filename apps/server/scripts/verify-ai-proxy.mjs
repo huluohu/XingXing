@@ -39,6 +39,18 @@ const upstream = createServer((req, res) => {
       res.end(JSON.stringify({ error: { message: "model not found" } }));
       return;
     }
+    if (payload.model === "hang-first") {
+      // 首包挂起：4 秒不回响应头（代理首包超时应快速失败）
+      const t = setTimeout(() => { res.writeHead(200); res.end("{}"); }, 4000);
+      req.on("close", () => clearTimeout(t));
+      return;
+    }
+    if (payload.model === "stall-stream") {
+      // 流式中途空闲：回一包后不再发（代理空闲超时应收尾）
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "半截" } }] })}\n\n`);
+      return;
+    }
     if (req.url.endsWith("/embeddings")) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }));
@@ -76,6 +88,9 @@ const server = spawn("node", ["apps/server/dist/index.js"], {
     LOG_LEVEL: "silent",
     // 验收专用：精确放行 mock 上游 origin（生产不设，SSRF 校验照常）
     XX_AI_PROXY_TEST_ORIGIN: UPSTREAM,
+    // 超时验收：首包/空闲都压到 900ms（生产默认 15s/60s）
+    XX_AI_PROXY_FIRST_BYTE_MS: "900",
+    XX_AI_PROXY_IDLE_MS: "900",
   },
   stdio: ["ignore", "pipe", "pipe"],
 });
@@ -190,14 +205,40 @@ try {
   });
   check("非 chat/embeddings 路径拒绝", badPath.status === 400, String(badPath.status));
 
+  const hangT0 = Date.now();
+  const hang = await proxy(token, {
+    url: `${UPSTREAM}/v1/chat/completions`,
+    apiKey: "sk-test",
+    payload: { model: "hang-first", messages: [], stream: true },
+  });
+  const hangBody = await hang.text();
+  check(
+    "首包超时快速失败 504 人话报错",
+    hang.status === 504 && Date.now() - hangT0 < 3000 && hangBody.includes("没响应"),
+    `status=${hang.status} ${Date.now() - hangT0}ms`,
+  );
+
+  const stallT0 = Date.now();
+  const stall = await proxy(token, {
+    url: `${UPSTREAM}/v1/chat/completions`,
+    apiKey: "sk-test",
+    payload: { model: "stall-stream", messages: [], stream: true },
+  });
+  const stallText = await stall.text();
+  check(
+    "流式空闲超时收尾（不无限挂起）",
+    stall.status === 200 && stallText.includes("半截") && Date.now() - stallT0 < 3000,
+    `${Date.now() - stallT0}ms`,
+  );
+
   const unreachable = await proxy(token, {
     url: "https://nonexistent-provider-xyz.invalid/v1/chat/completions",
     apiKey: "sk-test",
     payload: { model: "x", messages: [] },
   });
   check(
-    "上游不可达分类 502/422/400",
-    [400, 422, 502].includes(unreachable.status) && !unreachable.headers.get("x-xx-ai-upstream"),
+    "上游不可达分类 502/422/400/504（首包超时）",
+    [400, 422, 502, 504].includes(unreachable.status) && !unreachable.headers.get("x-xx-ai-upstream"),
     String(unreachable.status),
   );
 } catch (e) {

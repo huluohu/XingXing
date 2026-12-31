@@ -68,7 +68,9 @@ services:
       - "3210:3210"
     environment:
       TZ: Asia/Shanghai
-      # ALLOW_REGISTRATION: "false"   # 关闭开放注册（首个用户始终可注册，且为管理员）
+      # ALLOW_REGISTRATION: "1"   # 持续开放注册；不设则首个用户注册后自动关闭（邀请仍可注册，管理员后台也可开关）
+      # ALLOW_PRIVATE_WEBHOOKS: "1"   # 允许 Webhook 指向内网（如同局域网 n8n）；默认拒绝内网/元数据地址防 SSRF
+      # TRASH_RETENTION_DAYS: "30"   # 回收站保留天数，超期自动清理；0=关闭（管理员后台也可调）
       # PUBLIC_URL: https://xingxing.example.com   # 公网访问时填你的域名，分享链接用
     volumes:
       - ./data:/app/data
@@ -95,7 +97,7 @@ docker compose pull && docker compose up -d   # 升级，数据在 ./data 里不
 ## 常见问题
 
 **要注册吗？**
-单机版不用，装上就写。自托管版在你自己的服务器上注册账号（第一个注册的是管理员），可以关闭开放注册。
+单机版不用，装上就写。自托管版在你自己的服务器上注册账号（第一个注册的是管理员）；默认首个用户注册后自动关闭开放注册，后续用户走邀请链接，或管理员在后台打开注册。
 
 **要付费吗？**
 不要。客户端完整免费，自托管不限用户数、不限设备数，没有座位墙。AI 功能用你自己的 Key，费用是你和模型服务商之间的事。

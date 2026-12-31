@@ -6,6 +6,7 @@ import { bookmarkletCode, clipSnapshotDefault } from "./Clipper";
 import AiSettingsPane from "./AiSettingsPane";
 import McpSettings from "./McpSettings";
 import AutomationPane from "./AutomationPane";
+import { getTrashRetentionDays, setTrashRetentionDays } from "../trash";
 import type { ApiStorage } from "../storage/api";
 import { APP_NAME, APP_VERSION } from "../version";
 import {
@@ -52,6 +53,8 @@ export default function SettingsPanel(props: {
   const [newSecret, setNewSecret] = useState("");
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [regOpen, setRegOpen] = useState<boolean | null>(null);
+  const [trashDays, setTrashDays] = useState(() => getTrashRetentionDays());
+  const [serverTrashDays, setServerTrashDays] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [clipServer, setClipServer] = useState(
     () =>
@@ -79,8 +82,11 @@ export default function SettingsPanel(props: {
     try {
       const r = await api.call<{ users: AdminUser[] }>("GET", "/api/admin/users");
       setUsers(r.users);
-      const s = await api.call<{ registrationOpen: boolean }>("GET", "/api/admin/settings");
+      const s = await api.call<{ registrationOpen: boolean; trashRetentionDays: number }>(
+        "GET", "/api/admin/settings",
+      );
       setRegOpen(s.registrationOpen);
+      setServerTrashDays(s.trashRetentionDays);
     } catch { setUsers(null); }
   }, [api]);
   useEffect(() => { void loadKeys(); void loadAdmin(); }, [loadKeys, loadAdmin]);
@@ -202,6 +208,25 @@ export default function SettingsPanel(props: {
                 }
               />
             </label>
+            <label className="settings-author">
+              回收站保留天数（单机，0 = 不自动清理）
+              <input
+                aria-label="回收站保留天数"
+                type="number"
+                min={0}
+                max={3650}
+                value={trashDays}
+                onChange={(e) => {
+                  const n = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                  setTrashDays(n);
+                  setTrashRetentionDays(n);
+                }}
+              />
+            </label>
+            <p className="share-hint">
+              单机模式打开应用时，删除超过保留天数的页面会被彻底清理；
+              联机工作区由服务端按管理员设置清理。
+            </p>
             <p className="share-hint">
               检查更新：发布渠道（GitHub Release / 应用商店）就绪后开启自动更新，
               当前版本请手动更新。
@@ -426,6 +451,41 @@ export default function SettingsPanel(props: {
                   .then(() => { setRegOpen(!regOpen); props.toast(!regOpen ? "已开放注册" : "已关闭注册（邀请仍可注册）"); })}
               ><span /></button>
             </div>
+            <p className="share-hint">
+              默认首个用户注册后自动关闭开放注册；打开后任何人可注册，
+              关闭时邀请链接仍可注册。此开关优先于服务端
+              ALLOW_REGISTRATION 环境变量。
+            </p>
+            <div className="share-label-row">
+              <span className="share-label">回收站保留天数（服务端）</span>
+              <span className="link-row" style={{ flex: "0 0 auto" }}>
+                <input
+                  aria-label="服务端回收站保留天数"
+                  type="number"
+                  min={0}
+                  max={3650}
+                  style={{ width: 90 }}
+                  value={serverTrashDays ?? 30}
+                  onChange={(e) =>
+                    setServerTrashDays(Math.max(0, Math.floor(Number(e.target.value) || 0)))
+                  }
+                />
+                <button
+                  className="ghost-btn small"
+                  onClick={() => void api?.call<{ purged: number }>(
+                    "PUT", "/api/admin/settings",
+                    { trashRetentionDays: serverTrashDays ?? 30 },
+                  ).then((r) => props.toast(
+                    r.purged ? `已保存，并清理了 ${r.purged} 页超期回收站` : "已保存",
+                  )).catch((e) => props.toast((e as Error).message))}
+                >
+                  保存
+                </button>
+              </span>
+            </div>
+            <p className="share-hint">
+              服务端启动时与每 6 小时清理删除超期的页面；0 = 关闭自动清理。
+            </p>
             <div className="member-list">
               {users.map((u) => (
                 <div className="member-row" key={u.id}>

@@ -382,6 +382,8 @@ export default function AutomationPane(props: {
           页面、评论、数据库变更推送到外部系统（n8n / Zapier / 自建服务），
           请求带 HMAC-SHA256 签名头 X-Xingxing-Signature 可验真；
           数据库行状态变化可自动评论、改属性、发通知。
+          出于安全，接收地址默认不能指向内网/本机；自托管同局域网服务
+          （如内网 n8n）需在服务端设置 ALLOW_PRIVATE_WEBHOOKS=1。
         </p>
         <button
           type="button"
