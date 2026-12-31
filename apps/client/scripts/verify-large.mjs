@@ -34,7 +34,7 @@ function startServer() {
   serverLog = "";
   server = spawn(
     path.join(root, "node_modules/.bin/vite"),
-    ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"],
+    ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1", "--bypass-lock"],
     { cwd: path.join(root, "apps/client"), detached: true },
   );
   server.stdout?.on("data", (d) => { serverLog += d; });
