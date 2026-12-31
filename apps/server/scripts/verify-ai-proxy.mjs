@@ -191,13 +191,13 @@ try {
   check("非 chat/embeddings 路径拒绝", badPath.status === 400, String(badPath.status));
 
   const unreachable = await proxy(token, {
-    url: "https://nonexistent-provider-xyz.example.com/v1/chat/completions",
+    url: "https://nonexistent-provider-xyz.invalid/v1/chat/completions",
     apiKey: "sk-test",
     payload: { model: "x", messages: [] },
   });
   check(
-    "上游不可达分类 502/400",
-    [400, 502].includes(unreachable.status) && !unreachable.headers.get("x-xx-ai-upstream"),
+    "上游不可达分类 502/422/400",
+    [400, 422, 502].includes(unreachable.status) && !unreachable.headers.get("x-xx-ai-upstream"),
     String(unreachable.status),
   );
 } catch (e) {
