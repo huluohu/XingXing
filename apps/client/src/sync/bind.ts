@@ -75,9 +75,16 @@ export async function collectLocalWorkspace(local: IdbStorage) {
     const boardElements = meta.kind === "whiteboard"
       ? await local.listBoardElements(meta.id).catch(() => [])
       : [];
+    // 可见范围在 meta.visibility 里随载荷上行；restricted 的显式授权
+    // 本地镜像若存了 permissions 一并带上，服务端按现成员过滤落库
+    const permissions =
+      meta.visibility === "restricted"
+        ? ((meta as { permissions?: unknown }).permissions ?? [])
+        : [];
     entries.push({
       comments,
       boardElements,
+      permissions,
       meta,
       content,
       yjsState,

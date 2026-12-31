@@ -94,13 +94,13 @@ export default function SharePanel(props: {
         setShareOn(false);
         props.toast("公开链接已关闭");
       } else {
-        const r = await api.call<{ path?: string }>("PUT", `/api/pages/${page.id}/share`, {
+        const r = await api.call<{ path?: string; url?: string }>("PUT", `/api/pages/${page.id}/share`, {
           enabled: true,
           ...(shareUrl ? {} : { regenerate: true }),
         });
         setShareOn(true);
         if (r.path) {
-          const url = props.baseUrl + r.path;
+          const url = r.url ?? props.baseUrl + r.path;
           setShareUrl(url);
           localStorage.setItem(`xx-share-url-${page.id}`, url);
         }
@@ -111,7 +111,7 @@ export default function SharePanel(props: {
   const applyShareSettings = async () => {
     setBusy(true);
     try {
-      const r = await api.call<{ path?: string }>("PUT", `/api/pages/${page.id}/share`, {
+      const r = await api.call<{ path?: string; url?: string }>("PUT", `/api/pages/${page.id}/share`, {
         enabled: true,
         allowComments,
         password: password ? password : undefined,
@@ -120,7 +120,7 @@ export default function SharePanel(props: {
       setHasPassword(Boolean(password) || hasPassword);
       setPassword("");
       if (r.path) {
-        const url = props.baseUrl + r.path;
+        const url = r.url ?? props.baseUrl + r.path;
         setShareUrl(url);
         localStorage.setItem(`xx-share-url-${page.id}`, url);
       }
@@ -231,10 +231,10 @@ export default function SharePanel(props: {
                 </button>
               ) : (
                 <button className="ghost-btn small" disabled={busy}
-                  onClick={() => void api.call<{ path?: string }>("PUT", `/api/pages/${page.id}/share`, { enabled: true, regenerate: true })
+                  onClick={() => void api.call<{ path?: string; url?: string }>("PUT", `/api/pages/${page.id}/share`, { enabled: true, regenerate: true })
                     .then((r) => {
                       if (r.path) {
-                        const url = props.baseUrl + r.path;
+                        const url = r.url ?? props.baseUrl + r.path;
                         setShareUrl(url);
                         localStorage.setItem(`xx-share-url-${page.id}`, url);
                       }

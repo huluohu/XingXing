@@ -915,7 +915,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
         <div className="wb-empty">空白白板：用上方工具加文本卡、页面卡、形状，或把图片拖进来</div>
       )}
       <div className="wb-status" data-testid="wb-status">
-        {elements.length} 个元素 · 渲染 {visible.length}
+        共 {elements.length} 个元素
       </div>
     </div>
   );

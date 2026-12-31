@@ -338,7 +338,7 @@ function MainApp() {
   useEffect(() => {
     updateActiveHeading();
   }, [updateActiveHeading, railPanel, docReadyFor]);
-  const [saveState, setSaveState] = useState<"saved" | "saving">("saved");
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "error">("saved");
   const [deleteTarget, setDeleteTarget] = useState<PageMeta | null>(null);
   const [trashOpen, setTrashOpen] = useState(false);
   const [focusTitleFor, setFocusTitleFor] = useState<string | null>(null);
@@ -498,6 +498,50 @@ function MainApp() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  /* 全局 Esc 关闭最上层弹窗/浮层（设置/日记/导入/模板/版本预览等）；
+     输入法组字中的 Esc 不拦截，一次只关一层 */
+  useEffect(() => {
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      const closers: [boolean, () => void][] = [
+        [Boolean(deleteTarget), () => setDeleteTarget(null)],
+        [Boolean(versionPreview), () => setVersionPreview(null)],
+        [saveTplName !== null, () => setSaveTplName(null)],
+        [Boolean(importReport), () => setImportReport(null)],
+        [importOpen, () => setImportOpen(false)],
+        [templatesOpen, () => setTemplatesOpen(false)],
+        [trashOpen, () => setTrashOpen(false)],
+        [settingsOpen, () => setSettingsOpen(false)],
+        [diaryOpen, () => setDiaryOpen(false)],
+        [connectOpen, () => setConnectOpen(false)],
+        [shareOpen, () => setShareOpen(false)],
+        [ragOpen, () => setRagOpen(false)],
+        [clipOpen, () => setClipOpen(false)],
+        [quickOpen, () => setQuickOpen(false)],
+        [paletteOpen, () => setPaletteOpen(false)],
+        [mobileMeOpen, () => setMobileMeOpen(false)],
+        [mobileFavOpen, () => setMobileFavOpen(false)],
+        [Boolean(iconPicker), () => setIconPicker(null)],
+        [Boolean(themePop), () => setThemePop(null)],
+        [Boolean(coverPop), () => setCoverPop(null)],
+        [Boolean(topMenu), () => setTopMenu(null)],
+        [drawerOpen, () => setDrawerOpen(false)],
+      ];
+      const hit = closers.find(([open]) => open);
+      if (hit) {
+        e.preventDefault();
+        hit[1]();
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [
+    deleteTarget, versionPreview, saveTplName, importReport, importOpen,
+    templatesOpen, trashOpen, settingsOpen, diaryOpen, connectOpen,
+    shareOpen, ragOpen, clipOpen, quickOpen, paletteOpen, mobileMeOpen,
+    mobileFavOpen, iconPicker, themePop, coverPop, topMenu, drawerOpen,
+  ]);
 
   /* 点击空白关闭浮层 */
   useEffect(() => {
@@ -741,6 +785,8 @@ function MainApp() {
 
   const saveTimer = useRef<number | null>(null);
   const pendingDoc = useRef<{ pageId: string; content: unknown } | null>(null);
+  const titleTimer = useRef<number | null>(null);
+  const pendingTitle = useRef<{ pageId: string; title: string } | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
 
   /* ---------- 初始化 ---------- */
@@ -842,11 +888,13 @@ function MainApp() {
   }, [selectedId]);
 
   useEffect(() => {
-    if (focusTitleFor && focusTitleFor === selectedId && docReadyFor === selectedId) {
-      titleRef.current?.focus();
+    // 标题 input 随页面元数据即渲染，不等文档加载（此前等 docReady，
+    // 加载期间敲的字全被吞）；input 挂载后立刻 focus
+    if (focusTitleFor && focusTitleFor === selectedId && titleRef.current) {
+      titleRef.current.focus();
       setFocusTitleFor(null);
     }
-  }, [focusTitleFor, selectedId, docReadyFor]);
+  }, [focusTitleFor, selectedId]);
 
   const flushDoc = useCallback(async () => {
     if (saveTimer.current) {
@@ -874,15 +922,53 @@ function MainApp() {
             }),
           );
         }
+        if (!pendingDoc.current && !pendingTitle.current) setSaveState("saved");
       } catch (e) {
-        // viewer 只读页的同步回声不该报错；其余保存失败如实提示
-        if ((e as { status?: number }).status !== 403) {
-          showToast("保存失败，检查网络后重试");
+        // viewer 只读页的同步回声不该报错；其余保存失败如实提示，
+        // 且保留 pending 定时重试——绝不假报「已保存」
+        if ((e as { status?: number }).status === 403) {
+          if (!pendingDoc.current && !pendingTitle.current) setSaveState("saved");
+        } else {
+          if (!pendingDoc.current) pendingDoc.current = pending;
+          setSaveState("error");
+          showToast("保存失败，内容已保留，将自动重试");
+          if (saveTimer.current) window.clearTimeout(saveTimer.current);
+          saveTimer.current = window.setTimeout(() => void flushDoc(), 5000);
         }
       }
-      setSaveState("saved");
     }
   }, [showToast]);
+
+  const flushTitle = useCallback(async () => {
+    if (titleTimer.current) {
+      window.clearTimeout(titleTimer.current);
+      titleTimer.current = null;
+    }
+    const pending = pendingTitle.current;
+    if (!pending) return;
+    pendingTitle.current = null;
+    try {
+      await storage.updatePage(pending.pageId, { title: pending.title });
+      if (!pendingDoc.current && !pendingTitle.current) setSaveState("saved");
+    } catch {
+      if (!pendingTitle.current) pendingTitle.current = pending;
+      setSaveState("error");
+      showToast("标题保存失败，将自动重试");
+      titleTimer.current = window.setTimeout(() => void flushTitle(), 5000);
+    }
+  }, [showToast]);
+
+  /* 有未落盘内容（防抖中/保存失败待重试）时关页面先拦截提示 */
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (pendingDoc.current || pendingTitle.current) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   const handleDocChange = useCallback(
     (content: unknown) => {
@@ -2036,7 +2122,17 @@ function MainApp() {
                   )}
                 </span>
               )}
-              <span className="save-state">{saveState === "saving" ? "保存中…" : "已保存"}</span>
+              <span
+                className={"save-state" + (saveState === "error" ? " error" : "")}
+                title={saveState === "error" ? "点击重试保存" : undefined}
+                onClick={
+                  saveState === "error"
+                    ? () => { void flushDoc(); void flushTitle(); }
+                    : undefined
+                }
+              >
+                {saveState === "saving" ? "保存中…" : saveState === "error" ? "保存失败，点击重试" : "已保存"}
+              </span>
               <button
                 className={"icon-btn comment-top-btn" + (railPanel === "comments" ? " active" : "")}
                 aria-label={unresolvedComments > 0 ? `评论（${unresolvedComments} 条未解决）` : "评论"}
@@ -2091,7 +2187,7 @@ function MainApp() {
           )}
         </div>
 
-        {selected && docReadyFor === selected.id ? (
+        {selected ? (
           <div
             className="editor-scroll"
             ref={editorScrollRef}
@@ -2186,11 +2282,9 @@ function MainApp() {
                     prev.map((p) => (p.id === selected.id ? { ...p, title } : p)),
                   );
                   setSaveState("saving");
-                  window.clearTimeout((titleRef as { _t?: number })._t);
-                  (titleRef as { _t?: number })._t = window.setTimeout(async () => {
-                    await storage.updatePage(selected.id, { title });
-                    setSaveState("saved");
-                  }, 500);
+                  pendingTitle.current = { pageId: selected.id, title };
+                  if (titleTimer.current) window.clearTimeout(titleTimer.current);
+                  titleTimer.current = window.setTimeout(() => void flushTitle(), 500);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing) {
@@ -2431,6 +2525,7 @@ function MainApp() {
                   )}
                 </div>
               )}
+              {docReadyFor === selected.id ? (
               <Suspense fallback={<div className="editor-loading">正在载入编辑器…</div>}>
               <EditorPane
                 key={`${selected.id}-${docEpoch}`}
@@ -2479,6 +2574,9 @@ function MainApp() {
                 }}
               />
               </Suspense>
+              ) : (
+                <div className="pdf-loading">正在载入文档…</div>
+              )}
               </>
               )}
             </div>

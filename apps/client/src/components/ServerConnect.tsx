@@ -275,7 +275,7 @@ export default function ServerConnect({
         ) : (
           <>
             <p>
-              连上自托管或官方服务端后可多端同步、实时协作。本地工作区可直接
+              连上你自托管的服务端后可多端同步、实时协作。本地工作区可直接
               绑定上行，同一个工作区不用迁移；不连也功能完整。
             </p>
             <label className="connect-field">

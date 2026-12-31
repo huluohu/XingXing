@@ -8,7 +8,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -101,6 +101,70 @@ const hashToken = (t: string) => createHash("sha256").update(t).digest("hex");
 const newToken = () => randomBytes(32).toString("base64url");
 const ACCESS_TTL = 1000 * 60 * 60 * 24 * 7; // 7 天
 const REFRESH_TTL = 1000 * 60 * 60 * 24 * 90; // 90 天，轮换
+
+/** 服务端版本读 package.json（health 用，不再写死）。 */
+const SERVER_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    ) as { version?: string };
+    return pkg.version ?? "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
+
+/**
+ * 链接协议白名单（防 javascript:/data:/vbscript: 存储型 XSS）：
+ * 仅 http/https/mailto、相对路径与 # 锚点放行，其余返回 null（渲染为纯文本）。
+ * 与客户端 io/markdown.ts 的 safeHref 同规则，两边同步改。
+ */
+export function safeHref(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  // 去掉控制字符与首尾空白，防 " java\tscript:" 类绕过
+  const href = raw.replace(/[\u0000-\u0020\u007f]/g, "");
+  if (!href) return null;
+  if (href.startsWith("#") || href.startsWith("/") || href.startsWith("./") || href.startsWith("../")) {
+    return href.startsWith("//") ? null : href;
+  }
+  const m = href.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+  if (!m) return href; // 无协议的相对引用
+  return ["http", "https", "mailto"].includes(m[1].toLowerCase()) ? href : null;
+}
+
+/** MIME 规范化：小写、去参数、校验形态，非法一律 octet-stream。 */
+export function normalizeMime(raw: unknown): string {
+  const mime = String(raw ?? "").split(";")[0].trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mime)
+    ? mime
+    : "application/octet-stream";
+}
+/** 允许内联输出的附件类型（图片/音视频/PDF）；svg/html 等一律下载处置防存储型 XSS。 */
+const INLINE_MIMES = new Set([
+  "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon",
+  "audio/mpeg", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/webm",
+  "video/mp4", "video/webm", "video/ogg", "video/quicktime",
+  "application/pdf",
+]);
+
+/** 请求是否经 HTTPS 到达（直连或反代 x-forwarded-proto）。 */
+function isHttps(req: FastifyRequest): boolean {
+  if ((process.env.PUBLIC_URL ?? "").trim().toLowerCase().startsWith("https://")) return true;
+  const proto = (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim();
+  return proto === "https" || req.protocol === "https";
+}
+/** 对外基址：PUBLIC_URL 配置优先（分享/邀请链接用），否则按请求头推。 */
+function publicBase(req: FastifyRequest): string {
+  const configured = (process.env.PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  if (configured) return configured;
+  const origin = req.headers.origin as string | undefined;
+  if (origin) return origin.replace(/\/+$/, "");
+  const proto =
+    (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim() || req.protocol;
+  const host =
+    (req.headers["x-forwarded-host"] as string | undefined)?.split(",")[0]?.trim() || req.headers.host;
+  return host ? `${proto}://${host}` : "";
+}
 
 function body(req: FastifyRequest): Record<string, unknown> {
   const b = req.body;
@@ -210,7 +274,25 @@ function defaultDatabaseDef(pageId: string): DatabaseDef {
 
 export async function buildApp(db: Db): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: process.env.LOG_LEVEL !== "silent",
+    logger:
+      process.env.LOG_LEVEL === "silent"
+        ? false
+        : {
+            // token 不进日志：路径里的邀请/分享 token 与 query 里的签名/密钥打码
+            redact: {
+              paths: ["req.headers.authorization", "req.headers.cookie"],
+              censor: "[redacted]",
+            },
+            serializers: {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              req(req: any) {
+                const url = req.url
+                  .replace(/^\/(s|invite)\/[^/?]+/, "/$1/[redacted]")
+                  .replace(/([?&](?:t|token|access_token|apiKey|password)=)[^&]*/gi, "$1[redacted]");
+                return { method: req.method, url, host: req.headers.host };
+              },
+            },
+          } as never,
     bodyLimit: 12 * 1024 * 1024,
   });
   // Bearer token 鉴权（非 Cookie）：允许跨源客户端直连，关闭 credentials。
@@ -738,6 +820,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     bytes: Buffer,
     mime: string,
   ): Promise<{ id: string; url: string; size: number; mime: string }> {
+    mime = normalizeMime(mime);
     const sha = createHash("sha256").update(bytes).digest("hex");
     const existing = await db.query<Row>(
       "SELECT id FROM attachments WHERE workspace_id=$1 AND sha256=$2",
@@ -864,13 +947,15 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     role: Role | null,
     grantLevel: string | undefined,
   ): Access => {
+    // 先要求工作区成员身份：被移除成员对 private/restricted 亦无任何权限
+    // （此前 private/restricted 不查成员，删成员后仍可读写）。
+    if (!role) return null;
     const vis = (p.visibility as string) ?? "workspace";
     if (vis === "private") return p.created_by === userId ? "edit" : null;
     if (vis === "restricted") {
       if (p.created_by === userId) return "edit";
       return grantLevel === "edit" ? "edit" : grantLevel === "view" ? "view" : null;
     }
-    if (!role) return null;
     return role === "viewer" ? "view" : "edit";
   };
   /**
@@ -1403,7 +1488,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   }
 
   /* ---------- 健康 / 账号 ---------- */
-  app.get("/api/health", async () => ({ ok: true, db: db.kind, version: "0.0.1" }));
+  app.get("/api/health", async () => ({ ok: true, db: db.kind, version: SERVER_VERSION }));
 
   const authLimit = { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } };
   async function registrationOpen(): Promise<boolean> {
@@ -1615,6 +1700,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (!users[0]) {
       throw new ApiError(404, "user_not_found", "该邮箱尚未注册，请先让对方注册");
     }
+    // admin 不得降级/改动 owner（POST 带 role 会覆盖现有成员角色）
+    const existingRole = await roleOf(users[0].id as string, id);
+    if (existingRole === "owner" && myRole !== "owner") throw forbidden();
     await db.query(
       `INSERT INTO workspace_members(workspace_id,user_id,role,created_at)
        VALUES($1,$2,$3,$4)
@@ -1639,6 +1727,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const myRole = await requireRole(req, id, "admin");
     const role = parseRole(body(req).role);
     if (role === "owner" && myRole !== "owner") throw forbidden();
+    // admin 不得降级 owner
+    if ((await roleOf(userId, id)) === "owner" && myRole !== "owner") throw forbidden();
     if (role !== "owner") await guardLastOwner(id, userId);
     const rows = await db.query<Row>(
       "UPDATE workspace_members SET role=$1 WHERE workspace_id=$2 AND user_id=$3 RETURNING user_id",
@@ -1650,14 +1740,35 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   });
   app.delete("/api/workspaces/:id/members/:userId", async (req) => {
     const { id, userId } = req.params as { id: string; userId: string };
-    if (userId !== me(req).id) await requireRole(req, id, "admin");
-    else await requireRole(req, id, "viewer");
+    const myRole =
+      userId !== me(req).id
+        ? await requireRole(req, id, "admin")
+        : await requireRole(req, id, "viewer");
+    // admin 不得移除 owner（本人退出走 viewer 路径，不受此限）
+    if (userId !== me(req).id && (await roleOf(userId, id)) === "owner" && myRole !== "owner") {
+      throw forbidden();
+    }
     await guardLastOwner(id, userId);
-    await db.query(
-      "DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
-      [id, userId],
-    );
-    await bumpAccessVersion(db, id);
+    await db.tx(async (tx) => {
+      await tx.query(
+        "DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
+        [id, userId],
+      );
+      // 清掉其在本工作区的页面显式授权，防日后重新入组时旧授权复活
+      await tx.query(
+        `DELETE FROM page_permissions WHERE user_id=$1
+         AND page_id IN (SELECT id FROM pages WHERE workspace_id=$2)`,
+        [userId, id],
+      );
+      // 其 private 页无人能再看：转 restricted（无授权）保留数据，
+      // owner 可经权限接口认领管理（created_by 置空走 owner 认领路径）
+      await tx.query(
+        `UPDATE pages SET visibility='restricted', created_by=NULL, updated_at=$1
+         WHERE workspace_id=$2 AND created_by=$3 AND visibility='private'`,
+        [now(), id, userId],
+      );
+      await bumpAccessVersion(tx, id);
+    });
     return { ok: true };
   });
 
@@ -2679,16 +2790,20 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     } catch {
       throw notFound("附件文件");
     }
-    const mime = att.mime as string;
+    // MIME 由上传请求头决定、不可信：规范化后仅白名单（图片/音视频/PDF）内联，
+    // 其余（含 svg/html/大小写变体）一律下载处置 + 沙箱 CSP，防存储型 XSS。
+    const mime = normalizeMime(att.mime);
+    const inline = INLINE_MIMES.has(mime);
     const out = reply
-      .header("content-type", mime)
+      .header("content-type", inline ? mime : "application/octet-stream")
       .header("cache-control", "private, max-age=86400")
       .header("x-content-type-options", "nosniff");
-    // 剪藏快照是 HTML 附件：沙箱 CSP + 下载处置，防清洗漏网脚本在本站源执行
-    if (mime.startsWith("text/html")) {
+    if (!inline) {
       out
         .header("content-security-policy", "sandbox")
-        .header("content-disposition", "attachment; filename=clip-snapshot.html");
+        .header("content-disposition", "attachment");
+    } else if (mime === "application/pdf") {
+      out.header("content-security-policy", "sandbox");
     }
     return out.send(bytes);
   });
@@ -3066,17 +3181,17 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           const pageRows = await tx.query<Row>(
             `INSERT INTO pages(id,workspace_id,parent_id,kind,database_id,
                title,icon,cover,tags,sort_order,created_at,updated_at,
-               deleted_at,created_by,source_url,snapshot_attachment_id)
+               deleted_at,created_by,source_url,snapshot_attachment_id,visibility)
              SELECT id,$1,parent_id,kind,database_id,title,icon,cover,
                tags::jsonb,sort_order,created_at,updated_at,deleted_at,
-               $2,source_url,snapshot_attachment_id
+               $2,source_url,snapshot_attachment_id,visibility
              FROM unnest($3::text[],$4::text[],$5::text[],$6::text[],
                $7::text[],$8::text[],$9::text[],$10::text[],
                $11::double precision[],$12::bigint[],$13::bigint[],
-               $14::bigint[],$15::text[],$16::text[])
+               $14::bigint[],$15::text[],$16::text[],$17::text[])
                AS u(id,parent_id,kind,database_id,title,icon,cover,tags,
                  sort_order,created_at,updated_at,deleted_at,source_url,
-                 snapshot_attachment_id)
+                 snapshot_attachment_id,visibility)
              RETURNING *`,
             [
               wsId,
@@ -3106,8 +3221,50 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
                 (it) =>
                   (it.meta.snapshotAttachmentId as string | null) ?? null,
               ),
+              // 可见范围随导入保留（此前丢弃 → private 页导入后变全工作区可见）
+              items.map((it) =>
+                it.meta.visibility === "private" ||
+                it.meta.visibility === "restricted"
+                  ? (it.meta.visibility as string)
+                  : "workspace",
+              ),
             ],
           );
+          // restricted 显式授权随导入保留（仅限本工作区现成员，导入者本人除外）
+          const grantRows: [string, string, string][] = [];
+          for (const it of items) {
+            if (it.meta.visibility !== "restricted") continue;
+            if (!Array.isArray(it.entry.permissions)) continue;
+            for (const g of it.entry.permissions as Row[]) {
+              const uid = typeof g.userId === "string" ? g.userId : "";
+              const level =
+                g.level === "edit" ? "edit" : g.level === "view" ? "view" : null;
+              if (!uid || !level || uid === me(req).id) continue;
+              grantRows.push([it.targetId, uid, level]);
+            }
+          }
+          if (grantRows.length) {
+            const memberRows = await tx.query<Row>(
+              "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND user_id = ANY($2)",
+              [wsId, [...new Set(grantRows.map((r) => r[1]))]],
+            );
+            const memberIds = new Set(memberRows.map((r) => r.user_id as string));
+            const kept = grantRows.filter((r) => memberIds.has(r[1]));
+            if (kept.length) {
+              await tx.query(
+                `INSERT INTO page_permissions(page_id,user_id,level,created_at)
+                 SELECT p,u,l,$4 FROM unnest($1::text[],$2::text[],$3::text[])
+                   AS g(p,u,l)
+                 ON CONFLICT(page_id,user_id) DO UPDATE SET level=EXCLUDED.level`,
+                [
+                  kept.map((r) => r[0]),
+                  kept.map((r) => r[1]),
+                  kept.map((r) => r[2]),
+                  t,
+                ],
+              );
+            }
+          }
           const pageRowById = new Map(
             pageRows.map((r) => [r.id as string, r]),
           );
@@ -3672,9 +3829,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       [id, tokenHash, enabled, passwordHash, expiresAt, me(req).id, now(), allowComments],
     );
     void page;
+    const base = publicBase(req);
     return {
       share: { enabled, hasPassword: Boolean(passwordHash), expiresAt, allowComments },
-      ...(token ? { token, path: `/s/${token}` } : {}),
+      ...(token
+        ? { token, path: `/s/${token}`, ...(base ? { url: `${base}/s/${token}` } : {}) }
+        : {}),
     };
   });
   app.delete("/api/pages/:id/share", async (req) => {
@@ -3699,7 +3859,11 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         const it = item as Row;
         if (it.type === "pageLink") return `<span class="plink">📄 页面链接</span>`;
         if (it.type === "link") {
-          return `<a href="${esc(it.href)}" rel="noopener noreferrer">${renderInline(it.content)}</a>`;
+          const href = safeHref(it.href);
+          // javascript: 等危险协议只渲染文本，不出链接
+          return href
+            ? `<a href="${esc(href)}" rel="noopener noreferrer">${renderInline(it.content)}</a>`
+            : renderInline(it.content);
         }
         let text = esc(it.text ?? "");
         const styles = (it.styles ?? {}) as Row;
@@ -3737,8 +3901,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
             return `<pre><code>${esc(Array.isArray(b.content) ? (b.content as Row[]).map((c) => c.text ?? "").join("") : "")}</code></pre>`;
           case "divider":
             return "<hr>";
-          case "image":
-            return props.url ? `<img src="${esc(props.url)}" alt="${esc(props.caption ?? "")}">` : "";
+          case "image": {
+            const src = safeHref(props.url);
+            return src ? `<img src="${esc(src)}" alt="${esc(props.caption ?? "")}">` : "";
+          }
           case "table": {
             const content = b.content as Row | undefined;
             const rows = Array.isArray(content?.rows) ? (content.rows as Row[]) : [];
@@ -3812,10 +3978,13 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
   }
   const shareCookie = (sh: Row) =>
     createHmac("sha256", sh.token_hash as string).update("share-ok").digest("base64url");
+  // cookie 名按分享 token 分开：多条密码分享互不覆盖
+  const shareCookieName = (sh: Row) =>
+    `xx_share_${(sh.token_hash as string).slice(0, 12)}`;
   function shareUnlocked(req: FastifyRequest, sh: Row): boolean {
     if (!sh.password_hash) return true;
     const cookie = req.headers.cookie ?? "";
-    const m = cookie.match(/xx_share=([^;]+)/);
+    const m = cookie.match(new RegExp(`(?:^|;\\s*)${shareCookieName(sh)}=([^;]+)`));
     return Boolean(m && m[1] === shareCookie(sh));
   }
   app.addContentTypeParser(
@@ -3863,7 +4032,11 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
       ),
     );
   });
-  app.post("/s/:token", async (req, reply) => {
+  // 密码尝试限速：每 IP 每分钟 10 次（全局限速太宽，挡不住在线猜密码）
+  const sharePasswordLimit = {
+    config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+  };
+  app.post("/s/:token", sharePasswordLimit, async (req, reply) => {
     const { token } = req.params as { token: string };
     const sh = await shareByToken(token);
     if (!sh) return reply.code(404).type("text/html").send(publicHtml("链接不存在", `<main class="gate"><h1>链接不存在或已失效</h1></main>`, ""));
@@ -3881,7 +4054,10 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
       );
     }
     return reply
-      .header("set-cookie", `xx_share=${shareCookie(sh)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400`)
+      .header(
+        "set-cookie",
+        `${shareCookieName(sh)}=${shareCookie(sh)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${isHttps(req) ? "; Secure" : ""}`,
+      )
       .redirect(`/s/${token}`);
   });
 
@@ -4327,10 +4503,7 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
       [inviteId, id, hashToken(token), email, role, expiresAt, maxUses, me(req).id, now()],
     );
-    const origin =
-      (req.headers.origin as string) ||
-      `${req.protocol}://${req.headers.host ?? "localhost"}`;
-    const link = `${origin}/invite/${token}`;
+    const link = `${publicBase(req) || "http://localhost"}/invite/${token}`;
     let mail: { sent: boolean; reason?: string } | null = null;
     if (email) {
       const ws = await db.query<Row>("SELECT name FROM workspaces WHERE id=$1", [id]);

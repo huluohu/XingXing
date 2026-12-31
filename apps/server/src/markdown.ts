@@ -17,6 +17,23 @@ type Block = {
   children?: Block[];
 };
 
+/**
+ * 链接协议白名单（防 javascript:/data: 等）：仅 http/https/mailto、
+ * 相对路径与 # 锚点放行，其余返回 null。与客户端 io/markdown.ts
+ * 及服务端 app.ts 的 safeHref 同规则，三处同步改。
+ */
+export function safeHref(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const href = raw.replace(/[\u0000-\u0020\u007f]/g, "");
+  if (!href) return null;
+  if (href.startsWith("#") || href.startsWith("/") || href.startsWith("./") || href.startsWith("../")) {
+    return href.startsWith("//") ? null : href;
+  }
+  const m = href.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+  if (!m) return href;
+  return ["http", "https", "mailto"].includes(m[1].toLowerCase()) ? href : null;
+}
+
 function asBlocks(content: unknown): Block[] {
   return Array.isArray(content) ? (content as Block[]) : [];
 }
@@ -37,7 +54,9 @@ function inlineMd(content: unknown, opts: MdOptions): string {
       const tex = (o.props as Record<string, unknown> | undefined)?.tex;
       out += `$${String(tex ?? "")}$`;
     } else if (o.type === "link") {
-      out += `[${inlineMd(o.content, opts)}](${String(o.href ?? "")})`;
+      const href = safeHref(o.href);
+      const text = inlineMd(o.content, opts);
+      out += href ? `[${text}](${href})` : text;
     } else if (typeof o.text === "string") {
       let text = o.text;
       const styles = (o.styles ?? {}) as Record<string, unknown>;
@@ -122,7 +141,7 @@ function blocksMd(blocks: Block[], opts: MdOptions, depth: number): string[] {
         lines.push("---", "");
         break;
       case "image": {
-        const url = String(props.url ?? "");
+        const url = safeHref(props.url);
         const caption = String(props.caption ?? "");
         if (url) lines.push(`![${caption}](${url})`, "");
         break;
@@ -130,8 +149,8 @@ function blocksMd(blocks: Block[], opts: MdOptions, depth: number): string[] {
       case "video":
       case "audio":
       case "file": {
-        const url = String(props.url ?? "");
-        const name = String(props.name ?? props.caption ?? url);
+        const url = safeHref(props.url);
+        const name = String(props.name ?? props.caption ?? props.url ?? "");
         if (url) lines.push(`[${name}](${url})`, "");
         break;
       }

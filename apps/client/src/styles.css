@@ -1138,6 +1138,11 @@ button.crumb:hover {
   margin-right: 4px;
   font-variant-numeric: tabular-nums;
 }
+.topbar .save-state.error {
+  color: var(--xx-cinnabar, #d63a2a);
+  cursor: pointer;
+  font-weight: 600;
+}
 .text-btn {
   flex: none;
   height: 30px;
@@ -4647,8 +4652,21 @@ td.db-cell .db-checkbox {
   }
   .ai-menu { width: min(248px, calc(100vw - 24px)); }
   .ai-provider-row { grid-template-columns: 1fr; }
-  .settings-tabs { overflow-x: auto; }
+  .settings-tabs {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    max-width: 100%;
+  }
   .settings-tabs button { flex: none; }
+  /* 抽屉底部留出底栏高度，侧栏脚（新建页面等）不被底栏遮住 */
+  .sidebar {
+    padding-bottom: calc(var(--xx-mobile-nav-h, 58px) + env(safe-area-inset-bottom));
+    box-sizing: border-box;
+  }
+  .settings-modal {
+    max-height: calc(100dvh - var(--xx-mobile-nav-h, 58px) - env(safe-area-inset-bottom) - 32px);
+  }
 }
 
 /* ---------- 数据库多视图（P2a：看板/日历/画廊/关联/汇总） ---------- */

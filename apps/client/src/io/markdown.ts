@@ -18,6 +18,31 @@ type Block = {
   children?: Block[];
 };
 
+/**
+ * 链接协议白名单（防 javascript:/data:/vbscript: 存储型 XSS）：
+ * 仅 http/https/mailto、相对路径与 # 锚点放行，其余返回 null（渲染为纯文本）。
+ * 版本预览/导出 HTML/Markdown 共用；与服务端 app.ts、markdown.ts 同规则，三处同步改。
+ */
+export function safeHref(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  // 去掉控制字符与首尾空白，防 " java\tscript:" 类绕过
+  const href = raw.replace(/[\u0000-\u0020\u007f]/g, "");
+  if (!href) return null;
+  if (href.startsWith("#") || href.startsWith("/") || href.startsWith("./") || href.startsWith("../")) {
+    return href.startsWith("//") ? null : href;
+  }
+  const m = href.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+  if (!m) return href; // 无协议的相对引用
+  return ["http", "https", "mailto"].includes(m[1].toLowerCase()) ? href : null;
+}
+/** 图片 src：safeHref 之外允许 data:image/*（本地图片内嵌导出）。 */
+function safeImageSrc(raw: unknown): string | null {
+  if (typeof raw === "string" && /^data:image\/(png|jpeg|gif|webp|avif|bmp|x-icon);/i.test(raw)) {
+    return raw;
+  }
+  return safeHref(raw);
+}
+
 function asBlocks(content: unknown): Block[] {
   return Array.isArray(content) ? (content as Block[]) : [];
 }
@@ -39,7 +64,8 @@ function inlineMd(content: unknown, opts: ExportOptions): string {
       out += `$${String(tex ?? "")}$`;
     } else if (o.type === "link") {
       const text = inlineMd(o.content, opts);
-      out += `[${text}](${String(o.href ?? "")})`;
+      const href = safeHref(o.href);
+      out += href ? `[${text}](${href})` : text;
     } else if (typeof o.text === "string") {
       let text = o.text;
       const styles = (o.styles ?? {}) as Record<string, unknown>;
@@ -82,7 +108,10 @@ function inlineHtml(content: unknown, opts: ExportOptions): string {
       const tex = (o.props as Record<string, unknown> | undefined)?.tex;
       out += `<span class="math-inline">$${escHtml(String(tex ?? ""))}$</span>`;
     } else if (o.type === "link") {
-      out += `<a href="${escHtml(String(o.href ?? ""))}">${inlineHtml(o.content, opts)}</a>`;
+      const href = safeHref(o.href);
+      out += href
+        ? `<a href="${escHtml(href)}">${inlineHtml(o.content, opts)}</a>`
+        : inlineHtml(o.content, opts);
     } else if (typeof o.text === "string") {
       let text = escHtml(o.text);
       const styles = (o.styles ?? {}) as Record<string, unknown>;
@@ -174,7 +203,7 @@ function blocksMd(blocks: Block[], opts: ExportOptions, depth: number): string[]
         lines.push("---", "");
         break;
       case "image": {
-        const url = String(props.url ?? "");
+        const url = safeImageSrc(props.url);
         const caption = String(props.caption ?? "");
         if (url) lines.push(`![${caption}](${opts.imageUrl ? opts.imageUrl(url) : url})`, "");
         break;
@@ -182,8 +211,8 @@ function blocksMd(blocks: Block[], opts: ExportOptions, depth: number): string[]
       case "video":
       case "audio":
       case "file": {
-        const url = String(props.url ?? "");
-        const name = String(props.name ?? props.caption ?? url);
+        const url = safeHref(props.url);
+        const name = String(props.name ?? props.caption ?? props.url ?? "");
         if (url) lines.push(`[${name}](${url})`, "");
         break;
       }
@@ -288,7 +317,7 @@ function blocksHtml(blocks: Block[], opts: ExportOptions): string {
         out += "<hr>\n";
         break;
       case "image": {
-        const url = String(props.url ?? "");
+        const url = safeImageSrc(props.url);
         const caption = String(props.caption ?? "");
         if (url) {
           out += `<figure><img src="${escHtml(opts.imageUrl ? opts.imageUrl(url) : url)}" alt="${escHtml(caption)}">${caption ? `<figcaption>${escHtml(caption)}</figcaption>` : ""}</figure>\n`;
@@ -298,7 +327,7 @@ function blocksHtml(blocks: Block[], opts: ExportOptions): string {
       case "video":
       case "audio":
       case "file": {
-        const url = String(props.url ?? "");
+        const url = safeHref(props.url);
         if (url) out += `<p><a href="${escHtml(url)}">${escHtml(String(props.name ?? url))}</a></p>\n`;
         break;
       }
