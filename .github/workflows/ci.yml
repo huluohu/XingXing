@@ -100,6 +100,10 @@ jobs:
         env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
         run: |
           set -o pipefail; node apps/client/scripts/verify-large.mjs 2>&1 | tee /tmp/verify.log || { grep -E 'PASS|FAIL|ERROR|Timeout|passed|PAGEERROR' /tmp/verify.log | tail -n 30 | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+      - name: 性能优化二期 verify-perf2（增量保存/版本压缩/索引并行/孤儿后台化）
+        env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
+        run: |
+          set -o pipefail; node apps/client/scripts/verify-perf2.mjs 2>&1 | tee /tmp/verify.log || { grep -E 'PASS|FAIL|ERROR|Timeout|passed|PAGEERROR' /tmp/verify.log | tail -n 30 | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: 失败时上传截图
         if: failure()
         uses: actions/upload-artifact@v4

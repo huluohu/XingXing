@@ -42,6 +42,7 @@ pub fn run() {
             storage::purge_page,
             storage::get_page_doc,
             storage::save_page_doc,
+            storage::save_page_doc_delta,
             storage::index_page,
             storage::remove_page_index,
             storage::search_index_count,

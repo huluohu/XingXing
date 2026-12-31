@@ -20,6 +20,10 @@ export interface StorageStats {
   settings: StorageSettings;
   /** 回收站保留天数（既有机制当前值，0=已关闭自动清理）。 */
   trashRetentionDays?: number;
+  /** 盘点时间戳（孤儿扫描后台化：面板先出上次结果，时间明示）。 */
+  statsAt?: number;
+  /** 结果是否已过期（后台刷新中）。 */
+  statsStale?: boolean;
   /** 单机：navigator.storage.estimate() 的浏览器估算（注明口径）。 */
   estimateUsage?: number | null;
   estimateQuota?: number | null;
@@ -75,7 +79,7 @@ export interface StorageCleanupResult {
 }
 /** 单机存储实现（IDB / Tauri）提供的存储管理操作。 */
 export interface LocalStorageOps {
-  storageStats(workspaceId: string): Promise<StorageStats>;
+  storageStats(workspaceId: string, opts?: { force?: boolean }): Promise<StorageStats>;
   storageCleanup(
     workspaceId: string,
     opts: StorageCleanupOptions,

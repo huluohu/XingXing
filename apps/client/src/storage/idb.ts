@@ -49,6 +49,16 @@ import {
   type AttachmentRecordStore,
 } from "../imghost/records";
 import {
+  applyDelta,
+  blockChars,
+  computeDelta,
+  deltaTouchesLinks,
+  gunzipJson,
+  gzipJson,
+  gzipSupported,
+  type BlockDelta,
+} from "./delta";
+import {
   estimateRecordBytes,
   loadLocalStorageSettings,
   localVectorStats,
@@ -72,6 +82,16 @@ function normalizePage(page: PageMeta): PageMeta {
     kind: page.kind ?? "page",
     databaseId: page.databaseId ?? null,
   };
+}
+
+/** 内容里引用的附件 id（孤儿扫描免解压/免全扫用）。 */
+export function attachmentRefsOf(content: unknown): string[] {
+  const text = JSON.stringify(content ?? "");
+  const ids = new Set<string>();
+  for (const m of text.matchAll(/(?:\/api\/attachments\/|attachment:)([0-9a-fA-F-]{36,64})/g)) {
+    ids.add(m[1]);
+  }
+  return [...ids];
 }
 
 interface RowValuesRecord {
@@ -136,13 +156,92 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  *   之后保存/改名/删除增量更新单页。
  */
 const DB_NAME = "xingxing";
-const DB_VERSION = 10;
+const DB_VERSION = 11;
 
 interface TermRecord {
   term: string;
   shard: number;
   blob: Uint8Array;
 }
+
+/** docs 表记录：旧形态 content 内联；大页（≥200 顶层块）format=2 时
+ *  正文拆到 doc_blocks 分段行（128 块一行，一块一行时 2 万块首次
+ *  迁移 put 2 万行实测 22s，分段后 157 行），docs 只存顺序+元数据，
+ *  增量保存只写含变更块的分段（性能优化二期 §1.1 期 B）。
+ *  旧记录直读兼容；分段行 blockId="seg:<序号>"、blocks 为块数组。 */
+interface DocRecord {
+  pageId: string;
+  content?: unknown;
+  format?: 2;
+  order?: string[];
+  yjsState: string | null;
+  updatedAt: number;
+}
+interface DocBlockRecord {
+  pageId: string;
+  blockId: string;
+  block?: unknown;
+  blocks?: unknown[];
+}
+const DOC_SEGMENT_BLOCKS = 128;
+/** 分段签名（段内块 id 序列）：增量保存判哪些段要重写。 */
+function segmentSigs(content: unknown): string[] {
+  if (!Array.isArray(content)) return [];
+  const sigs: string[] = [];
+  for (let i = 0; i < content.length; i += DOC_SEGMENT_BLOCKS) {
+    // FNV-1a 哈希段内 id 序列：拼大字符串在 2 万块时 GC 压力明显
+    let h = 0x811c9dc5;
+    const end = Math.min(i + DOC_SEGMENT_BLOCKS, content.length);
+    for (let j = i; j < end; j++) {
+      const id = (content[j] as { id?: string })?.id ?? "";
+      for (let k = 0; k < id.length; k++) {
+        h ^= id.charCodeAt(k);
+        h = Math.imul(h, 0x01000193);
+      }
+      h ^= 0x2f;
+      h = Math.imul(h, 0x01000193);
+    }
+    sigs.push(`${end - i}:${(h >>> 0).toString(36)}`);
+  }
+  return sigs;
+}
+/** doc_blocks 行组装正文（分段行与旧一块一行都认）。 */
+function assembleDocBlocks(
+  rows: DocBlockRecord[],
+  order: string[],
+): { content: unknown[]; missing: string[] } {
+  const byId = new Map<string, unknown>();
+  for (const r of rows) {
+    if (Array.isArray(r.blocks)) {
+      for (const b of r.blocks) {
+        const id = (b as { id?: string })?.id;
+        if (id) byId.set(id, b);
+      }
+    } else if (r.block !== undefined) {
+      byId.set(r.blockId, r.block);
+    }
+  }
+  const content: unknown[] = [];
+  const missing: string[] = [];
+  for (const id of order) {
+    const b = byId.get(id);
+    if (b === undefined) missing.push(id);
+    else content.push(b);
+  }
+  return { content, missing };
+}
+/** page_versions 记录：旧形态 content 内联；新形态 gzip 全量或
+ *  gzip 增量（baseVersionId 指向上一版，周期全量防链过长）。
+ *  attachmentRefs 供孤儿扫描免解压判引用。 */
+interface VersionRecord extends PageVersionMeta {
+  content?: unknown;
+  format?: "gzip-full" | "gzip-delta";
+  baseVersionId?: string;
+  gz?: Uint8Array;
+  attachmentRefs?: string[];
+}
+const LARGE_DOC_BLOCKS = 200;
+const VERSION_FULL_EVERY = 10;
 
 export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordStore {
   private db: IDBPDatabase | null = null;
@@ -158,6 +257,15 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
   /** 热 term 的解包 postings 缓存；增量更新/构建时失效对应 term。 */
   private postingsCache = new Map<string, [number, number][]>();
   private pendingIds = new Set<string>();
+  /** 最近读/写的文档基线（增量 diff + 字数缓存）；上限 8 页防大页常驻多份。 */
+  private docCache = new Map<string, {
+    content: unknown; updatedAt: number; chars: number; format2: boolean;
+    segSigs?: string[];
+  }>();
+  private statsCache: { workspaceId: string; stats: StorageStats; at: number } | null = null;
+  /** 每页最新版元数据缓存（快照节流判定用，免保存时全量读版本行）。 */
+  private latestVersionMeta = new Map<string, PageVersionMeta | null>();
+  private statsInflight: Promise<StorageStats> | null = null;
   private flushTimer: number | null = null;
   private pendingWork = new Set<Promise<void>>();
 
@@ -236,6 +344,13 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
               }
             })();
           }
+        }
+        if (oldVersion < 11) {
+          // 大页分块存储（性能优化二期）：一块一行，增量保存只写变更块
+          const docBlocks = db.createObjectStore("doc_blocks", {
+            keyPath: ["pageId", "blockId"],
+          });
+          docBlocks.createIndex("by-page", "pageId");
         }
         if (oldVersion < 3) {
           // 双链关系表：source 页正文引用 target 页（保存时提取维护）
@@ -323,6 +438,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       totalPages: total,
       buildMs: done ? this.indexBuildMs : undefined,
       termCount: done ? this.indexTermCount : undefined,
+      workerCount: this.indexWorkerCount,
     };
     (window as unknown as { __xxSearchStats?: unknown }).__xxSearchStats = stats;
     window.dispatchEvent(
@@ -333,18 +449,23 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
   private indexTermCount = 0;
 
   /**
-   * 全量建索引：1024 页一片（与 postings shard 对齐，每片的
-   * (term, shard) 只写一次），Worker 算、主线程逐片落库并更新缓存。
-   * 首片完成后 onFirstChunk 放行搜索（结果随后续片补全）；
+   * 全量建索引（性能优化二期 §2.1）：最近修改优先排序（首片=常用页，
+   * 首搜先可用），按 shard 分片派给多 Worker 并行（N=min(核数-1,4)，
+   * 低端/小库自适应降为 1），Worker 自读 docs、自写本 shard 的
+   * search_pages/search_terms，主线程只更新缓存与进度。
+   * 首片 128 页单独先行放行搜索；第二片补齐首个 shard（合并写）。
    * meta 版本最后写，中途关页下次启动整表重建，不留半成品冒充完成。
+   * Worker 失败的分片降级主线程同分片重算落库。
    */
   private async buildAll(
-    alive: PageMeta[],
+    aliveInput: PageMeta[],
     includeLinks: boolean,
     onFirstChunk: () => void,
   ): Promise<void> {
     const started = performance.now();
-    const CHUNK = 1024; // 与 postings shard 对齐；首片取小让搜索尽快可用
+    const CHUNK = 1024; // 与 postings shard 对齐
+    // 最近修改优先：idx 按此序分配，首 shard 即最近修改的 1024 页
+    const alive = [...aliveInput].sort((a, b) => b.updatedAt - a.updatedAt);
     this.postingsCache.clear();
     this.pageCache.clear();
     this.cacheByIdx.clear();
@@ -359,90 +480,40 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     this.reportIndexProgress(0, alive.length, false);
     if (alive.length === 0) onFirstChunk();
 
-    let worker: Worker | null = null;
-    if (alive.length > 0) {
-      try {
-        worker = new Worker(new URL("../search/worker.ts", import.meta.url), {
-          type: "module",
-        });
-      } catch {
-        worker = null;
-      }
-    }
-    const termSet = new Set<string>();
-    // 分片边界：首片 128 页（搜索 <5s 可达），第二片补齐首个 shard，
-    // 其后整 shard（1024 页）一片，(term, shard) 只写一次。
+    // 首片 128 页先行放行搜索，次片补齐首 shard，其余按 shard 一片
+    // （片再大则单次写事务太长，构建中搜索读 postings 被堵）
     const boundaries: [number, number][] = [];
     for (let start = 0; start < alive.length;) {
-      const size =
-        start === 0
-          ? 128
-          : CHUNK - (start % CHUNK || CHUNK) + (start % CHUNK === 0 ? CHUNK : 0);
+      const size = start === 0 ? 128 : start < CHUNK ? CHUNK - start : CHUNK;
       const end = Math.min(start + size, alive.length);
       boundaries.push([start, end]);
       start = end;
     }
-    // 流水线：下一片的读 docs + Worker 计算与当前片落库重叠，
-    // 不再读→算→写串行等待。Worker 单线程，消息经队列串行投递。
-    let workerQueue: Promise<unknown> = Promise.resolve();
-    const computeChunk = async (
+
+    const cores = navigator.hardwareConcurrency || 2;
+    const workerCount = alive.length < 2048
+      ? 1
+      : Math.max(1, Math.min(cores - 1, 4));
+    const workers: Worker[] = [];
+    for (let i = 0; i < workerCount; i++) {
+      try {
+        workers.push(new Worker(new URL("../search/worker.ts", import.meta.url), {
+          type: "module",
+        }));
+      } catch {
+        break;
+      }
+    }
+    this.indexWorkerCount = workers.length;
+
+    let termCount = 0;
+    let donePages = 0;
+    const applyOutput = async (
       start: number,
-      end: number,
-    ): Promise<BuildChunkOutput> => {
-      const slice = alive.slice(start, end);
-      const docTx = this.store.transaction("docs", "readonly");
-      const docStore = docTx.objectStore("docs");
-      const docsArr = (await Promise.all(
-        slice.map((p) => docStore.get(p.id)),
-      )) as (PageDoc | undefined)[];
-      await docTx.done;
-      const docs: Record<string, unknown> = {};
-      slice.forEach((p, i) => {
-        docs[p.id] = docsArr[i]?.content ?? null;
-      });
-      const input: BuildChunkInput = {
-        pages: slice.map((p) => ({
-          id: p.id,
-          title: p.title,
-          icon: p.icon,
-          updatedAt: p.updatedAt,
-        })),
-        docs,
-        startIdx: start,
-        includeLinks,
-      };
-      if (!worker) return this.buildChunkOnMainThread(input);
-      const run = workerQueue.then(async () => {
-        if (!worker) return this.buildChunkOnMainThread(input);
-        try {
-          return await new Promise<BuildChunkOutput>((resolve, reject) => {
-            worker!.onmessage = (e) => resolve(e.data as BuildChunkOutput);
-            worker!.onerror = (e) => reject(new Error(e.message));
-            worker!.postMessage(input);
-          });
-        } catch (e) {
-          // Worker 中途失败：降级主线程同分片续建，不留半成品
-          logDegraded("搜索索引 Worker 失败，降级主线程构建", e);
-          worker.terminate();
-          worker = null;
-          return this.buildChunkOnMainThread(input);
-        }
-      });
-      workerQueue = run.catch(() => undefined);
-      return run;
-    };
-    try {
-      let pending =
-        boundaries.length > 0
-          ? computeChunk(boundaries[0][0], boundaries[0][1])
-          : null;
-      for (let i = 0; i < boundaries.length; i++) {
-        const [start, chunkEnd] = boundaries[i];
-        const out = await pending!;
-        pending =
-          i + 1 < boundaries.length
-            ? computeChunk(boundaries[i + 1][0], boundaries[i + 1][1])
-            : null;
+      out: BuildChunkOutput,
+    ): Promise<void> => {
+      if (!out.wroteDb) {
+        // 主线程兜底产物：主线程落库（合并片 Map 去重，重复执行幂等）
         const tx = this.store.transaction(
           includeLinks
             ? ["search_pages", "search_terms", "page_links"]
@@ -453,23 +524,22 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
         for (const r of out.records) void pageStore.put(persisted(r));
         const termStore = tx.objectStore("search_terms");
         if (start % CHUNK !== 0) {
-          // 首片小分片续写同一 shard：与已有 blob 合并，不能覆盖
           const existing = (await Promise.all(
             out.postings.map(([term, shard]) => termStore.get([term, shard])),
           )) as (TermRecord | undefined)[];
           out.postings.forEach(([term, shard, blob], j) => {
-            termSet.add(term);
-            const merged = existing[j]
-              ? encodePostings(shard, [
-                  ...decodePostings(shard, existing[j].blob),
-                  ...decodePostings(shard, blob),
-                ])
-              : blob;
-            void termStore.put({ term, shard, blob: merged } satisfies TermRecord);
+            const entries = new Map<number, number>(
+              existing[j] ? decodePostings(shard, existing[j].blob) : [],
+            );
+            for (const [idx, score] of decodePostings(shard, blob)) {
+              entries.set(idx, score);
+            }
+            void termStore.put({
+              term, shard, blob: encodePostings(shard, entries),
+            } satisfies TermRecord);
           });
         } else {
           for (const [term, shard, blob] of out.postings) {
-            termSet.add(term);
             void termStore.put({ term, shard, blob } satisfies TermRecord);
           }
         }
@@ -478,17 +548,81 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
           for (const l of out.links) void linkStore.put(l);
         }
         await tx.done;
-        for (const r of out.records) {
-          this.pageCache.set(r.pageId, r);
-          if (r.idx !== undefined) this.cacheByIdx.set(r.idx, r);
+      }
+      for (const r of out.records) {
+        this.pageCache.set(r.pageId, r);
+        if (r.idx !== undefined) this.cacheByIdx.set(r.idx, r);
+      }
+      termCount += out.termCount;
+      donePages += out.records.length;
+      this.reportIndexProgress(donePages, alive.length, false);
+      if (start === 0) onFirstChunk();
+    };
+
+    const runChunk = async (
+      worker: Worker | null,
+      start: number,
+      end: number,
+    ): Promise<void> => {
+      const slice = alive.slice(start, end);
+      const input: BuildChunkInput = {
+        pages: slice.map((p) => ({
+          id: p.id, title: p.title, icon: p.icon, updatedAt: p.updatedAt,
+        })),
+        startIdx: start,
+        includeLinks,
+        mergeShard: start % CHUNK !== 0,
+      };
+      if (worker) {
+        try {
+          const out = await new Promise<BuildChunkOutput>((resolve, reject) => {
+            worker.onmessage = (e) => {
+              const data = e.data as BuildChunkOutput & { __error?: string };
+              if (data.__error) reject(new Error(data.__error));
+              else resolve(data);
+            };
+            worker.onerror = (e) => reject(new Error(e.message));
+            worker.postMessage(input);
+          });
+          await applyOutput(start, out);
+          return;
+        } catch (e) {
+          // Worker 中途失败：降级主线程同分片续建，不留半成品
+          logDegraded("搜索索引 Worker 失败，降级主线程构建", e);
+          const at = workers.indexOf(worker);
+          if (at >= 0) workers.splice(at, 1);
+          worker.terminate();
         }
-        this.reportIndexProgress(chunkEnd, alive.length, false);
-        if (start === 0) onFirstChunk();
-        // 让出主线程一帧：落库/克隆不连占，首屏交互与滚动不被饿死
-        await new Promise((r) => setTimeout(r, 0));
+      }
+      const contents = await this.readContents(slice.map((p) => p.id));
+      const docs: Record<string, unknown> = {};
+      slice.forEach((p, i) => { docs[p.id] = contents[i] ?? null; });
+      const out = await this.buildChunkOnMainThread({ ...input, docs });
+      await applyOutput(start, out);
+    };
+
+    try {
+      if (boundaries.length > 0) {
+        // 首片单独先行：搜索尽快可用（最近修改的 128 页）
+        await runChunk(workers[0] ?? null, boundaries[0][0], boundaries[0][1]);
+        let next = 1;
+        const lanes = Math.max(1, workers.length);
+        await Promise.all(
+          Array.from({ length: lanes }, async (_, lane) => {
+            for (;;) {
+              const i = next++;
+              if (i >= boundaries.length) return;
+              await runChunk(
+                workers[lane] ?? null, boundaries[i][0], boundaries[i][1],
+              );
+              // 让出主线程一帧：缓存更新/进度不连占，首屏交互不被饿死
+              await new Promise((r) => setTimeout(r, 0));
+            }
+          }),
+        );
       }
     } finally {
-      worker?.terminate();
+      for (const w of workers) w.terminate();
     }
     await this.store.put("search_meta", {
       key: "indexer",
@@ -499,10 +633,11 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     }
     this.nextIdx = alive.length;
     this.indexBuildMs = Math.round(performance.now() - started);
-    this.indexTermCount = termSet.size;
+    this.indexTermCount = termCount;
     this.reportIndexProgress(alive.length, alive.length, true);
     onFirstChunk();
   }
+  private indexWorkerCount = 0;
 
   /** Worker 不可用时主线程兜底（同分片协议，功能不降级，只慢）。 */
   private async buildChunkOnMainThread(
@@ -519,7 +654,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
         await new Promise((r) => setTimeout(r, 0));
       }
       const idx = input.startIdx + i;
-      const record = buildPageIndex(p, input.docs[p.id] ?? null);
+      const record = buildPageIndex(p, input.docs?.[p.id] ?? null);
       record.idx = idx;
       for (const [term, score] of Object.entries(record.terms ?? {})) {
         const list = byTerm.get(term) ?? [];
@@ -529,7 +664,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       delete record.terms;
       records.push(record);
       if (input.includeLinks) {
-        for (const link of extractLinks(input.docs[p.id] ?? null)) {
+        for (const link of extractLinks(input.docs?.[p.id] ?? null)) {
           links.push({
             id: `${p.id}->${link.targetId}->${link.context}`,
             sourceId: p.id,
@@ -541,6 +676,8 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     }
     return {
       records,
+      termCount: byTerm.size,
+      wroteDb: false,
       postings: [...byTerm.entries()].map(
         ([term, entries]) =>
           [
@@ -556,8 +693,10 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
   /** 防抖收集待重索引页，250ms 后整批处理：批量删除/镜像时逐页
    * 摘 postings 是每页 ~700 次 IDB 操作，整批按 (shard, term)
    * 分组后每组 blob 只读改写一次。 */
-  private scheduleReindex(pageId: string): void {
+  private pendingContents = new Map<string, unknown>();
+  private scheduleReindex(pageId: string, content?: unknown): void {
     this.pendingIds.add(pageId);
+    if (content !== undefined) this.pendingContents.set(pageId, content);
     if (this.flushTimer) window.clearTimeout(this.flushTimer);
     this.flushTimer = window.setTimeout(() => {
       this.flushTimer = null;
@@ -595,7 +734,12 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       else alive.push(id);
     });
     if (removed.length) await this.removeManyFromIndex(removed);
-    for (const id of alive) await this.reindexPage(id);
+    for (const id of alive) {
+      const content = this.pendingContents.get(id);
+      this.pendingContents.delete(id);
+      await this.reindexPage(id, content);
+    }
+    for (const id of removed) this.pendingContents.delete(id);
   }
 
   /** 批量摘除多页的 postings：按 (shard, term) 分组，每组 blob
@@ -688,7 +832,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     await tx.done;
   }
 
-  private async reindexPage(pageId: string): Promise<void> {
+  private async reindexPage(pageId: string, knownContent?: unknown): Promise<void> {
     const page = (await this.store.get("pages", pageId)) as
       | PageMeta
       | undefined;
@@ -696,12 +840,12 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       await this.removeFromIndex(pageId);
       return;
     }
-    const doc = (await this.store.get("docs", pageId)) as
-      | PageDoc
-      | undefined;
+    const content = knownContent !== undefined
+      ? knownContent
+      : (await this.getPageDoc(pageId))?.content ?? null;
     // 拼音库懒加载：首屏主包不含 pinyin-pro，首次增量重索引时才载入
     const { buildPageIndex } = await import("../search/pinyin");
-    const record = buildPageIndex(page, doc?.content ?? null);
+    const record = buildPageIndex(page, content);
     const old = this.pageCache.get(pageId);
     record.idx = old?.idx ?? this.nextIdx++;
     const oldTerms = old ? recordTerms(old) : {};
@@ -746,16 +890,11 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     // 分片读 docs（单事务批量 get），不全量克隆、不与首屏抢 IO
     for (let start = 0; start < alive.length; start += 512) {
       const slice = alive.slice(start, start + 512);
-      const docTx = this.store.transaction("docs", "readonly");
-      const docStore = docTx.objectStore("docs");
-      const docs = (await Promise.all(
-        slice.map((p) => docStore.get(p.id)),
-      )) as (PageDoc | undefined)[];
-      await docTx.done;
+      const contents = await this.readContents(slice.map((p) => p.id));
       const tx = this.store.transaction("page_links", "readwrite");
       const store = tx.objectStore("page_links");
       slice.forEach((p, i) => {
-        for (const link of extractLinks(docs[i]?.content ?? null)) {
+        for (const link of extractLinks(contents[i] ?? null)) {
           void store.put({
             id: `${p.id}->${link.targetId}->${link.context}`,
             sourceId: p.id,
@@ -957,9 +1096,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     for (const p of pages) this.scheduleReindex(p.id);
   }
   async mirrorDoc(doc: PageDoc): Promise<void> {
-    await this.store.put("docs", { ...doc, yjsState: null });
-    this.scheduleReindex(doc.pageId);
-    await this.refreshLinks(doc.pageId, doc.content);
+    await this.writeDoc({ ...doc, yjsState: null }, false);
   }
   async mirrorDatabase(data: DatabaseData): Promise<void> {
     await this.store.put("databases", data.def);
@@ -980,7 +1117,12 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     await tx.done;
   }
   async mirrorVersion(version: PageVersion): Promise<void> {
-    await this.store.put("page_versions", version);
+    const { content, ...meta } = version;
+    const record: VersionRecord = gzipSupported()
+      ? { ...meta, format: "gzip-full", gz: await gzipJson(content ?? []),
+          attachmentRefs: attachmentRefsOf(content) }
+      : { ...meta, content };
+    await this.store.put("page_versions", record);
   }
   /** 联机评论整页镜像（解绑后本地照常看/评）：以服务端列表为准替换本页。 */
   async mirrorComments(pageId: string, threads: CommentThread[]): Promise<void> {
@@ -1087,7 +1229,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
 
   async purgePage(id: string): Promise<void> {
     const tx = this.store.transaction(
-      ["pages", "docs", "page_links", "databases", "row_values", "page_versions", "comment_threads", "comments", "board_elements", "pdf_annotations"],
+      ["pages", "docs", "doc_blocks", "page_links", "databases", "row_values", "page_versions", "comment_threads", "comments", "board_elements", "pdf_annotations"],
       "readwrite",
     );
     for (const storeName of ["comment_threads", "comments", "board_elements", "pdf_annotations"] as const) {
@@ -1095,6 +1237,9 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       const keys = (await store.index("by-page").getAllKeys(id)) as string[];
       for (const key of keys) void store.delete(key);
     }
+    const blockKeys = (await tx.objectStore("doc_blocks")
+      .index("by-page").getAllKeys(id)) as [string, string][];
+    for (const key of blockKeys) void tx.objectStore("doc_blocks").delete(key);
     await tx.objectStore("pages").delete(id);
     await tx.objectStore("docs").delete(id);
     await tx.objectStore("databases").delete(id);
@@ -1110,18 +1255,189 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       for (const key of keys) void linkStore.delete(key);
     }
     await tx.done;
+    this.docCache.delete(id);
     await this.removeFromIndex(id);
   }
 
+  private cacheDoc(pageId: string, entry: {
+    content: unknown; updatedAt: number; chars: number; format2: boolean;
+    segSigs?: string[];
+  }): void {
+    this.docCache.delete(pageId);
+    this.docCache.set(pageId, entry);
+    while (this.docCache.size > 8) {
+      const oldest = this.docCache.keys().next().value as string;
+      this.docCache.delete(oldest);
+    }
+  }
+
+  /** 批量读正文（旧内联直取，format=2 组装分块）；索引/双链重建共用。 */
+  async readContents(pageIds: string[]): Promise<(unknown | null)[]> {
+    const tx = this.store.transaction("docs", "readonly");
+    const docStore = tx.objectStore("docs");
+    const records = (await Promise.all(
+      pageIds.map((id) => docStore.get(id)),
+    )) as (DocRecord | undefined)[];
+    await tx.done;
+    const out: (unknown | null)[] = records.map((r) =>
+      !r ? null : r.format === 2 ? undefined : (r.content ?? []));
+    for (let i = 0; i < records.length; i++) {
+      if (out[i] !== undefined) continue;
+      const rec = records[i]!;
+      const rows = (await this.store.getAllFromIndex(
+        "doc_blocks", "by-page", rec.pageId,
+      )) as DocBlockRecord[];
+      out[i] = assembleDocBlocks(rows, rec.order ?? []).content;
+    }
+    return out;
+  }
+
   async getPageDoc(pageId: string): Promise<PageDoc | null> {
-    return ((await this.store.get("docs", pageId)) as PageDoc | undefined) ?? null;
+    const rec = (await this.store.get("docs", pageId)) as DocRecord | undefined;
+    if (!rec) return null;
+    if (rec.format !== 2) {
+      const doc: PageDoc = {
+        pageId, content: rec.content ?? [], yjsState: rec.yjsState ?? null,
+        updatedAt: rec.updatedAt,
+      };
+      this.cacheDoc(pageId, {
+        content: doc.content, updatedAt: doc.updatedAt, chars: -1, format2: false,
+      });
+      return doc;
+    }
+    const rows = (await this.store.getAllFromIndex(
+      "doc_blocks", "by-page", pageId,
+    )) as DocBlockRecord[];
+    const { content, missing } = assembleDocBlocks(rows, rec.order ?? []);
+    if (missing.length) {
+      // 同事务写入不应缺块；真缺了如实日志，不静默当无事
+      logDegraded("大页分块缺失，组装时跳过",
+        new Error(`${pageId} 缺 ${missing.length} 块`));
+    }
+    const doc: PageDoc = {
+      pageId, content, yjsState: rec.yjsState ?? null, updatedAt: rec.updatedAt,
+    };
+    this.cacheDoc(pageId, {
+      content, updatedAt: doc.updatedAt, chars: -1, format2: true,
+      segSigs: segmentSigs(content),
+    });
+    return doc;
   }
 
   async savePageDoc(doc: PageDoc): Promise<void> {
-    await this.store.put("docs", doc);
-    this.scheduleReindex(doc.pageId);
-    await this.refreshLinks(doc.pageId, doc.content);
-    await this.maybeSnapshot(doc.pageId, doc.content);
+    await this.writeDoc(doc, true);
+  }
+
+  /**
+   * 写文档（保存/镜像共用）：大页增量只写变更块行 + 顺序元数据，
+   * 单事务原子；失败不更新基线缓存，调用方重试仍按旧基线 diff，
+   * 不丢数据。无基线/小页/结构异常走整页写（大页顺带迁移分块）。
+   */
+  private async writeDoc(doc: PageDoc, snapshot: boolean): Promise<void> {
+    const base = this.docCache.get(doc.pageId);
+    const delta: BlockDelta | null = base && base.format2 && base.segSigs
+      && !doc.yjsState
+      ? computeDelta(base.content, base.updatedAt, doc.content)
+      : null;
+    let chars = -1;
+    if (delta && base) {
+      const order = delta.order
+        ?? (Array.isArray(base.content)
+          ? (base.content as { id: string }[]).map((b) => b.id)
+          : []);
+      const tx = this.store.transaction(["docs", "doc_blocks"], "readwrite");
+      const blockStore = tx.objectStore("doc_blocks");
+      // 只重写签名变了或含变更块的分段；段数变少时删尾段
+      const blocks = doc.content as unknown[];
+      const sigs = segmentSigs(blocks);
+      const changedIds = new Set(
+        delta.upserts.map((b) => (b as { id: string }).id));
+      for (let i = 0; i < sigs.length; i++) {
+        const seg = blocks.slice(
+          i * DOC_SEGMENT_BLOCKS, (i + 1) * DOC_SEGMENT_BLOCKS);
+        const dirty = sigs[i] !== base.segSigs![i]
+          || seg.some((b) => changedIds.has((b as { id: string }).id));
+        if (dirty) {
+          void blockStore.put({
+            pageId: doc.pageId, blockId: `seg:${i}`, blocks: seg,
+          } satisfies DocBlockRecord);
+        }
+      }
+      for (let i = sigs.length; i < base.segSigs!.length; i++) {
+        void blockStore.delete([doc.pageId, `seg:${i}`]);
+      }
+      void tx.objectStore("docs").put({
+        pageId: doc.pageId, format: 2, order,
+        yjsState: doc.yjsState ?? null, updatedAt: doc.updatedAt,
+      } satisfies DocRecord);
+      await tx.done;
+      if (base.chars >= 0) {
+        chars = base.chars;
+        const baseById = new Map(
+          (base.content as { id: string }[]).map((b) => [b.id, b]),
+        );
+        for (const b of delta.upserts) {
+          const old = baseById.get((b as { id: string }).id);
+          chars += blockChars(b) - (old ? blockChars(old) : 0);
+        }
+        for (const id of delta.deletes) {
+          const old = baseById.get(id);
+          if (old) chars -= blockChars(old);
+        }
+      }
+      this.cacheDoc(doc.pageId, {
+        content: doc.content, updatedAt: doc.updatedAt, chars, format2: true,
+        segSigs: segmentSigs(doc.content),
+      });
+    } else {
+      const blocks = Array.isArray(doc.content) ? doc.content : null;
+      const ids = blocks?.map((b) => (b as { id?: unknown })?.id);
+      const canSplit = !!blocks && blocks.length >= LARGE_DOC_BLOCKS
+        && ids!.every((id) => typeof id === "string" && id)
+        && new Set(ids).size === ids!.length;
+      const tx = this.store.transaction(["docs", "doc_blocks"], "readwrite");
+      const blockStore = tx.objectStore("doc_blocks");
+      const staleKeys = (await blockStore.index("by-page")
+        .getAllKeys(doc.pageId)) as [string, string][];
+      if (canSplit) {
+        const segCount = Math.ceil(blocks!.length / DOC_SEGMENT_BLOCKS);
+        const keep = new Set(
+          Array.from({ length: segCount }, (_, i) => `seg:${i}`));
+        for (const key of staleKeys) {
+          if (!keep.has(key[1])) void blockStore.delete(key);
+        }
+        for (let i = 0; i < segCount; i++) {
+          void blockStore.put({
+            pageId: doc.pageId, blockId: `seg:${i}`,
+            blocks: blocks!.slice(
+              i * DOC_SEGMENT_BLOCKS, (i + 1) * DOC_SEGMENT_BLOCKS),
+          } satisfies DocBlockRecord);
+        }
+        void tx.objectStore("docs").put({
+          pageId: doc.pageId, format: 2, order: ids as string[],
+          yjsState: doc.yjsState ?? null, updatedAt: doc.updatedAt,
+        } satisfies DocRecord);
+      } else {
+        for (const key of staleKeys) void blockStore.delete(key);
+        void tx.objectStore("docs").put({
+          pageId: doc.pageId, content: doc.content,
+          yjsState: doc.yjsState ?? null, updatedAt: doc.updatedAt,
+        } satisfies DocRecord);
+      }
+      await tx.done;
+      this.cacheDoc(doc.pageId, {
+        content: doc.content, updatedAt: doc.updatedAt, chars: -1,
+        format2: canSplit,
+        segSigs: canSplit ? segmentSigs(doc.content) : undefined,
+      });
+    }
+    this.scheduleReindex(doc.pageId, doc.content);
+    if (!delta || !base || deltaTouchesLinks(base.content, delta)) {
+      await this.refreshLinks(doc.pageId, doc.content);
+    }
+    if (snapshot) {
+      await this.maybeSnapshot(doc.pageId, doc.content, chars >= 0 ? chars : undefined);
+    }
   }
 
   /* ---------- 版本历史 + 模板（M1c） ---------- */
@@ -1148,10 +1464,18 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
    * 节流快照：距上一版 ≥5 分钟、或字数变化 ≥20% 且 ≥200 字才打一版，
    * 避免每次自动保存都堆版本；每页保留最近 50 版。
    */
-  private async maybeSnapshot(pageId: string, content: unknown): Promise<void> {
-    const versions = await this.listVersions(pageId);
-    const latest = versions[0];
-    const chars = this.contentChars(content);
+  private async maybeSnapshot(
+    pageId: string, content: unknown, knownChars?: number,
+  ): Promise<void> {
+    let latest = this.latestVersionMeta.get(pageId);
+    if (latest === undefined) {
+      const versions = await this.listVersions(pageId);
+      latest = versions[0] ?? null;
+      this.latestVersionMeta.set(pageId, latest);
+    }
+    const chars = knownChars ?? this.contentChars(content);
+    const cached = this.docCache.get(pageId);
+    if (cached && cached.chars < 0) cached.chars = chars;
     if (latest) {
       const aged = Date.now() - latest.createdAt >= 5 * 60 * 1000;
       const delta = Math.abs(chars - latest.chars);
@@ -1162,6 +1486,54 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     await this.writeSnapshot(pageId, content, chars);
   }
 
+  private async versionRecords(pageId: string): Promise<VersionRecord[]> {
+    const rows = (await this.store.getAllFromIndex(
+      "page_versions", "by-page", pageId,
+    )) as VersionRecord[];
+    return rows.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  /** 解析一版完整内容：旧内联直读；gzip 全量解压；gzip 增量沿
+   *  baseVersionId 链回溯到全量再逐层 apply（链长有周期全量封顶，
+   *  环/断链抛错，不拼残缺内容）。 */
+  private async resolveVersionContent(
+    record: VersionRecord,
+    known?: Map<string, VersionRecord>,
+  ): Promise<unknown> {
+    if (!record.format) return record.content ?? [];
+    if (!record.gz) throw new Error(`版本 ${record.id} 缺压缩数据`);
+    if (record.format === "gzip-full") return gunzipJson(record.gz);
+    const chain: BlockDelta[] = [await gunzipJson<BlockDelta>(record.gz)];
+    let baseId = record.baseVersionId;
+    const seen = new Set<string>([record.id]);
+    for (let depth = 0; depth < 64; depth++) {
+      if (!baseId) throw new Error(`版本 ${record.id} 增量链断裂`);
+      if (seen.has(baseId)) throw new Error(`版本 ${record.id} 增量链成环`);
+      seen.add(baseId);
+      const base = known?.get(baseId)
+        ?? ((await this.store.get("page_versions", baseId)) as VersionRecord | undefined);
+      if (!base) throw new Error(`版本 ${record.id} 基线 ${baseId} 不存在`);
+      if (!base.format) {
+        let content: unknown = base.content ?? [];
+        for (let i = chain.length - 1; i >= 0; i--) {
+          content = applyDelta(content, chain[i]);
+        }
+        return content;
+      }
+      if (!base.gz) throw new Error(`版本 ${base.id} 缺压缩数据`);
+      if (base.format === "gzip-full") {
+        let content: unknown = await gunzipJson(base.gz);
+        for (let i = chain.length - 1; i >= 0; i--) {
+          content = applyDelta(content, chain[i]);
+        }
+        return content;
+      }
+      chain.push(await gunzipJson<BlockDelta>(base.gz));
+      baseId = base.baseVersionId;
+    }
+    throw new Error(`版本 ${record.id} 增量链过长`);
+  }
+
   private async writeSnapshot(
     pageId: string,
     content: unknown,
@@ -1170,40 +1542,108 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     const page = (await this.store.get("pages", pageId)) as
       | PageMeta
       | undefined;
-    const version: PageVersion = {
-      id: newId(),
-      pageId,
-      title: page?.title ?? "",
-      chars,
+    const meta: PageVersionMeta = {
+      id: newId(), pageId, title: page?.title ?? "", chars,
       createdAt: Date.now(),
-      content: structuredClone(content),
     };
-    await this.store.put("page_versions", version);
-    const all = await this.listVersions(pageId);
-    for (const old of all.slice(50)) {
-      await this.store.delete("page_versions", old.id);
+    const record: VersionRecord = { ...meta };
+    if (gzipSupported()) {
+      record.attachmentRefs = attachmentRefsOf(content);
+      // 增量优先：与上一版 diff 小且链未满周期则只存 delta；
+      // 解析上一版失败时退全量，不因压缩链问题丢快照。
+      let storedDelta = false;
+      try {
+        const records = await this.versionRecords(pageId);
+        const latest = records[0];
+        if (latest) {
+          let chainLen = 0;
+          let cur: VersionRecord | undefined = latest;
+          const byId = new Map(records.map((r) => [r.id, r]));
+          while (cur?.format === "gzip-delta" && chainLen <= VERSION_FULL_EVERY) {
+            chainLen += 1;
+            cur = cur.baseVersionId ? byId.get(cur.baseVersionId) : undefined;
+          }
+          if (chainLen < VERSION_FULL_EVERY - 1) {
+            const latestContent = await this.resolveVersionContent(latest, byId);
+            const delta = computeDelta(latestContent, latest.createdAt, content);
+            if (delta) {
+              record.format = "gzip-delta";
+              record.baseVersionId = latest.id;
+              record.gz = await gzipJson(delta);
+              storedDelta = true;
+            }
+          }
+        }
+      } catch (e) {
+        logDegraded("版本增量快照失败，退 gzip 全量", e);
+      }
+      if (!storedDelta) {
+        record.format = "gzip-full";
+        record.gz = await gzipJson(content ?? []);
+      }
+    } else {
+      record.content = structuredClone(content);
     }
-    const { content: _content, ...meta } = version;
+    await this.store.put("page_versions", record);
+    this.latestVersionMeta.set(pageId, meta);
+    await this.pruneVersions(pageId);
     return meta;
   }
 
+  /** 保留最近 50 版：删旧版前把依赖它的保留版物化为 gzip 全量，
+   *  增量链不因修剪断裂。 */
+  private async pruneVersions(pageId: string): Promise<void> {
+    const records = await this.versionRecords(pageId);
+    if (records.length <= 50) return;
+    const keep = records.slice(0, 50);
+    const drop = records.slice(50);
+    const dropIds = new Set(drop.map((r) => r.id));
+    const byId = new Map(records.map((r) => [r.id, r]));
+    for (const r of keep) {
+      if (r.format !== "gzip-delta") continue;
+      // 链上任一环将被删 → 物化
+      let cur: VersionRecord | undefined = r;
+      let needs = false;
+      const seen = new Set<string>();
+      while (cur?.format === "gzip-delta" && cur.baseVersionId && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        if (dropIds.has(cur.baseVersionId)) { needs = true; break; }
+        cur = byId.get(cur.baseVersionId);
+      }
+      if (!needs) continue;
+      const content = await this.resolveVersionContent(r, byId);
+      const materialized: VersionRecord = {
+        id: r.id, pageId: r.pageId, title: r.title, chars: r.chars,
+        createdAt: r.createdAt, attachmentRefs: r.attachmentRefs,
+        ...(gzipSupported()
+          ? { format: "gzip-full" as const, gz: await gzipJson(content ?? []) }
+          : { content }),
+      };
+      await this.store.put("page_versions", materialized);
+    }
+    for (const old of drop) {
+      await this.store.delete("page_versions", old.id);
+    }
+  }
+
   async listVersions(pageId: string): Promise<PageVersionMeta[]> {
-    const rows = (await this.store.getAllFromIndex(
-      "page_versions",
-      "by-page",
-      pageId,
-    )) as PageVersion[];
-    return rows
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .map(({ content: _content, ...meta }) => meta);
+    const rows = await this.versionRecords(pageId);
+    return rows.map((r) => ({
+      id: r.id, pageId: r.pageId, title: r.title, chars: r.chars,
+      createdAt: r.createdAt,
+    }));
   }
 
   async getVersion(versionId: string): Promise<PageVersion | null> {
-    return (
-      ((await this.store.get("page_versions", versionId)) as
-        | PageVersion
-        | undefined) ?? null
-    );
+    const record = (await this.store.get(
+      "page_versions", versionId,
+    )) as VersionRecord | undefined;
+    if (!record) return null;
+    const content = await this.resolveVersionContent(record);
+    return {
+      id: record.id, pageId: record.pageId, title: record.title,
+      chars: record.chars, createdAt: record.createdAt, content,
+    };
   }
 
   async createVersion(pageId: string): Promise<PageVersionMeta | null> {
@@ -1630,18 +2070,21 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
 
   private async attachmentInventoryLocal(preloaded?: {
     pages: PageMeta[];
-    docs: PageDoc[];
-    versions: PageVersion[];
+    docs: DocRecord[];
+    docBlocks?: DocBlockRecord[];
+    versions: VersionRecord[];
     templates: PageTemplate[];
     board: BoardElement[];
     rowValues: RowValuesRecord[];
   }) {
-    const [pages, docs, versions, templates, board, rowValues, attachments] =
+    const [pages, docs, docBlocks, versions, templates, board, rowValues, attachments] =
       await Promise.all([
         preloaded?.pages ?? (this.store.getAll("pages") as Promise<PageMeta[]>),
-        preloaded?.docs ?? (this.store.getAll("docs") as Promise<PageDoc[]>),
+        preloaded?.docs ?? (this.store.getAll("docs") as Promise<DocRecord[]>),
+        preloaded?.docBlocks ??
+          (this.store.getAll("doc_blocks") as Promise<DocBlockRecord[]>),
         preloaded?.versions ??
-          (this.store.getAll("page_versions") as Promise<PageVersion[]>),
+          (this.store.getAll("page_versions") as Promise<VersionRecord[]>),
         preloaded?.templates ??
           (this.store.getAll("templates") as Promise<PageTemplate[]>),
         preloaded?.board ??
@@ -1653,8 +2096,15 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
         >,
       ]);
     const texts = [
+      // format=2 大页正文在 doc_blocks，docs 记录无 content——两处都扫，
+      // 漏扫会把被引用附件误判孤儿（清理即丢数据）
       ...docs.map((d) => JSON.stringify(d.content ?? "")),
-      ...versions.map((v) => JSON.stringify(v.content ?? "")),
+      ...docBlocks.map((b) => JSON.stringify(b.blocks ?? b.block ?? "")),
+      // 压缩版本用落库时提取的 attachmentRefs，免解压全扫；
+      // 旧内联版本照旧扫 content
+      ...versions.map((v) => v.attachmentRefs
+        ? v.attachmentRefs.map((id) => `attachment:${id}`).join(" ")
+        : JSON.stringify(v.content ?? "")),
       ...templates.map((t) => JSON.stringify(t.content ?? "")),
       ...board.map((b) => JSON.stringify(b)),
       ...rowValues.map((r) => JSON.stringify(r.values ?? {})),
@@ -1701,7 +2151,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     await this.removeManyFromIndex(ids);
 
     const tx = this.store.transaction(
-      ["pages", "docs", "page_links", "databases", "row_values",
+      ["pages", "docs", "doc_blocks", "page_links", "databases", "row_values",
         "page_versions", "comment_threads", "comments",
         "board_elements", "pdf_annotations"],
       "readwrite",
@@ -1714,13 +2164,13 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
     }
     for (const storeName of
       ["comment_threads", "comments", "board_elements", "pdf_annotations",
-        "page_versions"] as const) {
+        "page_versions", "doc_blocks"] as const) {
       const store = tx.objectStore(storeName);
       const keyLists = await Promise.all(
         ids.map((id) => store.index("by-page").getAllKeys(id)),
       );
       for (const keys of keyLists) {
-        for (const key of keys) void store.delete(key as string);
+        for (const key of keys) void store.delete(key as never);
       }
     }
     const linkStore = tx.objectStore("page_links");
@@ -1733,16 +2183,75 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       }
     }
     await tx.done;
+    for (const id of ids) this.docCache.delete(id);
   }
 
-  async storageStats(workspaceId: string): Promise<StorageStats> {
+  /**
+   * 存储盘点（孤儿扫描后台化，性能优化二期 §3.3）：全量扫描与附件量/
+   * 正文量成正比，面板不该等它。有缓存先回缓存（标 statsAt/statsStale），
+   * 后台刷新；force（清理后/手动刷新）才同步等真值。缓存持久化到
+   * localStorage，冷开面板也即时出数（时间戳明示，不冒充实时）。
+   */
+  async storageStats(
+    workspaceId: string,
+    opts?: { force?: boolean },
+  ): Promise<StorageStats> {
+    if (!opts?.force) {
+      const cached = this.readStatsCache(workspaceId);
+      if (cached) {
+        if (Date.now() - cached.at > 60_000) {
+          void this.refreshStats(workspaceId).catch(
+            (e) => logDegraded("存储盘点后台刷新失败", e));
+        }
+        return { ...cached.stats, statsAt: cached.at, statsStale: Date.now() - cached.at > 60_000 };
+      }
+    }
+    return this.refreshStats(workspaceId);
+  }
+
+  private readStatsCache(workspaceId: string) {
+    if (this.statsCache?.workspaceId === workspaceId) return this.statsCache;
+    try {
+      const raw = localStorage.getItem("xx-storage-stats-cache");
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as {
+        workspaceId: string; stats: StorageStats; at: number;
+      };
+      if (parsed.workspaceId !== workspaceId || !parsed.stats) return null;
+      this.statsCache = parsed;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  private refreshStats(workspaceId: string): Promise<StorageStats> {
+    if (this.statsInflight) return this.statsInflight;
+    const work = this.computeStorageStats(workspaceId).then((stats) => {
+      const at = Date.now();
+      this.statsCache = { workspaceId, stats, at };
+      try {
+        localStorage.setItem("xx-storage-stats-cache",
+          JSON.stringify(this.statsCache));
+      } catch { /* 配额满则只留内存缓存 */ }
+      return { ...stats, statsAt: at, statsStale: false };
+    });
+    this.statsInflight = work;
+    void work.catch(() => undefined).finally(() => {
+      if (this.statsInflight === work) this.statsInflight = null;
+    });
+    return work;
+  }
+
+  private async computeStorageStats(workspaceId: string): Promise<StorageStats> {
     const getAll = <T,>(name: string) => this.store.getAll(name) as Promise<T[]>;
-    const [pages, docs, versions, searchTerms, searchPages, comments, threads,
+    const [pages, docs, docBlocks, versions, searchTerms, searchPages, comments, threads,
       rowValues, databases, templates, board, annotations, links, vectors,
       estimate] = await Promise.all([
       getAll<PageMeta>("pages"),
-      getAll<PageDoc>("docs"),
-      getAll<PageVersion>("page_versions"),
+      getAll<DocRecord>("docs"),
+      getAll<DocBlockRecord>("doc_blocks"),
+      getAll<VersionRecord>("page_versions"),
       getAll<TermRecord>("search_terms"),
       getAll<PersistedIndexRecord>("search_pages"),
       getAll<Comment>("comments"),
@@ -1761,7 +2270,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       ).catch(() => null),
     ]);
     const inv = await this.attachmentInventoryLocal({
-      pages, docs, versions, templates, board, rowValues,
+      pages, docs, docBlocks, versions, templates, board, rowValues,
     });
     const wsPages = pages.filter((p) => p.workspaceId === workspaceId);
     const aliveIds = new Set(wsPages.filter((p) => p.deletedAt === null).map((p) => p.id));
@@ -1777,6 +2286,11 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       const bytes = Math.max(0, estimateRecordBytes(d) - yjs);
       if (aliveIds.has(d.pageId)) docsBytes += bytes;
       else if (trashIds.has(d.pageId)) trashBytes += bytes;
+    }
+    for (const b of docBlocks) {
+      const bytes = estimateRecordBytes(b);
+      if (aliveIds.has(b.pageId)) docsBytes += bytes;
+      else if (trashIds.has(b.pageId)) trashBytes += bytes;
     }
     const sum = (rows: unknown[]) =>
       rows.reduce((a: number, r: unknown) => a + estimateRecordBytes(r), 0);
@@ -1893,7 +2407,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
         keptInGrace: inv.orphanRows.length - targets.length,
       };
     }
-    return { result, storage: await this.storageStats(workspaceId) };
+    return { result, storage: await this.storageStats(workspaceId, { force: true }) };
   }
 
   /** 全量重建本地搜索索引（分片 Worker，同启动冷构建路径）。 */

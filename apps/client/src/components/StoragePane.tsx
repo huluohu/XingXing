@@ -49,7 +49,7 @@ export default function StoragePane(props: {
   const [snapRetDays, setSnapRetDays] = useState(90);
 
   const [loadSeconds, setLoadSeconds] = useState(0);
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     setError("");
     setLoadSeconds(0);
     const ticker = setInterval(() => setLoadSeconds((v) => v + 1), 1000);
@@ -57,10 +57,11 @@ export default function StoragePane(props: {
       const s = await withTimeout(
         api
           ? api.call<{ storage: StorageStats }>(
-              "GET", `/api/workspaces/${workspaceId}/storage`,
+              "GET",
+              `/api/workspaces/${workspaceId}/storage${force ? "?force=1" : ""}`,
             ).then((r) => r.storage)
           : local
-            ? local.storageStats(workspaceId)
+            ? local.storageStats(workspaceId, { force })
             : Promise.resolve(null),
         35000,
         "盘点存储占用",
@@ -294,6 +295,12 @@ export default function StoragePane(props: {
             : "单机估算（本机数据库内容估算）"}
         </span>
       </div>
+      {stats.statsAt != null && (
+        <p className="share-hint" data-testid="storage-stats-at">
+          盘点于 {new Date(stats.statsAt).toLocaleString()}
+          {stats.statsStale ? "（后台刷新中，孤儿数可能滞后）" : ""}
+        </p>
+      )}
       {stats.mode === "local" && stats.estimateUsage != null && (
         <p className="share-hint">
           浏览器存储估算：已用 {formatBytes(stats.estimateUsage)}
@@ -485,7 +492,7 @@ export default function StoragePane(props: {
         搜索索引重建从正文全量重算，不丢数据。向量重建需嵌入模型配置：
         这里先清空旧向量，再到 AI 问答面板点重建重新嵌入。
       </p>
-      <button className="ghost-btn small" onClick={() => void load()} disabled={Boolean(busy)}>
+      <button className="ghost-btn small" onClick={() => void load(true)} disabled={Boolean(busy)}>
         <RefreshCw size={14} /> 刷新盘点
       </button>
     </div>

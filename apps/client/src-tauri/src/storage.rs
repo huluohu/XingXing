@@ -11,8 +11,9 @@
 //! - ID 本地生成全局唯一；同步状态是工作区属性，不分裂命名空间。
 
 use crate::store_core::{
-    content_chars, default_database_def, extract_links, maybe_snapshot, now_ms, open_db_at,
-    row_to_page, row_to_workspace, write_snapshot, CmdResult,
+    apply_block_delta, content_chars, default_database_def, extract_links, maybe_snapshot,
+    now_ms, open_db_at, resolve_version_content, row_to_page, row_to_workspace,
+    write_snapshot, CmdResult,
 };
 pub use crate::store_core::{PageDoc, PageMeta, PageVersionMeta, Workspace};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -577,12 +578,15 @@ pub fn get_backlinks(state: State<'_, DbState>, page_id: String) -> CmdResult<Ve
     Ok(out)
 }
 
-#[tauri::command]
-pub fn save_page_doc(state: State<'_, DbState>, doc: PageDoc) -> CmdResult<()> {
-    let mut conn = lock(&state)?;
-    let content_json = serde_json::to_string(&doc.content).map_err(|e| e.to_string())?;
-    let links = extract_links(&doc.content);
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+fn persist_doc_tx(
+    tx: &rusqlite::Transaction,
+    page_id: &str,
+    content: &serde_json::Value,
+    yjs_state: &Option<String>,
+    updated_at: i64,
+) -> CmdResult<()> {
+    let content_json = serde_json::to_string(content).map_err(|e| e.to_string())?;
+    let links = extract_links(content);
     tx.execute(
         "INSERT INTO page_docs (page_id, content_json, yjs_state, updated_at)
          VALUES (?1, ?2, ?3, ?4)
@@ -590,26 +594,76 @@ pub fn save_page_doc(state: State<'_, DbState>, doc: PageDoc) -> CmdResult<()> {
              content_json = excluded.content_json,
              yjs_state = excluded.yjs_state,
              updated_at = excluded.updated_at",
-        params![doc.page_id, content_json, doc.yjs_state, doc.updated_at],
+        params![page_id, content_json, yjs_state, updated_at],
     )
     .map_err(|e| e.to_string())?;
     tx.execute(
         "DELETE FROM page_links WHERE source_id = ?1",
-        params![doc.page_id],
+        params![page_id],
     )
     .map_err(|e| e.to_string())?;
     for (target_id, context) in links {
         tx.execute(
             "INSERT OR IGNORE INTO page_links (source_id, target_id, context)
              VALUES (?1, ?2, ?3)",
-            params![doc.page_id, target_id, context],
+            params![page_id, target_id, context],
         )
         .map_err(|e| e.to_string())?;
     }
     // M1c 节流快照（与 IndexedDB 实现同规则）
-    maybe_snapshot(&tx, &doc.page_id, &doc.content)?;
+    maybe_snapshot(tx, page_id, content)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_page_doc(state: State<'_, DbState>, doc: PageDoc) -> CmdResult<()> {
+    let mut conn = lock(&state)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    persist_doc_tx(&tx, &doc.page_id, &doc.content, &doc.yjs_state, doc.updated_at)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// 块级增量保存（性能优化二期 §1.1 期 B）：只传变更块，本地应用。
+/// 返回 false = 基线冲突（有 deletes 且基线已变），TS 侧退整页保存；
+/// 真错误走 Err，不与冲突混淆。
+#[tauri::command]
+pub fn save_page_doc_delta(
+    state: State<'_, DbState>,
+    page_id: String,
+    delta: serde_json::Value,
+    updated_at: i64,
+) -> CmdResult<bool> {
+    let mut conn = lock(&state)?;
+    let row: Option<(String, Option<String>, i64)> = conn
+        .query_row(
+            "SELECT content_json, yjs_state, updated_at FROM page_docs
+             WHERE page_id = ?1",
+            params![page_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((content_json, yjs_state, current_updated_at)) = row else {
+        return Ok(false);
+    };
+    let content: serde_json::Value =
+        serde_json::from_str(&content_json).unwrap_or(serde_json::json!([]));
+    let base_updated_at = delta
+        .get("baseUpdatedAt")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1);
+    let Some(next) = apply_block_delta(
+        &content,
+        &delta,
+        base_updated_at == current_updated_at,
+    ) else {
+        return Ok(false);
+    };
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    persist_doc_tx(&tx, &page_id, &next, &yjs_state, updated_at)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 /* ---------- 本地搜索（FTS5 预分词镜像） ---------- */
@@ -1066,9 +1120,9 @@ pub fn get_version(
     version_id: String,
 ) -> CmdResult<Option<PageVersion>> {
     let conn = lock(&state)?;
-    let row: Option<(String, String, String, i64, i64, String)> = conn
+    let row: Option<(String, String, String, i64, i64)> = conn
         .query_row(
-            "SELECT id, page_id, title, chars, created_at, content_json
+            "SELECT id, page_id, title, chars, created_at
              FROM page_versions WHERE id = ?1",
             params![version_id],
             |r| {
@@ -1078,19 +1132,24 @@ pub fn get_version(
                     r.get(2)?,
                     r.get(3)?,
                     r.get(4)?,
-                    r.get(5)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    Ok(row.map(|(id, page_id, title, chars, created_at, content_json)| PageVersion {
+    let Some((id, page_id, title, chars, created_at)) = row else {
+        return Ok(None);
+    };
+    // 旧内联直读 / gzip 全量 / gzip 增量链统一解析
+    let content = resolve_version_content(&conn, &version_id)?
+        .unwrap_or(serde_json::Value::Null);
+    Ok(Some(PageVersion {
         id,
         page_id,
         title,
         chars,
         created_at,
-        content: serde_json::from_str(&content_json).unwrap_or(serde_json::Value::Null),
+        content,
     }))
 }
 
@@ -2008,6 +2067,7 @@ fn attachment_inventory(
     for sql in [
         "SELECT content_json FROM page_docs",
         "SELECT content_json FROM page_versions",
+        "SELECT coalesce(attachment_refs, '') FROM page_versions",
         "SELECT content_json FROM templates",
         "SELECT props_json FROM board_elements",
         "SELECT values_json FROM row_values",
@@ -2072,7 +2132,7 @@ pub fn storage_stats(
             scalar(&conn, "SELECT coalesce(sum(length(cast(d.content_json as blob))),0) FROM page_docs d JOIN pages p ON p.id=d.page_id WHERE p.workspace_id=?1 AND p.deleted_at IS NOT NULL", ws)?),
         cat("versions", "版本历史",
             scalar(&conn, "SELECT count(*) FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.workspace_id=?1", ws)?,
-            scalar(&conn, "SELECT coalesce(sum(length(cast(v.content_json as blob))),0) FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.workspace_id=?1", ws)?),
+            scalar(&conn, "SELECT coalesce(sum(length(cast(v.content_json as blob)) + coalesce(length(v.content_gz),0)),0) FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.workspace_id=?1", ws)?),
         cat("snapshots", "剪藏快照", snap_c, snap_b),
         cat("attachments", "附件（被引用）", ref_c, ref_b),
         cat("orphans", "孤儿附件", orp_c, orp_b),
