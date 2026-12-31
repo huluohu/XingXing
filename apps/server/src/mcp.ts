@@ -69,7 +69,7 @@ export interface McpContext {
 
 const SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const LATEST_HANDSHAKE = SUPPORTED_VERSIONS[0];
-const SERVER_INFO = { name: "xingxing", title: "狌狌 Xingxing", version: "0.1.0" };
+const SERVER_INFO = { name: "xingxing", title: "狌狌 Xingxing", version: "0.1.1" };
 const INSTRUCTIONS =
   "狌狌 Xingxing 知识库。先用 search_pages / list_pages 找到页面，再 get_page 读 Markdown；" +
   "写入用 create_page / update_page（append 追加、replace 替换），正文为 Markdown，" +

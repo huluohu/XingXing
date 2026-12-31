@@ -50,6 +50,14 @@ jobs:
             label: macOS universal dmg
             args: --target universal-apple-darwin --bundles dmg
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - os: macos-latest
+            label: macOS arm64 dmg
+            args: --target aarch64-apple-darwin --bundles dmg
+            rust-targets: aarch64-apple-darwin
+          - os: macos-latest
+            label: macOS x86_64 dmg
+            args: --target x86_64-apple-darwin --bundles dmg
+            rust-targets: x86_64-apple-darwin
           - os: ubuntu-22.04
             label: Linux AppImage+deb
             args: --bundles appimage,deb
@@ -141,25 +149,66 @@ jobs:
         with:
           workspaces: apps/client/src-tauri
       - run: npm ci
-      # 有签名密钥时打 release 签名包；没有则打 debug 签名包（可直接安装，
-      # 但不能上架应用商店）。密钥放仓库 Secrets：
-      # ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
-      # ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD，并在
-      # src-tauri/gen/android/keystore.properties 引用（见 docs/release-notes-template.md）。
-      - name: 构建 APK（arm64 + x86_64）
+      # 正式签名 release 包（arm64-v8a + x86_64 分包，不出 debug 包）。
+      # 签名密钥放仓库 Secrets：ANDROID_KEYSTORE_BASE64 /
+      # ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD。
+      # Secrets 缺失时明确失败，禁止悄悄降级 debug 签名。
+      - name: 校验签名 Secrets 并生成 keystore.properties
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=""
+          [ -z "$ANDROID_KEYSTORE_BASE64" ] && missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$ANDROID_KEY_ALIAS" ] && missing="$missing ANDROID_KEY_ALIAS"
+          [ -z "$ANDROID_KEY_PASSWORD" ] && missing="$missing ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::缺少 Android 签名 Secrets:$missing —— 请在仓库 Settings → Secrets and variables → Actions 中添加后重跑。本流水线不出 debug 包。"
+            exit 1
+          fi
+          KS_DIR=apps/client/src-tauri/gen/android
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_DIR/release.keystore"
+          {
+            echo "storeFile=../release.keystore"
+            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "keyPassword=$ANDROID_KEY_PASSWORD"
+          } > "$KS_DIR/keystore.properties"
+          echo "keystore.properties 已生成"
+      - name: 构建 APK（release，arm64-v8a + x86_64 分包）
         working-directory: apps/client
         run: |
           set -o pipefail
-          npx tauri android build --debug --apk --target aarch64 --target x86_64 2>&1 | tee /tmp/apk-build.log || {
+          npx tauri android build --apk --split-per-abi --target aarch64 --target x86_64 2>&1 | tee /tmp/apk-build.log || {
             tail -n 40 /tmp/apk-build.log | while IFS= read -r line; do echo "::error::${line}"; done
             exit 1
           }
-      - name: 收集 APK
+      - name: 收集 APK（ASCII 命名带架构，拒绝 unsigned/debug 产物）
         run: |
           mkdir -p dist-apk
-          find apps/client/src-tauri/gen/android -name "*.apk" -path "*outputs*" \
-            -exec cp {} dist-apk/ \;
+          VER="${TAG#v}"
+          found=0
+          while IFS= read -r apk; do
+            case "$(basename "$apk")" in
+              *arm64-v8a*release*.apk) cp "$apk" "dist-apk/xingxing_${VER}_arm64-v8a.apk"; found=$((found+1)) ;;
+              *x86_64*release*.apk)    cp "$apk" "dist-apk/xingxing_${VER}_x86_64.apk";    found=$((found+1)) ;;
+              *) echo "::warning::跳过非目标 APK: $apk" ;;
+            esac
+          done <<EOF
+          $(find apps/client/src-tauri/gen/android -name "*.apk" -path "*outputs*")
+          EOF
           ls -la dist-apk
+          if [ "$found" -ne 2 ]; then
+            echo "::error::预期 arm64-v8a + x86_64 两个 release APK，实际收集到 $found 个"
+            exit 1
+          fi
+          if ls dist-apk/*unsigned* dist-apk/*debug* >/dev/null 2>&1; then
+            echo "::error::产物含 unsigned/debug APK，签名未生效"
+            exit 1
+          fi
       - name: 删除同名旧资产（重跑覆盖）
         shell: bash
         env:

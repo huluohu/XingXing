@@ -3,6 +3,21 @@
 版本号全仓统一（根/client/server/core 的 package.json、src-tauri 的
 Cargo.toml 与 tauri.conf.json、前端 `src/version.ts`），发版时一起改。
 
+## 0.1.1 — 未发布（发版准备中，资产清单待用户确认后打 tag）
+
+发版流水线修复版，无功能与数据变更：
+
+- Android：arm64-v8a / x86_64 分架构 release 包，正式签名
+  （keystore 经仓库 Secrets 注入，缺失时流水线明确失败、不出 debug 包）；
+  Rust release 产物 strip 符号，包体较 v0.1.0 的 253MB universal
+  debug 包大幅缩小。从 v0.1.0 debug 签名版升级需先卸载（先导出工作区）。
+- macOS：universal 之外新增 arm64（Apple Silicon）、x86_64（Intel）dmg。
+- 资产命名统一 ASCII 带架构；v0.1.0 Release 正文下载表文件名校正
+  （fix-release-notes 工作流，手动触发）。
+- GHCR 镜像匿名拉取已验证公开可拉（v0.1.0 / latest）。
+- 已知限制不变：Windows 未做代码签名（SmartScreen 提示）、macOS 未公证、
+  iOS 用 PWA、S3 附件后端预留未启用、真机与真实供应商未实测。
+
 ## 0.1.0 — 2026-12-30
 
 首个正式版本（M0–M3 + AI/MCP + 二期 P2a–P2c）：

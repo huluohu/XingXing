@@ -1,4 +1,4 @@
-# 狌狌 Xingxing v0.1.0
+# 狌狌 Xingxing v0.1.1
 
 首个正式版本。类 Notion 的知识库：**客户端独立完整、不依赖服务端，
 装上就能用、不注册不联网功能不阉割**；服务端同样完整，多用户、
@@ -25,11 +25,11 @@
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `xingxing_0.1.0_x64-setup.exe`（NSIS）/ `.msi` | 二选一，推荐 exe |
-| macOS | `xingxing_0.1.0_universal.dmg` | Intel + Apple Silicon 通用 |
-| Linux | `xingxing_0.1.0_amd64.AppImage` / `.deb` | AppImage 免安装，deb 适合 Debian/Ubuntu |
-| Android | `app-universal-debug.apk` 等 | 见下方签名说明 |
-| Web / 自托管 | `xingxing-web-v0.1.0.tar.gz` 或 Docker 镜像 `ghcr.io/huluohu/xingxing:v0.1.0` | 服务端 + Web 客户端同进程 |
+| Windows | `xingxing_0.1.1_x64-setup.exe`（NSIS）/ `.msi` | 二选一，推荐 exe |
+| macOS | `xingxing_0.1.1_universal.dmg` / `_aarch64.dmg` / `_x64.dmg` | 通用版，或按芯片选 arm64 / Intel 版 |
+| Linux | `xingxing_0.1.1_amd64.AppImage` / `.deb` | AppImage 免安装，deb 适合 Debian/Ubuntu |
+| Android | `xingxing_0.1.1_arm64-v8a.apk` / `xingxing_0.1.1_x86_64.apk` | 按设备架构选，绝大多数手机选 arm64-v8a |
+| Web / 自托管 | `xingxing-web-v0.1.1.tar.gz` 或 Docker 镜像 `ghcr.io/huluohu/xingxing:v0.1.1` | 服务端 + Web 客户端同进程 |
 
 ## 安装与签名说明（如实）
 
@@ -38,9 +38,9 @@
 - **macOS**：未做 Apple 公证。首次打开若提示「无法验证开发者」，
   在「系统设置 → 隐私与安全性」里点「仍要打开」，或对 App 右键 → 打开。
 - **Linux**：AppImage 需 `chmod +x` 后运行；deb 用 `sudo dpkg -i` 安装。
-- **Android**：当前 APK 为 debug 签名，可直接安装使用（需允许「安装未知应用」），
-  不能上架应用商店；正式签名包在配置签名密钥后由同一流水线产出。
-  从 debug 签名换到正式签名时需先卸载旧版（数据在本地，卸载前先导出工作区）。
+- **Android**：APK 为正式签名 release 包（arm64-v8a / x86_64 分包），
+  需允许「安装未知应用」。从 v0.1.0 的 debug 签名版升级需先卸载旧版
+  （签名不同无法覆盖，数据在本地，卸载前先导出工作区）。
 - **iOS**：暂无安装包，用 PWA——Safari 打开 Web 版 → 分享 → 添加到主屏幕。
 - **自托管**：`docker compose up -d` 一条即跑（内嵌数据库，零外部依赖），
   详见 README「部署（自托管）」。
@@ -55,5 +55,6 @@
 
 ## 升级说明
 
-- 首个正式版本，无升级迁移。本地数据在应用数据目录，覆盖安装不丢；
+- 本版为发版流水线修复版（APK 分架构正式签名、macOS 三包），无数据迁移。
+  本地数据在应用数据目录，覆盖安装不丢（Android debug 签名版除外，见上）；
   重要数据建议先「导出工作区」备份。

@@ -1,0 +1,35 @@
+name: Fix Release Notes
+
+# 手动触发：用仓库内校正版正文覆盖指定 Release 的正文。
+# v0.1.0 正文下载表曾写旧中文文件名、实际资产为 ASCII 名，
+# 校正版在 docs/release-notes-v0.1.0.md。触发前须经用户确认。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要修正文的 Release tag"
+        required: true
+        default: "v0.1.0"
+      notes_file:
+        description: "仓库内正文文件路径"
+        required: true
+        default: "docs/release-notes-v0.1.0.md"
+
+permissions:
+  contents: write
+
+jobs:
+  fix-notes:
+    name: 覆盖 Release 正文
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 用校正版正文覆盖
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          test -f "${{ inputs.notes_file }}"
+          gh release edit "${{ inputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --notes-file "${{ inputs.notes_file }}"
+          echo "已更新 ${{ inputs.tag }} 正文（来源 ${{ inputs.notes_file }}）"
