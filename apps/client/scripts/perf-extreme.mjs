@@ -392,11 +392,18 @@ try {
   await stage("database-wide", async () => {
     const out = {};
     const opens = [];
+    const firstWindows = [];
     for (let i = 0; i < 3; i++) {
       await clickTreePage(ids.bigIds.big1);
       await page.waitForTimeout(300);
       const t0 = Date.now();
       await clickTreePage(ids.dbId);
+      // 首窗渲染（窗口增量加载 §1.3）：第一批行进 DOM 即算打开
+      await page.waitForFunction(
+        () => Number(document.querySelector(".db-table-scroll")?.dataset.totalRows ?? 0) > 0,
+        null, { timeout: 60000 },
+      );
+      firstWindows.push(Date.now() - t0);
       await page.waitForFunction(
         (n) => Number(document.querySelector(".db-table-scroll")?.dataset.totalRows ?? 0) >= n,
         S.rows, { timeout: 60000 },
@@ -404,7 +411,8 @@ try {
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       opens.push(Date.now() - t0);
     }
-    out.tableOpen = show(`database ${S.rows}x20 table open`, opens);
+    out.tableFirstWindow = show(`database ${S.rows}x20 table first window`, firstWindows);
+    out.tableOpen = show(`database ${S.rows}x20 table open (full)`, opens);
     out.domRows = await page.evaluate(() => document.querySelectorAll(".db-table .db-row").length);
     out.domNodes = await page.evaluate(() => document.querySelectorAll("*").length);
     log(`database domRows=${out.domRows} DOM=${out.domNodes}`);

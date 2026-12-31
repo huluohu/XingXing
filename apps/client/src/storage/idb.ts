@@ -162,7 +162,7 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  *   之后保存/改名/删除增量更新单页。
  */
 const DB_NAME = "xingxing";
-const DB_VERSION = 11;
+const DB_VERSION = 12;
 
 interface TermRecord {
   term: string;
@@ -304,6 +304,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
             keyPath: "rowPageId",
           });
           rowValues.createIndex("by-database", "databaseId");
+          rowValues.createIndex("by-database-sort", ["databaseId", "sortOrder"]);
         }
         if (oldVersion < 5) {
           // 版本历史（M1c）：快照含内容，按页索引；模板：用户存的模板
@@ -358,6 +359,12 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
             keyPath: ["pageId", "blockId"],
           });
           docBlocks.createIndex("by-page", "pageId");
+        }
+        if (oldVersion >= 4 && oldVersion < 12) {
+          // 数据库窗口增量加载（性能三期 §1.3）：按 sortOrder 游标
+          // 逐窗读行值，首窗不全量克隆 row_values
+          transaction.objectStore("row_values")
+            .createIndex("by-database-sort", ["databaseId", "sortOrder"]);
         }
         if (oldVersion < 3) {
           // 双链关系表：source 页正文引用 target 页（保存时提取维护）
@@ -2107,46 +2114,49 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       | DatabaseDef
       | undefined;
     if (!def) return null;
-    const records = (await this.store.getAllFromIndex(
-      "row_values",
-      "by-database",
-      pageId,
-    )) as RowValuesRecord[];
-    records.sort((a, b) => a.sortOrder - b.sortOrder);
-    // 首窗 500 行先回调渲染，后台逐窗补齐；行页批量取（单事务
-    // 并行 get，消串行 IDB 往返）。删除行在窗内过滤，最终序与
-    // 全量版一致（sortOrder、createdAt）。
+    // 首窗 500 行先回调渲染，后台逐窗补齐：复合索引游标按
+    // sortOrder 逐窗读（不全量克隆 row_values），行页同事务
+    // 批量取。删除行在窗内过滤，最终序与全量版一致。
+    const total = await this.store.countFromIndex(
+      "row_values", "by-database", pageId,
+    );
     const rows: DatabaseData["rows"] = [];
     const WINDOW = 500;
-    for (let start = 0; start < records.length || start === 0; start += WINDOW) {
-      const slice = records.slice(start, start + WINDOW);
-      if (slice.length) {
-        const pageTx = this.store.transaction("pages", "readonly");
-        const pageStore = pageTx.objectStore("pages");
-        const pages = (await Promise.all(
-          slice.map((rec) => pageStore.get(rec.rowPageId)),
-        )) as (PageMeta | undefined)[];
-        await pageTx.done;
-        slice.forEach((rec, i) => {
-          const page = pages[i];
-          if (!page || page.deletedAt !== null) return;
-          rows.push({
-            page: normalizePage(page),
-            values: rec.values ?? {},
-            sortOrder: rec.sortOrder,
-          });
-        });
-        rows.sort(
-          (a, b) => a.sortOrder - b.sortOrder || a.page.createdAt - b.page.createdAt,
-        );
-      }
-      onWindow({ def, rows: [...rows] }, rows.length, records.length);
-      if (start + WINDOW < records.length) {
-        // 让出一帧给首窗渲染，补齐不抢主线程
-        await new Promise((r) => setTimeout(r, 0));
-      }
-      if (records.length === 0) break;
+    const tx = this.store.transaction(["row_values", "pages"], "readonly");
+    const range = IDBKeyRange.bound(
+      [pageId, -Number.MAX_VALUE], [pageId, Number.MAX_VALUE],
+    );
+    let cursor = await tx.objectStore("row_values")
+      .index("by-database-sort").openCursor(range);
+    if (!cursor) {
+      onWindow({ def, rows: [] }, 0, 0);
+      return { def, rows };
     }
+    while (cursor) {
+      const slice: RowValuesRecord[] = [];
+      while (cursor && slice.length < WINDOW) {
+        slice.push(cursor.value as RowValuesRecord);
+        cursor = await cursor.continue();
+      }
+      const pageStore = tx.objectStore("pages");
+      const pages = (await Promise.all(
+        slice.map((rec) => pageStore.get(rec.rowPageId)),
+      )) as (PageMeta | undefined)[];
+      slice.forEach((rec, i) => {
+        const page = pages[i];
+        if (!page || page.deletedAt !== null) return;
+        rows.push({
+          page: normalizePage(page),
+          values: rec.values ?? {},
+          sortOrder: rec.sortOrder,
+        });
+      });
+      rows.sort(
+        (a, b) => a.sortOrder - b.sortOrder || a.page.createdAt - b.page.createdAt,
+      );
+      onWindow({ def, rows: [...rows] }, rows.length, total);
+    }
+    await tx.done;
     return { def, rows };
   }
 
