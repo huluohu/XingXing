@@ -2,6 +2,7 @@
 // 单机模式不变（IndexedDB / Tauri）；连接服务端后以服务端工作区为准。
 // 本地工作区绑定上行合并在 M2b，本轮联机 = 打开服务端工作区。
 import { logDegraded } from "../errors";
+import { computeDelta } from "./delta";
 import type {
   Backlink,
   CellValue,
@@ -146,6 +147,15 @@ const QUEUE_KEY = "xx-offline-queue";
 export class ApiStorage implements Storage {
   private session: ServerSession;
   private refreshing: Promise<boolean> | null = null;
+  /** 最近读/写的文档基线（块级增量保存 diff 用，上限 8 页）。 */
+  private docCache = new Map<string, { content: unknown; updatedAt: number }>();
+  private cacheDoc(pageId: string, content: unknown, updatedAt: number): void {
+    this.docCache.delete(pageId);
+    this.docCache.set(pageId, { content, updatedAt });
+    while (this.docCache.size > 8) {
+      this.docCache.delete(this.docCache.keys().next().value as string);
+    }
+  }
   /** 离线待同步条数变化回调（状态条用）。 */
   onQueueChange: ((pending: number) => void) | null = null;
 
@@ -326,15 +336,59 @@ export class ApiStorage implements Storage {
       "GET",
       `/api/pages/${pageId}/doc`,
     );
+    if (doc) this.cacheDoc(pageId, doc.content, doc.updatedAt);
     return doc;
   }
   async savePageDoc(doc: PageDoc): Promise<void> {
-    await this.queuedWrite("PUT", `/api/pages/${doc.pageId}/doc`, {
-      content: doc.content,
-      ...(doc.yjsState && doc.yjsState !== "present"
-        ? { yjsState: doc.yjsState }
-        : {}),
+    const base = this.docCache.get(doc.pageId);
+    const delta = base && !doc.yjsState
+      ? computeDelta(base.content, base.updatedAt, doc.content)
+      : null;
+    if (delta) {
+      try {
+        // 增量不走离线队列：网络失败抛给上层保留 pending 定时重试
+        // （App flushDoc），基线缓存不更新，重试仍按旧基线 diff。
+        const r = await this.request<{ updatedAt: number }>(
+          "PATCH",
+          `/api/pages/${doc.pageId}/doc/blocks`,
+          { delta },
+        );
+        this.cacheDoc(doc.pageId, doc.content, r.updatedAt);
+        return;
+      } catch (e) {
+        const status = (e as { status?: number }).status;
+        // 409 基线冲突（并发有 deletes）/404 旧服务端无此端点：
+        // 退整页保存（与旧语义一致）；其余错误（离线/403）照抛。
+        if (status !== 409 && status !== 404) throw e;
+        logDegraded("增量保存退整页", e);
+      }
+    }
+    const r = await this.request<{ updatedAt: number }>(
+      "PUT",
+      `/api/pages/${doc.pageId}/doc`,
+      {
+        content: doc.content,
+        ...(doc.yjsState && doc.yjsState !== "present"
+          ? { yjsState: doc.yjsState }
+          : {}),
+      },
+    ).catch(async (e) => {
+      // 整页保存保留旧离线队列语义：网络失败入队待重放
+      if ((e as { status?: number }).status) throw e;
+      this.enqueue({
+        method: "PUT",
+        path: `/api/pages/${doc.pageId}/doc`,
+        body: {
+          content: doc.content,
+          ...(doc.yjsState && doc.yjsState !== "present"
+            ? { yjsState: doc.yjsState }
+            : {}),
+        },
+        at: Date.now(),
+      });
+      return { updatedAt: doc.updatedAt };
     });
+    this.cacheDoc(doc.pageId, doc.content, r.updatedAt);
   }
   /** 存量文档种子化 claim（首开客户端从快照建 Y.Doc，防双端重复种子）。 */
   async claimSeed(pageId: string): Promise<boolean> {

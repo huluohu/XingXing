@@ -5064,6 +5064,7 @@ dependencies = [
 name = "xingxing"
 version = "0.1.2"
 dependencies = [
+ "flate2",
  "rusqlite",
  "serde",
  "serde_json",

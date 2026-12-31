@@ -38,7 +38,7 @@ const show = (label, samples) => {
 log(`[perf-extreme] scale=${R.scale} big=${S.big1}/${S.big2} children=${S.children} rows=${S.rows} attachments=${S.attachments}`);
 
 const server = spawn(path.join(root, "node_modules/.bin/vite"),
-  ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"],
+  ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1", "--bypass-lock"],
   { cwd: path.join(root, "apps/client"), stdio: "ignore", detached: true });
 async function waitServer() {
   for (let i = 0; i < 80; i++) {

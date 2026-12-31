@@ -9,6 +9,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { gzipSync, gunzipSync } from "node:zlib";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1399,6 +1400,47 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    * 写路径一律批量：旧词条从旧 search_pages 记录重算做 diff，
    * 只触碰变化的 (term, shard) 行，一次 unnest 取回、一次 unnest 写回。 */
   const wsSeqCache = new Map<string, number>();
+  /** 热 term postings 解包缓存（拼音 p95 §2.2）：postings 任何增量写
+   *  都 bump 代际，旧代际条目自然失效，不逐 term 追踪。 */
+  let postingsGeneration = 0;
+  const postingsCache = new Map<string, {
+    gen: number; entries: [number, number][];
+  }>();
+  async function fetchPostings(
+    wsSeq: number,
+    terms: string[],
+  ): Promise<Map<string, [number, number][]>> {
+    const out = new Map<string, [number, number][]>();
+    const misses: string[] = [];
+    for (const term of terms) {
+      const hit = postingsCache.get(wsSeq + "\u0000" + term);
+      if (hit && hit.gen === postingsGeneration) out.set(term, hit.entries);
+      else misses.push(term);
+    }
+    if (misses.length) {
+      const rows = await db.query<Row>(
+        `SELECT term, shard, postings FROM search_postings
+         WHERE ws_seq=$1 AND term = ANY($2)`,
+        [wsSeq, misses],
+      );
+      const byTerm = new Map<string, [number, number][]>();
+      for (const r of rows) {
+        const term = r.term as string;
+        const list = byTerm.get(term) ?? [];
+        list.push(...decodePostings(Number(r.shard), r.postings as Uint8Array));
+        byTerm.set(term, list);
+      }
+      if (postingsCache.size > 4000) postingsCache.clear();
+      for (const term of misses) {
+        const entries = byTerm.get(term) ?? [];
+        postingsCache.set(wsSeq + "\u0000" + term, {
+          gen: postingsGeneration, entries,
+        });
+        out.set(term, entries);
+      }
+    }
+    return out;
+  }
   async function workspaceSeq(tx: Db, workspaceId: string): Promise<number> {
     const hit = wsSeqCache.get(workspaceId);
     if (hit !== undefined) return hit;
@@ -1425,6 +1467,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     changes: PostingChange[],
   ): Promise<void> {
     if (!changes.length) return;
+    postingsGeneration += 1;
     const groups = new Map<
       string,
       { term: string; shard: number; edits: Map<number, number | null> }
@@ -1725,6 +1768,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       );
       if (again[0]?.value === String(SEARCH_INDEX_VERSION)) return;
       didRebuild = true;
+      postingsGeneration += 1;
       await tx.query("DELETE FROM search_postings");
       const wss = await tx.query<Row>("SELECT id, seq FROM workspaces");
       for (const ws of wss) {
@@ -1757,6 +1801,194 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       );
     }
   }
+  /* ---------- 块级增量 + 版本压缩（性能优化二期 §1.1 期 B / §3.2） ----------
+   * delta 协议与客户端 storage/delta.ts 同形：顶层块 upserts/deletes/order。
+   * 服务端应用时基线校验：baseUpdatedAt 与当前一致按 order 组装；
+   * 不一致（并发/离线重放）且无 deletes 时合并应用（upserts 生效、
+   * 服务端独有块保留追加），有 deletes 则 409 让客户端退整页保存——
+   * 增量不丢并发内容，退化路径与旧整页语义一致。 */
+  interface BlockDelta {
+    baseUpdatedAt: number;
+    upserts: unknown[];
+    deletes: string[];
+    order: string[] | null;
+  }
+  const blockIdOf = (b: unknown): string | null => {
+    if (!b || typeof b !== "object") return null;
+    const id = (b as Record<string, unknown>).id;
+    return typeof id === "string" && id ? id : null;
+  };
+  function parseDelta(raw: unknown): BlockDelta | null {
+    if (!raw || typeof raw !== "object") return null;
+    const d = raw as Record<string, unknown>;
+    if (typeof d.baseUpdatedAt !== "number") return null;
+    if (!Array.isArray(d.upserts) || !Array.isArray(d.deletes)) return null;
+    if (d.upserts.length > 5000 || d.deletes.length > 5000) return null;
+    if (!d.upserts.every((b) => blockIdOf(b))) return null;
+    if (!d.deletes.every((x) => typeof x === "string")) return null;
+    const order = d.order === null || d.order === undefined
+      ? null
+      : Array.isArray(d.order) && d.order.every((x) => typeof x === "string")
+        ? (d.order as string[])
+        : undefined;
+    if (order === undefined) return null;
+    return {
+      baseUpdatedAt: d.baseUpdatedAt,
+      upserts: d.upserts,
+      deletes: d.deletes as string[],
+      order,
+    };
+  }
+  /** 应用 delta；返回 null 表示基线冲突需退整页（有 deletes 且基线已变）。 */
+  function applyBlockDelta(
+    content: unknown,
+    delta: BlockDelta,
+    baseMatches: boolean,
+  ): unknown[] | null {
+    if (!Array.isArray(content)) return null;
+    if (!baseMatches && delta.deletes.length > 0) return null;
+    const byId = new Map<string, unknown>();
+    const serverOrder: string[] = [];
+    for (const b of content) {
+      const id = blockIdOf(b);
+      if (!id) return null;
+      byId.set(id, b);
+      serverOrder.push(id);
+    }
+    for (const id of delta.deletes) byId.delete(id);
+    for (const b of delta.upserts) byId.set(blockIdOf(b)!, b);
+    if (delta.order) {
+      const out: unknown[] = [];
+      const placed = new Set<string>();
+      for (const id of delta.order) {
+        const b = byId.get(id);
+        if (b === undefined) {
+          if (baseMatches) return null; // order 引用未知块：协议异常退整页
+          continue;
+        }
+        out.push(b);
+        placed.add(id);
+      }
+      if (!baseMatches) {
+        // 并发新增的服务端独有块保留（按服务端序追加），不因增量丢失；
+        // upserts 里 order 未覆盖的新块同样追加保底
+        for (const id of serverOrder) {
+          if (!placed.has(id) && byId.has(id)) {
+            out.push(byId.get(id));
+            placed.add(id);
+          }
+        }
+        for (const [id, b] of byId) {
+          if (!placed.has(id)) out.push(b);
+        }
+      } else if (out.length !== byId.size) {
+        return null;
+      }
+      return out;
+    }
+    const out: unknown[] = [];
+    for (const id of serverOrder) {
+      if (byId.has(id)) out.push(byId.get(id));
+    }
+    // order 为空时 upserts 只应是原位修改；新增块追加保底不丢
+    const serverIds = new Set(serverOrder);
+    for (const b of delta.upserts) {
+      if (!serverIds.has(blockIdOf(b)!)) out.push(b);
+    }
+    return out;
+  }
+  /** 两版内容 diff（版本增量快照用，口径同客户端 computeDelta）。 */
+  function diffBlocks(base: unknown, next: unknown): BlockDelta | null {
+    if (!Array.isArray(base) || !Array.isArray(next)) return null;
+    const baseById = new Map<string, unknown>();
+    for (const b of base) {
+      const id = blockIdOf(b);
+      if (!id || baseById.has(id)) return null;
+      baseById.set(id, b);
+    }
+    const seen = new Set<string>();
+    const upserts: unknown[] = [];
+    const order: string[] = [];
+    for (const b of next) {
+      const id = blockIdOf(b);
+      if (!id || seen.has(id)) return null;
+      seen.add(id);
+      order.push(id);
+      const old = baseById.get(id);
+      if (old === undefined || JSON.stringify(old) !== JSON.stringify(b)) {
+        upserts.push(b);
+      }
+    }
+    const deletes = [...baseById.keys()].filter((id) => !seen.has(id));
+    if (upserts.length + deletes.length > 512
+      && upserts.length + deletes.length > next.length * 0.25) return null;
+    let orderChanged = order.length !== base.length;
+    if (!orderChanged) {
+      for (let i = 0; i < order.length; i++) {
+        if (order[i] !== blockIdOf(base[i])) { orderChanged = true; break; }
+      }
+    }
+    return {
+      baseUpdatedAt: 0, upserts, deletes,
+      order: orderChanged ? order : null,
+    };
+  }
+  const attachmentRefsOf = (content: unknown): string[] => {
+    const ids = new Set<string>();
+    for (const m of JSON.stringify(content ?? "").matchAll(
+      /(?:\/api\/attachments\/|attachment:)([0-9a-fA-F-]{36,64})/g,
+    )) ids.add(m[1]);
+    return [...ids];
+  };
+  const VERSION_FULL_EVERY = 10;
+
+  /** 解析一版完整内容：旧内联直读；gzip 全量解压；增量沿链回溯。 */
+  async function resolveVersionContent(
+    tx: Db,
+    row: Row,
+  ): Promise<unknown> {
+    if (!row.format) return asJson(row.content, []);
+    const gz = row.content_gz as Uint8Array | null;
+    if (!gz) throw new Error(`版本 ${row.id} 缺压缩数据`);
+    if (row.format === "gzip-full") {
+      return JSON.parse(gunzipSync(Buffer.from(gz)).toString("utf8"));
+    }
+    const chain: BlockDelta[] = [
+      JSON.parse(gunzipSync(Buffer.from(gz)).toString("utf8")) as BlockDelta,
+    ];
+    let baseId = row.base_version_id as string | null;
+    const seen = new Set<string>([row.id as string]);
+    for (let depth = 0; depth < 64; depth++) {
+      if (!baseId || seen.has(baseId)) {
+        throw new Error(`版本 ${row.id} 增量链断裂`);
+      }
+      seen.add(baseId);
+      const rows = await tx.query<Row>(
+        "SELECT * FROM page_versions WHERE id=$1", [baseId],
+      );
+      if (!rows[0]) throw new Error(`版本 ${row.id} 基线不存在`);
+      const base = rows[0];
+      if (!base.format || base.format === "gzip-full") {
+        let content: unknown = !base.format
+          ? asJson(base.content, [])
+          : JSON.parse(
+              gunzipSync(Buffer.from(base.content_gz as Uint8Array)).toString("utf8"),
+            );
+        for (let i = chain.length - 1; i >= 0; i--) {
+          const applied = applyBlockDelta(content, chain[i], true);
+          if (!applied) throw new Error(`版本 ${row.id} 增量应用失败`);
+          content = applied;
+        }
+        return content;
+      }
+      chain.push(JSON.parse(
+        gunzipSync(Buffer.from(base.content_gz as Uint8Array)).toString("utf8"),
+      ) as BlockDelta);
+      baseId = base.base_version_id as string | null;
+    }
+    throw new Error(`版本 ${row.id} 增量链过长`);
+  }
+
   async function writeSnapshot(
     tx: Db,
     page: Row,
@@ -1770,19 +2002,98 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       chars,
       createdAt: now(),
     };
+    // 增量优先：与上一版 diff 小且链未满周期只存 gzip delta；
+    // 解析上一版失败退 gzip 全量，不因压缩链问题丢快照。
+    let format = "gzip-full";
+    let baseVersionId: string | null = null;
+    let gz = gzipSync(Buffer.from(JSON.stringify(content ?? []), "utf8"));
+    try {
+      const records = await tx.query<Row>(
+        `SELECT id, format, base_version_id, created_at FROM page_versions
+         WHERE page_id=$1 ORDER BY created_at DESC LIMIT 60`,
+        [meta.pageId],
+      );
+      const latest = records[0];
+      if (latest) {
+        let chainLen = 0;
+        let cur: Row | undefined = latest;
+        const byId = new Map(records.map((r) => [r.id as string, r]));
+        while (cur?.format === "gzip-delta" && chainLen <= VERSION_FULL_EVERY) {
+          chainLen += 1;
+          cur = cur.base_version_id
+            ? byId.get(cur.base_version_id as string)
+            : undefined;
+        }
+        if (chainLen < VERSION_FULL_EVERY - 1) {
+          const full = await tx.query<Row>(
+            "SELECT * FROM page_versions WHERE id=$1", [latest.id],
+          );
+          const latestContent = await resolveVersionContent(tx, full[0]);
+          const delta = diffBlocks(latestContent, content);
+          if (delta) {
+            format = "gzip-delta";
+            baseVersionId = latest.id as string;
+            gz = gzipSync(Buffer.from(JSON.stringify(delta), "utf8"));
+          }
+        }
+      }
+    } catch (e) {
+      app.log.warn(`版本增量快照失败，退 gzip 全量：${(e as Error).message}`);
+      format = "gzip-full";
+      baseVersionId = null;
+      gz = gzipSync(Buffer.from(JSON.stringify(content ?? []), "utf8"));
+    }
     await tx.query(
-      `INSERT INTO page_versions(id,page_id,title,chars,content,created_at)
-       VALUES($1,$2,$3,$4,$5::jsonb,$6)`,
-      [meta.id, meta.pageId, meta.title, chars, JSON.stringify(content ?? []), meta.createdAt],
+      `INSERT INTO page_versions(id,page_id,title,chars,content,created_at,
+         format,base_version_id,content_gz,attachment_refs)
+       VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,$9)`,
+      [meta.id, meta.pageId, meta.title, chars, meta.createdAt,
+        format, baseVersionId, gz, attachmentRefsOf(content)],
     );
-    await tx.query(
-      `DELETE FROM page_versions WHERE page_id=$1 AND id NOT IN
-         (SELECT id FROM page_versions WHERE page_id=$1
-          ORDER BY created_at DESC LIMIT 50)`,
-      [meta.pageId],
-    );
+    await pruneVersions(tx, meta.pageId);
     return meta;
   }
+
+  /** 保留最近 50 版：删旧版前把依赖它的保留版物化为 gzip 全量。 */
+  async function pruneVersions(tx: Db, pageId: string): Promise<void> {
+    const records = await tx.query<Row>(
+      `SELECT id, format, base_version_id FROM page_versions
+       WHERE page_id=$1 ORDER BY created_at DESC`,
+      [pageId],
+    );
+    if (records.length <= 50) return;
+    const keep = records.slice(0, 50);
+    const drop = records.slice(50);
+    const dropIds = new Set(drop.map((r) => r.id as string));
+    const byId = new Map(records.map((r) => [r.id as string, r]));
+    for (const r of keep) {
+      if (r.format !== "gzip-delta") continue;
+      let cur: Row | undefined = r;
+      let needs = false;
+      const seen = new Set<string>();
+      while (cur?.format === "gzip-delta" && cur.base_version_id
+        && !seen.has(cur.id as string)) {
+        seen.add(cur.id as string);
+        if (dropIds.has(cur.base_version_id as string)) { needs = true; break; }
+        cur = byId.get(cur.base_version_id as string);
+      }
+      if (!needs) continue;
+      const full = await tx.query<Row>(
+        "SELECT * FROM page_versions WHERE id=$1", [r.id],
+      );
+      const content = await resolveVersionContent(tx, full[0]);
+      await tx.query(
+        `UPDATE page_versions SET format='gzip-full', base_version_id=NULL,
+           content_gz=$2 WHERE id=$1`,
+        [r.id, gzipSync(Buffer.from(JSON.stringify(content ?? []), "utf8"))],
+      );
+    }
+    await tx.query(
+      "DELETE FROM page_versions WHERE id = ANY($1)",
+      [drop.map((r) => r.id)],
+    );
+  }
+
   async function maybeSnapshot(tx: Db, page: Row, content: unknown) {
     const chars = contentChars(content);
     const rows = await tx.query<Row>(
@@ -2601,6 +2912,54 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     return { ok: true, updatedAt: t };
   });
 
+  /**
+   * 块级增量保存（性能优化二期 §1.1 期 B）：只传变更块。
+   * 基线一致按 order 组装；基线已变（并发/离线）无 deletes 时合并
+   * 应用不丢并发块，有 deletes 回 409 由客户端退整页保存。
+   * 索引/双链/快照仍按合并后全文维护（语义与整页保存一致）。
+   */
+  app.patch("/api/pages/:id/doc/blocks", async (req) => {
+    const { id } = req.params as { id: string };
+    const page = await requirePageRole(req, id, "member");
+    const delta = parseDelta(body(req).delta);
+    if (!delta) throw bad("delta 格式不正确");
+    const upserts = await extractDataUrls(
+      page.workspace_id as string, me(req).id, delta.upserts,
+    ) as unknown[];
+    const t = now();
+    const applied = await db.tx(async (tx) => {
+      const rows = await tx.query<Row>(
+        "SELECT content, updated_at FROM page_docs WHERE page_id=$1 FOR UPDATE",
+        [id],
+      );
+      if (!rows[0]) return null;
+      const baseMatches = Number(rows[0].updated_at) === delta.baseUpdatedAt;
+      const content = applyBlockDelta(
+        asJson(rows[0].content, []),
+        { ...delta, upserts },
+        baseMatches,
+      );
+      if (!content) return null;
+      await tx.query(
+        `UPDATE page_docs SET content=$2::jsonb, updated_at=$3 WHERE page_id=$1`,
+        [id, JSON.stringify(content), t],
+      );
+      await tx.query("UPDATE pages SET updated_at=$1 WHERE id=$2", [t, id]);
+      await refreshLinks(tx, id, content);
+      await reindexPage(tx, { ...page, updated_at: t }, content);
+      await maybeSnapshot(tx, page, content);
+      return content;
+    });
+    if (!applied) {
+      throw new ApiError(409, "delta_conflict", "文档已被其他端修改，请整页保存");
+    }
+    fireWebhook(page.workspace_id as string, "page.updated", {
+      pageId: id, title: page.title, kind: page.kind,
+      actorId: me(req).id, doc: true,
+    });
+    return { ok: true, updatedAt: t };
+  });
+
   /** 反链（REST 与 MCP 共用）：来源页按页面级权限过滤，无权来源不可见。 */
   async function backlinksFor(userId: string, target: Row): Promise<Backlink[]> {
     const rows = await db.query<Row>(
@@ -2674,12 +3033,13 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       }
     };
     if (parsed.terms.length) {
-      const rows = await db.query<Row>(
-        `SELECT shard, postings FROM search_postings
-         WHERE ws_seq=$1 AND term = ANY($2)`,
-        [wsSeq, parsed.terms],
-      );
-      addPostings(rows, termScores, true);
+      const byTerm = await fetchPostings(wsSeq, parsed.terms);
+      for (const entries of byTerm.values()) {
+        for (const [seq, score] of entries) {
+          termScores.set(seq, (termScores.get(seq) ?? 0) + score);
+          preScores.set(seq, (preScores.get(seq) ?? 0) + score);
+        }
+      }
     }
     for (const prefix of parsed.prefixTerms) {
       // LIKE 前缀走 text_pattern_ops 索引（与 collation 无关）；
@@ -2699,17 +3059,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (parsed.pinyin) {
       const pyTerms = pinyinQueryTerms(parsed.pinyin);
       if (pyTerms.length) {
-        const rows = await db.query<Row>(
-          `SELECT term, shard, postings FROM search_postings
-           WHERE ws_seq=$1 AND term = ANY($2)`,
-          [wsSeq, pyTerms],
-        );
+        const byTerm = await fetchPostings(wsSeq, pyTerms);
         // 子串命中要求查询全部 bigram 都在（字段并集索引，靠记录字段复核）
         const matched = new Map<number, number>();
         const approx = new Map<number, number>();
-        for (const r of rows) {
-          const shard = Number(r.shard);
-          for (const [seq, score] of decodePostings(shard, r.postings as Uint8Array)) {
+        for (const entries of byTerm.values()) {
+          for (const [seq, score] of entries) {
             matched.set(seq, (matched.get(seq) ?? 0) + 1);
             approx.set(seq, Math.max(approx.get(seq) ?? 0, score));
           }
@@ -2985,7 +3340,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       title: r.title as string,
       chars: Number(r.chars),
       createdAt: Number(r.created_at),
-      content: asJson(r.content, []),
+      content: await resolveVersionContent(db, r),
     };
     return { version };
   });
@@ -3436,6 +3791,14 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       if (r.snapshot_attachment_id) ids.add(r.snapshot_attachment_id as string);
       if (r.pdf_attachment_id) ids.add(r.pdf_attachment_id as string);
     }
+    // 压缩版本的附件引用落库时已提取，免解压扫描
+    const versionRefs = await db.query<Row>(
+      `SELECT DISTINCT unnest(v.attachment_refs) AS id FROM page_versions v
+       JOIN pages p ON p.id=v.page_id
+       WHERE p.workspace_id=$1 AND v.attachment_refs IS NOT NULL`,
+      [workspaceId],
+    );
+    for (const r of versionRefs) ids.add(r.id as string);
     const pattern = "(?:/api/attachments/|attachment:)([0-9a-fA-F-]{36})";
     const sources = [
       `SELECT d.content::text AS t FROM page_docs d
@@ -3541,7 +3904,52 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     return inv;
   }
 
-  async function storageStats(workspaceId: string) {
+  /**
+   * 存储盘点缓存（孤儿扫描后台化 §3.3）：全量扫描含 7 路正则扫正文，
+   * 面板打开不该等它。有缓存先回缓存（statsAt/statsStale 明示），
+   * 过期后台刷新；清理/设置变更后 force 取真值。孤儿删除路径
+   * （cleanupOrphanAttachments）始终现扫，不吃缓存，防误删。
+   */
+  const statsCache = new Map<string, { stats: unknown; at: number }>();
+  const statsInflight = new Map<string, Promise<unknown>>();
+  async function storageStats(
+    workspaceId: string,
+    force = false,
+  ): Promise<Record<string, unknown>> {
+    const refresh = (): Promise<Record<string, unknown>> => {
+      const existing = statsInflight.get(workspaceId);
+      if (existing) return existing as Promise<Record<string, unknown>>;
+      const work = computeStorageStats(workspaceId).then((stats) => {
+        const at = now();
+        statsCache.set(workspaceId, { stats, at });
+        return { ...stats, statsAt: at, statsStale: false };
+      });
+      statsInflight.set(workspaceId, work);
+      void work.catch(() => undefined).finally(() => {
+        if (statsInflight.get(workspaceId) === work) {
+          statsInflight.delete(workspaceId);
+        }
+      });
+      return work;
+    };
+    if (!force) {
+      const cached = statsCache.get(workspaceId);
+      if (cached) {
+        const stale = now() - cached.at > 60_000;
+        if (stale) {
+          void refresh().catch((e) =>
+            app.log.warn(`存储盘点后台刷新失败：${(e as Error).message}`));
+        }
+        return {
+          ...(cached.stats as Record<string, unknown>),
+          statsAt: cached.at, statsStale: stale,
+        };
+      }
+    }
+    return refresh();
+  }
+
+  async function computeStorageStats(workspaceId: string) {
     const wsSeq = await workspaceSeq(db, workspaceId);
     const agg = (
       await db.query<Row>(
@@ -3558,7 +3966,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
              WHERE workspace_id=$1 AND deleted_at IS NOT NULL) AS trash_oldest,
           (SELECT count(*) FROM page_versions v JOIN pages p ON p.id=v.page_id
              WHERE p.workspace_id=$1) AS version_count,
-          (SELECT coalesce(sum(octet_length(v.content::text)),0) FROM page_versions v
+          (SELECT coalesce(sum(coalesce(octet_length(v.content::text),0)
+             + coalesce(octet_length(v.content_gz),0)),0) FROM page_versions v
              JOIN pages p ON p.id=v.page_id WHERE p.workspace_id=$1) AS version_bytes,
           (SELECT count(*) FROM search_pages WHERE workspace_id=$1) AS search_pages,
           (SELECT coalesce(sum(octet_length(body_text)+octet_length(title)
@@ -3899,7 +4308,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   app.get("/api/workspaces/:id/storage", async (req) => {
     const { id } = req.params as { id: string };
     await requireStorageAdmin(req, id);
-    return { storage: await storageStats(id) };
+    const force = (req.query as Row)?.force === "1";
+    return { storage: await storageStats(id, force) };
   });
 
   app.put("/api/workspaces/:id/storage/settings", async (req) => {
@@ -3923,7 +4333,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       ? await expireSnapshots(id, now() - settings.snapshotRetentionDays * dayMs)
       : null;
     if (expired?.pages) await cleanupOrphanAttachments(id, dayMs);
-    return { settings, expired, storage: await storageStats(id) };
+    return { settings, expired, storage: await storageStats(id, true) };
   });
 
   app.post("/api/workspaces/:id/storage/cleanup", async (req) => {
@@ -3941,7 +4351,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       reclaimMigratedSources: b.reclaimMigratedSources === true,
     });
     emit(req, id, "page", undefined);
-    return { result, storage: await storageStats(id) };
+    return { result, storage: await storageStats(id, true) };
   });
 
   app.post("/api/workspaces/:id/storage/rebuild-index", async (req) => {
@@ -3960,7 +4370,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         kind,
         clearedChunks: rows.length,
         note: "服务端向量已清空，请在 AI 问答面板用嵌入模型重新建索引",
-        storage: await storageStats(id),
+        storage: await storageStats(id, true),
       };
     }
     if (kind !== "search") throw bad("kind 须为 search 或 embeddings");
@@ -3968,6 +4378,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     let pages = 0;
     await db.tx(async (tx) => {
       const wsSeq = await workspaceSeq(tx, id);
+      postingsGeneration += 1;
       await tx.query("DELETE FROM search_postings WHERE ws_seq=$1", [wsSeq]);
       await tx.query("DELETE FROM search_pages WHERE workspace_id=$1", [id]);
       for (let offset = 0; ; offset += 200) {
@@ -3991,7 +4402,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       kind,
       pages,
       ms: Date.now() - t0,
-      storage: await storageStats(id),
+      storage: await storageStats(id, true),
     };
   });
 
@@ -4373,11 +4784,13 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
 
     let snapshotAttachmentId: string | null = null;
     if (snapshot) {
+      // 快照 HTML gzip 压缩存储（§3.2，占用降 60–75%）；mime 标记
+      // +gzip，读取端 /snapshot 解压，旧快照无标记直读兼容。
       const att = await storeAttachment(
         workspaceId,
         me(req).id,
-        Buffer.from(snapshotHtml, "utf-8"),
-        "text/html; charset=utf-8",
+        gzipSync(Buffer.from(snapshotHtml, "utf-8")),
+        "text/html+gzip; charset=utf-8",
       );
       snapshotAttachmentId = att.id;
     }
@@ -4431,8 +4844,11 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (!rows[0] || rows[0].workspace_id !== page.workspace_id) {
       throw notFound("快照");
     }
-    const bytes = await readAttachmentBytes(rows[0]);
-    if (!bytes) throw notFound("快照文件");
+    const rawBytes = await readAttachmentBytes(rows[0]);
+    if (!rawBytes) throw notFound("快照文件");
+    const isGzip = String(rows[0].mime ?? "").includes("+gzip")
+      || (rawBytes[0] === 0x1f && rawBytes[1] === 0x8b);
+    const bytes = isGzip ? gunzipSync(rawBytes) : rawBytes;
     return reply
       .header("content-type", "text/html; charset=utf-8")
       .header(

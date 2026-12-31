@@ -1,4 +1,5 @@
 import { logDegraded } from "../errors";
+import { computeDelta } from "./delta";
 import { getTrashRetentionDays } from "../trash";
 import { invoke } from "@tauri-apps/api/core";
 import type {
@@ -62,6 +63,15 @@ interface SearchRow {
 
 export class TauriStorage implements Storage, LocalStorageOps, AttachmentRecordStore {
   private metaCache = new Map<string, PageMeta>();
+  /** 最近读/写的文档基线（块级增量保存 diff 用，上限 8 页）。 */
+  private docCache = new Map<string, { content: unknown; updatedAt: number }>();
+  private cacheDoc(pageId: string, content: unknown, updatedAt: number): void {
+    this.docCache.delete(pageId);
+    this.docCache.set(pageId, { content, updatedAt });
+    while (this.docCache.size > 8) {
+      this.docCache.delete(this.docCache.keys().next().value as string);
+    }
+  }
   private pendingTimers = new Map<string, number>();
   private pendingWork = new Set<Promise<void>>();
 
@@ -131,11 +141,25 @@ export class TauriStorage implements Storage, LocalStorageOps, AttachmentRecordS
     await invoke("purge_page", { id });
     this.metaCache.delete(id);
   }
-  getPageDoc(pageId: string): Promise<PageDoc | null> {
-    return invoke("get_page_doc", { pageId });
+  async getPageDoc(pageId: string): Promise<PageDoc | null> {
+    const doc = await invoke<PageDoc | null>("get_page_doc", { pageId });
+    if (doc) this.cacheDoc(pageId, doc.content, doc.updatedAt);
+    return doc;
   }
   async savePageDoc(doc: PageDoc): Promise<void> {
-    await invoke("save_page_doc", { doc });
+    const base = this.docCache.get(doc.pageId);
+    const delta = base && !doc.yjsState
+      ? computeDelta(base.content, base.updatedAt, doc.content)
+      : null;
+    let applied = false;
+    if (delta) {
+      // 基线冲突返回 false 退整页；真错误照抛（上层保留 pending 重试）
+      applied = await invoke<boolean>("save_page_doc_delta", {
+        pageId: doc.pageId, delta, updatedAt: doc.updatedAt,
+      });
+    }
+    if (!applied) await invoke("save_page_doc", { doc });
+    this.cacheDoc(doc.pageId, doc.content, doc.updatedAt);
     this.scheduleIndex(doc.pageId, doc.content);
   }
 
@@ -357,7 +381,55 @@ export class TauriStorage implements Storage, LocalStorageOps, AttachmentRecordS
     });
   }
   /* ---------- 存储管理（性能专项第2段C，桌面 SQLite + 本机向量 IDB） ---------- */
-  async storageStats(workspaceId: string): Promise<StorageStats> {
+  private statsCache: { workspaceId: string; stats: StorageStats; at: number } | null = null;
+  private statsInflight: Promise<StorageStats> | null = null;
+  /** 盘点缓存（孤儿扫描后台化）：有缓存先回、后台刷新，force 取真值。 */
+  async storageStats(
+    workspaceId: string,
+    opts?: { force?: boolean },
+  ): Promise<StorageStats> {
+    if (!opts?.force) {
+      let cached = this.statsCache?.workspaceId === workspaceId
+        ? this.statsCache : null;
+      if (!cached) {
+        try {
+          const raw = localStorage.getItem("xx-storage-stats-cache");
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (parsed?.workspaceId === workspaceId && parsed.stats) {
+            cached = parsed;
+            this.statsCache = parsed;
+          }
+        } catch { /* 缓存损坏忽略 */ }
+      }
+      if (cached) {
+        const stale = Date.now() - cached.at > 60_000;
+        if (stale) {
+          void this.refreshStats(workspaceId).catch(
+            (e) => logDegraded("存储盘点后台刷新失败", e));
+        }
+        return { ...cached.stats, statsAt: cached.at, statsStale: stale };
+      }
+    }
+    return this.refreshStats(workspaceId);
+  }
+  private refreshStats(workspaceId: string): Promise<StorageStats> {
+    if (this.statsInflight) return this.statsInflight;
+    const work = this.computeStorageStats(workspaceId).then((stats) => {
+      const at = Date.now();
+      this.statsCache = { workspaceId, stats, at };
+      try {
+        localStorage.setItem("xx-storage-stats-cache",
+          JSON.stringify(this.statsCache));
+      } catch { /* 配额满只留内存 */ }
+      return { ...stats, statsAt: at, statsStale: false };
+    });
+    this.statsInflight = work;
+    void work.catch(() => undefined).finally(() => {
+      if (this.statsInflight === work) this.statsInflight = null;
+    });
+    return work;
+  }
+  private async computeStorageStats(workspaceId: string): Promise<StorageStats> {
     const [stats, vectors, estimate] = await Promise.all([
       invoke<Omit<StorageStats, "settings" | "estimateUsage" | "estimateQuota">>(
         "storage_stats",
@@ -389,7 +461,7 @@ export class TauriStorage implements Storage, LocalStorageOps, AttachmentRecordS
       workspaceId,
       opts,
     });
-    return { result, storage: await this.storageStats(workspaceId) };
+    return { result, storage: await this.storageStats(workspaceId, { force: true }) };
   }
   async rebuildSearchIndex(workspaceId: string): Promise<{ pages: number; ms: number }> {
     const t0 = performance.now();

@@ -350,6 +350,22 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate v10: {e}"))?;
     }
+    if version < 11 {
+        conn.execute_batch(
+            "BEGIN;
+             -- 性能优化二期 §3.2：版本快照 gzip + 增量链。
+             -- 旧行 format 为空、content_json 内联直读；新行 content_json
+             -- 存空串，content_gz 存 gzip 全量/增量，attachment_refs 为
+             -- JSON 数组文本供孤儿扫描免解压判引用。
+             ALTER TABLE page_versions ADD COLUMN format TEXT;
+             ALTER TABLE page_versions ADD COLUMN base_version_id TEXT;
+             ALTER TABLE page_versions ADD COLUMN content_gz BLOB;
+             ALTER TABLE page_versions ADD COLUMN attachment_refs TEXT;
+             PRAGMA user_version = 11;
+             COMMIT;",
+        )
+        .map_err(|e| format!("migrate v11: {e}"))?;
+    }
     Ok(())
 }
 
@@ -516,6 +532,247 @@ pub fn content_chars(node: &serde_json::Value) -> i64 {
     }
 }
 
+/* ---------- 块级增量 + 版本压缩（性能优化二期 §1.1 期 B / §3.2） ----------
+ * delta 协议与 TS storage/delta.ts、服务端同形：顶层块
+ * upserts/deletes/order。版本快照 gzip 全量或 gzip 增量（周期全量），
+ * 旧内联行直读兼容；修剪删旧版前物化依赖它的保留版。 */
+
+fn block_id(b: &serde_json::Value) -> Option<String> {
+    b.get("id")
+        .and_then(|v| v.as_str())
+        .filter(|id| !id.is_empty())
+        .map(|id| id.to_string())
+}
+
+fn gzip_bytes(data: &[u8]) -> CmdResult<Vec<u8>> {
+    use std::io::Write;
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(data).map_err(|e| e.to_string())?;
+    enc.finish().map_err(|e| e.to_string())
+}
+
+fn gunzip_bytes(data: &[u8]) -> CmdResult<Vec<u8>> {
+    use std::io::Read;
+    let mut dec = flate2::read::GzDecoder::new(data);
+    let mut out = Vec::new();
+    dec.read_to_end(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// 应用块增量。base_matches=false（基线已变）且有 deletes 时返回 None
+/// 让调用方退整页；无 deletes 时合并应用，服务端/本地独有块保留追加。
+pub fn apply_block_delta(
+    content: &serde_json::Value,
+    delta: &serde_json::Value,
+    base_matches: bool,
+) -> Option<serde_json::Value> {
+    let blocks = content.as_array()?;
+    let upserts = delta.get("upserts")?.as_array()?;
+    let deletes = delta.get("deletes")?.as_array()?;
+    if !base_matches && !deletes.is_empty() {
+        return None;
+    }
+    let mut by_id: std::collections::HashMap<String, serde_json::Value> =
+        std::collections::HashMap::new();
+    let mut server_order: Vec<String> = Vec::new();
+    for b in blocks {
+        let id = block_id(b)?;
+        by_id.insert(id.clone(), b.clone());
+        server_order.push(id);
+    }
+    for d in deletes {
+        if let Some(id) = d.as_str() {
+            by_id.remove(id);
+        }
+    }
+    for b in upserts {
+        by_id.insert(block_id(b)?, b.clone());
+    }
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    match delta.get("order") {
+        Some(serde_json::Value::Array(order)) => {
+            let mut placed = std::collections::HashSet::new();
+            for item in order {
+                let id = item.as_str()?;
+                match by_id.get(id) {
+                    Some(b) => {
+                        out.push(b.clone());
+                        placed.insert(id.to_string());
+                    }
+                    None => {
+                        if base_matches {
+                            return None;
+                        }
+                    }
+                }
+            }
+            if base_matches {
+                if out.len() != by_id.len() {
+                    return None;
+                }
+            } else {
+                for id in &server_order {
+                    if !placed.contains(id) {
+                        if let Some(b) = by_id.get(id) {
+                            out.push(b.clone());
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            for id in &server_order {
+                if let Some(b) = by_id.get(id) {
+                    out.push(b.clone());
+                }
+            }
+            let server_ids: std::collections::HashSet<&String> =
+                server_order.iter().collect();
+            for b in upserts {
+                if let Some(id) = block_id(b) {
+                    if !server_ids.contains(&id) {
+                        out.push(b.clone());
+                    }
+                }
+            }
+        }
+    }
+    Some(serde_json::Value::Array(out))
+}
+
+/// 两版内容 diff（版本增量快照用）；变更面过大返回 None 走全量。
+fn diff_blocks(
+    base: &serde_json::Value,
+    next: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let base_blocks = base.as_array()?;
+    let next_blocks = next.as_array()?;
+    let mut base_by_id: std::collections::HashMap<String, &serde_json::Value> =
+        std::collections::HashMap::new();
+    for b in base_blocks {
+        let id = block_id(b)?;
+        if base_by_id.insert(id, b).is_some() {
+            return None;
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut upserts: Vec<serde_json::Value> = Vec::new();
+    let mut order: Vec<String> = Vec::new();
+    for b in next_blocks {
+        let id = block_id(b)?;
+        if !seen.insert(id.clone()) {
+            return None;
+        }
+        order.push(id.clone());
+        match base_by_id.get(&id) {
+            Some(old) if *old == b => {}
+            _ => upserts.push(b.clone()),
+        }
+    }
+    let deletes: Vec<String> = base_by_id
+        .keys()
+        .filter(|id| !seen.contains(*id))
+        .cloned()
+        .collect();
+    let changed = upserts.len() + deletes.len();
+    if changed > 512 && (changed as f64) > next_blocks.len() as f64 * 0.25 {
+        return None;
+    }
+    let order_changed = order.len() != base_blocks.len()
+        || order
+            .iter()
+            .zip(base_blocks.iter())
+            .any(|(id, b)| block_id(b).as_deref() != Some(id.as_str()));
+    Some(serde_json::json!({
+        "baseUpdatedAt": 0,
+        "upserts": upserts,
+        "deletes": deletes,
+        "order": if order_changed { serde_json::json!(order) } else { serde_json::Value::Null },
+    }))
+}
+
+fn attachment_refs_of(content: &serde_json::Value) -> String {
+    let text = content.to_string();
+    let mut ids: Vec<String> = Vec::new();
+    for marker in ["attachment:", "/api/attachments/"] {
+        let mut rest = text.as_str();
+        while let Some(pos) = rest.find(marker) {
+            let tail = &rest[pos + marker.len()..];
+            let id: String = tail
+                .chars()
+                .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
+                .collect();
+            if id.len() >= 36 && !ids.contains(&id) {
+                ids.push(id);
+            }
+            rest = tail;
+        }
+    }
+    serde_json::json!(ids).to_string()
+}
+
+/// 解析一版完整内容：旧内联直读；gzip 全量解压；增量沿链回溯。
+pub fn resolve_version_content(
+    conn: &Connection,
+    version_id: &str,
+) -> CmdResult<Option<serde_json::Value>> {
+    type Row = (Option<String>, Option<String>, Option<Vec<u8>>, String);
+    let mut chain: Vec<serde_json::Value> = Vec::new();
+    let mut cur_id = version_id.to_string();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..64 {
+        if !seen.insert(cur_id.clone()) {
+            return Err(format!("版本 {version_id} 增量链成环"));
+        }
+        let row: Option<Row> = conn
+            .query_row(
+                "SELECT format, base_version_id, content_gz, content_json
+                 FROM page_versions WHERE id = ?1",
+                params![cur_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((format, base_id, gz, content_json)) = row else {
+            return Ok(None);
+        };
+        match format.as_deref() {
+            None => {
+                let mut content: serde_json::Value =
+                    serde_json::from_str(&content_json).unwrap_or(serde_json::json!([]));
+                for delta in chain.iter().rev() {
+                    content = apply_block_delta(&content, delta, true)
+                        .ok_or_else(|| format!("版本 {version_id} 增量应用失败"))?;
+                }
+                return Ok(Some(content));
+            }
+            Some("gzip-full") => {
+                let bytes = gz.ok_or_else(|| format!("版本 {cur_id} 缺压缩数据"))?;
+                let mut content: serde_json::Value =
+                    serde_json::from_slice(&gunzip_bytes(&bytes)?)
+                        .map_err(|e| e.to_string())?;
+                for delta in chain.iter().rev() {
+                    content = apply_block_delta(&content, delta, true)
+                        .ok_or_else(|| format!("版本 {version_id} 增量应用失败"))?;
+                }
+                return Ok(Some(content));
+            }
+            Some("gzip-delta") => {
+                let bytes = gz.ok_or_else(|| format!("版本 {cur_id} 缺压缩数据"))?;
+                let delta: serde_json::Value =
+                    serde_json::from_slice(&gunzip_bytes(&bytes)?)
+                        .map_err(|e| e.to_string())?;
+                chain.push(delta);
+                cur_id = base_id.ok_or_else(|| format!("版本 {version_id} 增量链断裂"))?;
+            }
+            Some(other) => return Err(format!("未知版本格式 {other}")),
+        }
+    }
+    Err(format!("版本 {version_id} 增量链过长"))
+}
+
+const VERSION_FULL_EVERY: usize = 10;
+
 pub fn write_snapshot(
     conn: &Connection,
     page_id: &str,
@@ -536,28 +793,144 @@ pub fn write_snapshot(
         chars,
         created_at: now_ms(),
     };
+    // 增量优先：与上一版 diff 小且链未满周期只存 gzip delta；
+    // 解析上一版失败退 gzip 全量，不因压缩链问题丢快照。
+    let mut format = "gzip-full";
+    let mut base_version_id: Option<String> = None;
+    let mut gz = gzip_bytes(content.to_string().as_bytes())?;
+    let latest: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT id, format FROM page_versions
+             WHERE page_id = ?1 ORDER BY created_at DESC LIMIT 1",
+            params![page_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some((latest_id, _)) = latest {
+        // 数增量链长
+        let mut chain_len = 0usize;
+        let mut cur = Some(latest_id.clone());
+        while chain_len <= VERSION_FULL_EVERY {
+            let Some(id) = cur else { break };
+            let row: Option<(Option<String>, Option<String>)> = conn
+                .query_row(
+                    "SELECT format, base_version_id FROM page_versions WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            match row {
+                Some((Some(f), base)) if f == "gzip-delta" => {
+                    chain_len += 1;
+                    cur = base;
+                }
+                _ => break,
+            }
+        }
+        if chain_len < VERSION_FULL_EVERY - 1 {
+            if let Ok(Some(latest_content)) = resolve_version_content(conn, &latest_id) {
+                if let Some(delta) = diff_blocks(&latest_content, content) {
+                    format = "gzip-delta";
+                    base_version_id = Some(latest_id);
+                    gz = gzip_bytes(delta.to_string().as_bytes())?;
+                }
+            }
+        }
+    }
     conn.execute(
-        "INSERT INTO page_versions (id, page_id, title, chars, content_json, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO page_versions
+           (id, page_id, title, chars, content_json, created_at,
+            format, base_version_id, content_gz, attachment_refs)
+         VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, ?9)",
         params![
             meta.id,
             meta.page_id,
             meta.title,
             meta.chars,
-            content.to_string(),
-            meta.created_at
+            meta.created_at,
+            format,
+            base_version_id,
+            gz,
+            attachment_refs_of(content)
         ],
     )
     .map_err(|e| e.to_string())?;
-    // 每页保留最近 50 版
-    conn.execute(
-        "DELETE FROM page_versions WHERE page_id = ?1 AND id NOT IN (
-             SELECT id FROM page_versions WHERE page_id = ?1
-             ORDER BY created_at DESC LIMIT 50)",
-        params![page_id],
-    )
-    .map_err(|e| e.to_string())?;
+    prune_versions(conn, page_id)?;
     Ok(meta)
+}
+
+/// 保留最近 50 版：删旧版前把依赖它的保留版物化为 gzip 全量。
+fn prune_versions(conn: &Connection, page_id: &str) -> CmdResult<()> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, format, base_version_id FROM page_versions
+             WHERE page_id = ?1 ORDER BY created_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![page_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut records: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    for row in rows {
+        records.push(row.map_err(|e| e.to_string())?);
+    }
+    drop(stmt);
+    if records.len() <= 50 {
+        return Ok(());
+    }
+    let drop_ids: std::collections::HashSet<String> =
+        records[50..].iter().map(|r| r.0.clone()).collect();
+    let by_id: std::collections::HashMap<String, (Option<String>, Option<String>)> =
+        records
+            .iter()
+            .map(|r| (r.0.clone(), (r.1.clone(), r.2.clone())))
+            .collect();
+    for (id, format, _) in &records[..50] {
+        if format.as_deref() != Some("gzip-delta") {
+            continue;
+        }
+        let mut needs = false;
+        let mut cur = Some(id.clone());
+        let mut seen = std::collections::HashSet::new();
+        while let Some(cur_id) = cur {
+            if !seen.insert(cur_id.clone()) {
+                break;
+            }
+            match by_id.get(&cur_id) {
+                Some((Some(f), Some(base))) if f == "gzip-delta" => {
+                    if drop_ids.contains(base) {
+                        needs = true;
+                        break;
+                    }
+                    cur = Some(base.clone());
+                }
+                _ => break,
+            }
+        }
+        if needs {
+            if let Some(content) = resolve_version_content(conn, id)? {
+                conn.execute(
+                    "UPDATE page_versions SET format = 'gzip-full',
+                       base_version_id = NULL, content_gz = ?2 WHERE id = ?1",
+                    params![id, gzip_bytes(content.to_string().as_bytes())?],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    for id in &drop_ids {
+        conn.execute("DELETE FROM page_versions WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// 节流：距上一版 ≥5 分钟、或字数变化 ≥20% 且 ≥200 字才打一版。
