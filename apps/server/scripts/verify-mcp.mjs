@@ -6,6 +6,7 @@
 // 实测同一套代码；全包 cargo check 另行验证 GUI 入口接线。
 import { createRequire } from "node:module";
 import { spawn, spawnSync } from "node:child_process";
+import http from "node:http";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -36,6 +37,8 @@ const server = spawn("node", ["apps/server/dist/index.js"], {
     HOST: "127.0.0.1",
     PGLITE_DATA_DIR: dataDir,
     ALLOW_REGISTRATION: "true",
+    ALLOW_PRIVATE_WEBHOOKS: "1",
+    WEBHOOK_RETRY_DELAYS_MS: "10,10",
     LOG_LEVEL: "silent",
   },
   stdio: ["ignore", "pipe", "pipe"],
@@ -203,16 +206,19 @@ try {
   const list = await mcp(writeKey, "tools/list");
   const toolNames = (list.data?.result?.tools ?? []).map((t) => t.name).sort();
   check(
-    "远程 tools/list 七工具",
+    "远程 tools/list 十工具",
     JSON.stringify(toolNames) ===
       JSON.stringify(
         [
+          "append_blocks",
+          "create_database_row",
           "create_page",
           "get_backlinks",
           "get_page",
           "list_pages",
           "query_database",
           "search_pages",
+          "update_block",
           "update_page",
         ].sort(),
       ),
@@ -343,6 +349,152 @@ try {
     JSON.stringify(dbRows),
   );
 
+
+  /* 文档销账批：append_blocks / update_block / create_database_row */
+  const appendedBlocks = await mcp(writeKey, "tools/call", {
+    name: "append_blocks",
+    arguments: { pageId: createdId, markdown: "append_blocks 追加的段落。" },
+  });
+  check(
+    "远程 append_blocks 追加生效",
+    !toolErr(appendedBlocks) && toolStructured(appendedBlocks).appended >= 1,
+    toolText(appendedBlocks),
+  );
+  const gotBlocks = await mcp(writeKey, "tools/call", {
+    name: "get_page",
+    arguments: { pageId: createdId },
+  });
+  const targetBlock = (toolStructured(gotBlocks).blocks ?? []).find(
+    (b) => JSON.stringify(b.content ?? "").includes("append_blocks"),
+  );
+  const updatedBlock = await mcp(writeKey, "tools/call", {
+    name: "update_block",
+    arguments: {
+      pageId: createdId,
+      blockId: targetBlock?.id,
+      markdown: "update_block 改过的段落。",
+    },
+  });
+  const gotAfterBlock = await mcp(writeKey, "tools/call", {
+    name: "get_page",
+    arguments: { pageId: createdId },
+  });
+  check(
+    "远程 update_block 按 blockId 替换单块",
+    Boolean(targetBlock?.id) &&
+      !toolErr(updatedBlock) &&
+      toolText(gotAfterBlock).includes("update_block 改过") &&
+      !toolText(gotAfterBlock).includes("append_blocks 追加"),
+    toolText(updatedBlock),
+  );
+  const badBlock = await mcp(writeKey, "tools/call", {
+    name: "update_block",
+    arguments: { pageId: createdId, blockId: "不存在的块", markdown: "x" },
+  });
+  check("远程 update_block 块不存在报错", toolErr(badBlock), toolText(badBlock));
+  const readAppend = await mcp(readKey, "tools/call", {
+    name: "append_blocks",
+    arguments: { pageId: createdId, markdown: "只读不该追加" },
+  });
+  check("远程只读 Key append_blocks 拒绝", toolErr(readAppend), toolText(readAppend));
+
+  const newRow = await mcp(writeKey, "tools/call", {
+    name: "create_database_row",
+    arguments: {
+      name: "任务库",
+      title: "补 MCP 三工具",
+      values: { "状态": "进行中" },
+      markdown: "行页正文：销账批。",
+    },
+  });
+  const queryDb2 = await mcp(writeKey, "tools/call", {
+    name: "query_database",
+    arguments: { name: "任务库" },
+  });
+  const dbRows2 = toolStructured(queryDb2).rows ?? [];
+  check(
+    "远程 create_database_row 建行+选项名落值",
+    !toolErr(newRow) &&
+      dbRows2.some((r) => r.title === "补 MCP 三工具" && r.values["状态"] === "进行中"),
+    toolText(newRow) + " / " + JSON.stringify(dbRows2),
+  );
+  const badRow = await mcp(writeKey, "tools/call", {
+    name: "create_database_row",
+    arguments: { name: "任务库", title: "坏行", values: { "不存在的属性": 1 } },
+  });
+  check("远程 create_database_row 未知属性报错", toolErr(badRow), toolText(badRow));
+
+  /* MCP 审计日志：管理员可见，非管理员拒绝 */
+  const audit = await api("GET", "/api/admin/mcp-audit?limit=100", { token: t1 });
+  const auditTools = (audit.data.entries ?? []).map((e) => e.tool);
+  check(
+    "MCP 审计日志记录调用者/工具/结果",
+    audit.status === 200 &&
+      ["append_blocks", "update_block", "create_database_row"].every((t) =>
+        auditTools.includes(t),
+      ) &&
+      (audit.data.entries ?? []).some(
+        (e) => e.tool === "update_block" && e.status === "error" && e.userEmail === "mcp-owner@test.dev",
+      ) &&
+      (audit.data.entries ?? []).every((e) => e.createdAt > 0),
+    JSON.stringify(auditTools.slice(0, 12)),
+  );
+  const auditForbidden = await api("GET", "/api/admin/mcp-audit", { token: t2 });
+  check("MCP 审计日志非管理员拒绝", auditForbidden.status === 403, `status=${auditForbidden.status}`);
+
+  /* OpenAPI 文档公开可达且覆盖主要 REST */
+  const openapiRes = await fetch(`${BASE}/api/openapi.json`);
+  const openapi = await openapiRes.json().catch(() => ({}));
+  const openapiPaths = Object.keys(openapi.paths ?? {});
+  check(
+    "OpenAPI /api/openapi.json 可达且覆盖主要 REST",
+    openapiRes.status === 200 &&
+      String(openapi.openapi).startsWith("3.") &&
+      ["/api/workspaces/{id}/pages", "/api/pages/{id}/doc", "/api/workspaces/{id}/search",
+       "/api/pages/{id}/rows", "/api/api-keys", "/api/workspaces/{id}/webhooks",
+       "/api/admin/mcp-audit"].every((path) => openapiPaths.includes(path)),
+    `${openapiRes.status} paths=${openapiPaths.length}`,
+  );
+
+  /* Webhook share.viewed：分享页被打开才派发 */
+  const received = [];
+  const receiver = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      received.push({ event: req.headers["x-xingxing-event"], body: JSON.parse(raw || "{}") });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => receiver.listen(0, "127.0.0.1", r));
+  const receiverPort = receiver.address().port;
+  const hook = await api("POST", `/api/workspaces/${wsId}/webhooks`, {
+    token: t1,
+    body: { url: `http://127.0.0.1:${receiverPort}/hook`, events: ["share.viewed"] },
+  });
+  check("Webhook 可订阅 share.viewed", hook.status === 201, JSON.stringify(hook.data).slice(0, 120));
+  const share = await api("PUT", `/api/pages/${seedId}/share`, {
+    token: t1,
+    body: { enabled: true },
+  });
+  const sharePath = share.data.path;
+  const shareRes = await fetch(`${BASE}${sharePath}`);
+  const shareHtml = await shareRes.text();
+  for (let i = 0; i < 20 && received.length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  check(
+    "Webhook share.viewed 分享访问派发",
+    shareRes.status === 200 &&
+      shareHtml.includes("产品路线图") &&
+      received.some(
+        (r) => r.event === "share.viewed" && r.body.data?.pageId === seedId,
+      ),
+    JSON.stringify(received).slice(0, 200),
+  );
+  receiver.close();
+
   // 私有页：同事（member）Key 搜不到、读不到；主人 Key 能读
   const otherSearch = await mcp(otherKey, "tools/call", {
     name: "search_pages",
@@ -462,8 +614,9 @@ try {
   await localRpc("notifications/initialized", undefined, true);
   const localList = await localRpc("tools/list");
   check(
-    "本地 tools/list 七工具",
-    (localList.result?.tools ?? []).length === 7,
+    "本地 tools/list 十工具（含 query_database）",
+    (localList.result?.tools ?? []).length === 10 &&
+      (localList.result?.tools ?? []).some((t) => t.name === "query_database"),
     (localList.result?.tools ?? []).map((t) => t.name).join(","),
   );
   const localCreate = await localRpc("tools/call", {
@@ -507,6 +660,59 @@ try {
       (localSearch2.result?.structuredContent?.results ?? []).some(
         (r) => r.pageId === localPageId,
       ),
+  );
+
+  const localAppendBlocks = await localRpc("tools/call", {
+    name: "append_blocks",
+    arguments: { pageId: localPageId, markdown: "本地 append_blocks 段落。" },
+  });
+  const localGotBlocks = await localRpc("tools/call", {
+    name: "get_page",
+    arguments: { pageId: localPageId },
+  });
+  const localTarget = (localGotBlocks.result?.structuredContent?.blocks ?? []).find(
+    (b) => JSON.stringify(b.content ?? "").includes("本地 append_blocks"),
+  );
+  const localUpdateBlock = await localRpc("tools/call", {
+    name: "update_block",
+    arguments: {
+      pageId: localPageId,
+      blockId: localTarget?.id,
+      markdown: "本地 update_block 改过的段落。",
+    },
+  });
+  const localGotAfter = await localRpc("tools/call", {
+    name: "get_page",
+    arguments: { pageId: localPageId },
+  });
+  check(
+    "本地 append_blocks + update_block",
+    localAppendBlocks.result?.isError === false &&
+      Boolean(localTarget?.id) &&
+      localUpdateBlock.result?.isError === false &&
+      (localGotAfter.result?.content?.[0]?.text ?? "").includes("本地 update_block 改过"),
+    JSON.stringify(localUpdateBlock.result?.content),
+  );
+  const localDbPage = await localRpc("tools/call", {
+    name: "create_page",
+    arguments: { title: "本地任务库", kind: "database" },
+  });
+  const localDbId = localDbPage.result?.structuredContent?.page?.id;
+  const localRow = await localRpc("tools/call", {
+    name: "create_database_row",
+    arguments: { name: "本地任务库", title: "本地行", values: { "状态": "进行中" } },
+  });
+  const localQueryDb = await localRpc("tools/call", {
+    name: "query_database",
+    arguments: { databaseId: localDbId },
+  });
+  const localRows = localQueryDb.result?.structuredContent?.rows ?? [];
+  check(
+    "本地 create_database_row + query_database 查回",
+    Boolean(localDbId) &&
+      localRow.result?.isError === false &&
+      localRows.some((r) => r.title === "本地行" && r.values["状态"] === "进行中"),
+    JSON.stringify(localRows),
   );
   local.stdin.end();
   await new Promise((r) => local.on("close", r));

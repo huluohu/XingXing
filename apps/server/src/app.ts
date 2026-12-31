@@ -37,6 +37,7 @@ import type {
 import { WebSocketServer } from "ws";
 import type { Db } from "./db.js";
 import { registerMcp } from "./mcp.js";
+import { buildOpenApiSpec } from "./openapi.js";
 import {
   ClipError,
   assertClipUrlAllowed,
@@ -470,6 +471,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   /* ---------- 鉴权 ---------- */
   const publicPaths = new Set([
     "/api/health",
+    "/api/openapi.json",
     "/api/auth/register",
     "/api/auth/login",
     "/api/auth/refresh",
@@ -555,7 +557,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
 
   /* ---------- P2c Webhook 派发 ----------
    * 事件：page.created / page.updated / page.deleted / comment.created /
-   * database.row_changed / automation.triggered，另有测试用 ping。
+   * database.row_changed / share.viewed（公开分享页被打开）/
+   * automation.triggered，另有测试用 ping。
    * 信封 {event, workspaceId, timestamp, data}，头 X-Xingxing-Event 与
    * X-Xingxing-Signature: sha256=<HMAC-SHA256(secret, 原始 body) 十六进制>。
    * 失败（非 2xx / 网络错误 / 5s 超时）重试 3 次，间隔 1s/5s/25s
@@ -573,6 +576,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     "page.deleted",
     "comment.created",
     "database.row_changed",
+    "share.viewed",
     "automation.triggered",
     "ping",
   ] as const;
@@ -1658,6 +1662,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
 
   /* ---------- 健康 / 账号 ---------- */
   app.get("/api/health", async () => ({ ok: true, db: db.kind, version: SERVER_VERSION }));
+  // OpenAPI 文档随服务端发布（公开只读，不含任何用户数据）
+  app.get("/api/openapi.json", async () => buildOpenApiSpec(SERVER_VERSION));
 
   const authLimit = { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } };
   /**
@@ -4496,6 +4502,11 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
     const commentsHtml = sh.allow_comments
       ? renderPublicComments(await listCommentThreads(sh.page_id as string), token)
       : "";
+    // 分享访问事件：只在真正渲染出正文时派发（密码门/失效链接不算访问）；
+    // 数据只带页面标识，不带访问者 IP/UA。
+    fireWebhook(sh.workspace_id as string, "share.viewed", {
+      pageId: sh.page_id, title,
+    });
     return reply.type("text/html").send(
       publicHtml(
         title,
@@ -5152,6 +5163,35 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
       registrationOpen: await registrationOpen(),
       trashRetentionDays: await trashRetentionDays(),
       purged,
+    };
+  });
+  /* MCP 审计日志（实例管理员可见）：远程 MCP 每次 tools/call 一行 */
+  app.get("/api/admin/mcp-audit", async (req) => {
+    requireInstanceAdmin(req);
+    const rawLimit = Number((req.query as Row)?.limit);
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(500, Math.floor(rawLimit))
+        : 100;
+    const rows = await db.query<Row>(
+      `SELECT a.*, k.prefix AS key_prefix, k.name AS key_name
+       FROM mcp_audit_log a LEFT JOIN api_keys k ON k.id = a.api_key_id
+       ORDER BY a.created_at DESC LIMIT $1`,
+      [limit],
+    );
+    return {
+      entries: rows.map((r) => ({
+        id: r.id,
+        userId: r.user_id,
+        userEmail: r.user_email,
+        apiKeyId: r.api_key_id,
+        keyPrefix: r.key_prefix ?? null,
+        keyName: r.key_name ?? null,
+        tool: r.tool,
+        status: r.status,
+        detail: r.detail,
+        createdAt: Number(r.created_at),
+      })),
     };
   });
 

@@ -223,6 +223,10 @@ function cellToText(
 /* ---------- 导入 ---------- */
 
 export interface ImportReport {
+  /** 识别出的来源（语雀/思源），普通 MD/Notion 包为 null。 */
+  source: string | null;
+  /** 实际嵌入正文的图片附件数（对账用）。 */
+  attachments: number;
   createdPages: number;
   createdDatabases: number;
   createdRows: number;
@@ -293,6 +297,327 @@ function inferProperty(
   return { type: "text" };
 }
 
+/* ---------- 语雀 / 思源导入预处理 ----------
+ * 语雀导出包：Markdown + 附件目录（图片多为 CDN 外链或相对附件），
+ * 正文带 HTML 残留（<br>、锚点、<img>、::: 提示容器、frontmatter）。
+ * 思源导出：.sy.zip（笔记本目录 + .sy JSON 文档 + assets/）或
+ * Markdown 包（MD + assets/，带块引用 ((id "标题")) 与 IAL 属性行）。
+ * 预处理把两者都归一成「MD + 图片附件」再走既有导入管线，页面树
+ * 按目录/文档父子关系建，报告里对账来源与附件数。 */
+
+type SyNode = Record<string, unknown> & {
+  Type?: string;
+  Data?: string;
+  Children?: SyNode[];
+  Properties?: Record<string, string>;
+};
+
+function syInline(node: SyNode | undefined): string {
+  if (!node) return "";
+  const kids = (node.Children ?? []).map(syInline).join("");
+  switch (node.Type) {
+    case "NodeText":
+      return node.Data ?? "";
+    case "NodeTextMark": {
+      const text = String(node.TextMarkTextContent ?? kids);
+      const types = String(node.TextMarkType ?? "");
+      if (types.includes("block-ref")) return `[[${text}]]`;
+      if (types.includes("a") && node.TextMarkAHref) {
+        return `[${text}](${String(node.TextMarkAHref)})`;
+      }
+      if (types.includes("code")) return `\`${text}\``;
+      if (types.includes("strong")) return `**${text}**`;
+      if (types.includes("em")) return `*${text}*`;
+      if (types.includes("s")) return `~~${text}~~`;
+      return text;
+    }
+    case "NodeLink": {
+      const dest = String(node.LinkDest ?? "");
+      return dest ? `[${kids || dest}](${dest})` : kids;
+    }
+    case "NodeImage": {
+      // 思源图片：子树里找 LinkDest（assets/xxx.png 或外链）
+      const findDest = (n: SyNode): string => {
+        if (n.LinkDest) return String(n.LinkDest);
+        for (const c of n.Children ?? []) {
+          const d = findDest(c);
+          if (d) return d;
+        }
+        return "";
+      };
+      const dest = findDest(node);
+      return dest ? `![](${dest})` : "";
+    }
+    case "NodeInlineMath":
+      return `$${String(node.MathContent ?? kids)}$`;
+    case "NodeBlockRef":
+      return `[[${kids}]]`;
+    case "NodeKramdownSpanIAL":
+    case "NodeKramdownBlockIAL":
+      return "";
+    default:
+      return kids || (node.Data ?? "");
+  }
+}
+
+function syBlocks(nodes: SyNode[] | undefined, depth = 0): string[] {
+  const lines: string[] = [];
+  for (const node of nodes ?? []) {
+    const kids = node.Children ?? [];
+    switch (node.Type) {
+      case "NodeHeading": {
+        const level = Math.min(6, Math.max(1, Number(node.HeadingLevel ?? 1)));
+        lines.push(`${"#".repeat(level)} ${kids.map(syInline).join("")}`, "");
+        break;
+      }
+      case "NodeParagraph": {
+        const text = kids.map(syInline).join("").trim();
+        if (text) lines.push(text, "");
+        break;
+      }
+      case "NodeList": {
+        const listData = (node.ListData ?? {}) as Record<string, unknown>;
+        const ordered = Number(listData.Typ ?? 0) === 1;
+        let n = Number(listData.Start ?? 1);
+        for (const item of kids) {
+          const itemKids = item.Children ?? [];
+          const first = itemKids[0];
+          const checked =
+            (item.ListData as Record<string, unknown> | undefined)?.Checked ??
+            listData.Checked;
+          const marker =
+            Number(listData.Typ ?? 0) === 3 || checked !== undefined
+              ? `- [${checked ? "x" : " "}]`
+              : ordered
+                ? `${n++}.`
+                : "-";
+          const head =
+            first?.Type === "NodeParagraph"
+              ? (first.Children ?? []).map(syInline).join("")
+              : "";
+          lines.push(`${"  ".repeat(depth)}${marker} ${head}`);
+          const rest = head ? itemKids.slice(1) : itemKids;
+          for (const sub of rest) {
+            if (sub.Type === "NodeList") {
+              lines.push(...syBlocks([sub], depth + 1));
+            } else {
+              lines.push(...syBlocks([sub], depth).map((l) => (l ? `  ${l}` : l)));
+            }
+          }
+        }
+        lines.push("");
+        break;
+      }
+      case "NodeBlockquote": {
+        for (const l of syBlocks(kids, depth)) {
+          lines.push(l ? `> ${l}` : ">");
+        }
+        lines.push("");
+        break;
+      }
+      case "NodeCodeBlock": {
+        const code = kids.map((k) => k.Data ?? syInline(k)).join("");
+        lines.push("```" + String(node.CodeBlockInfo ?? ""), code.replace(/\n$/, ""), "```", "");
+        break;
+      }
+      case "NodeMathBlock": {
+        const tex = String(
+          node.MathBlockContent ?? kids.map((k) => k.Data ?? "").join(""),
+        );
+        lines.push("$$", tex.trim(), "$$", "");
+        break;
+      }
+      case "NodeTable": {
+        const rows: string[][] = [];
+        const collectRows = (n: SyNode) => {
+          if (n.Type === "NodeTableRow") {
+            rows.push(
+              (n.Children ?? []).map((cell) =>
+                (cell.Children ?? []).map(syInline).join("").replace(/\|/g, "\\|"),
+              ),
+            );
+            return;
+          }
+          for (const c of n.Children ?? []) collectRows(c);
+        };
+        collectRows(node);
+        if (rows.length) {
+          const width = Math.max(...rows.map((r) => r.length));
+          const pad = (r: string[]) =>
+            `| ${Array.from({ length: width }, (_, i) => r[i] ?? "").join(" | ")} |`;
+          lines.push(pad(rows[0]));
+          lines.push(`| ${Array.from({ length: width }, () => "---").join(" | ")} |`);
+          for (const r of rows.slice(1)) lines.push(pad(r));
+          lines.push("");
+        }
+        break;
+      }
+      case "NodeThematicBreak":
+        lines.push("---", "");
+        break;
+      case "NodeHTMLBlock": {
+        const html = String(node.HTMLBlockContent ?? kids.map((k) => k.Data ?? "").join(""));
+        const text = html.replace(/<[^>]+>/g, "").trim();
+        if (text) lines.push(text, "");
+        break;
+      }
+      case "NodeSuperBlock":
+      case "NodeBlockquote2":
+        lines.push(...syBlocks(kids, depth));
+        break;
+      case "NodeKramdownBlockIAL":
+      case "NodeBlockQueryEmbed":
+        break;
+      default: {
+        const text = kids.map(syInline).join("").trim();
+        if (text) lines.push(text, "");
+        else if (kids.length) lines.push(...syBlocks(kids, depth));
+      }
+    }
+  }
+  return lines;
+}
+
+/** .sy 文档 JSON → Markdown（H1 标题 + 正文）。 */
+function syToMarkdown(entry: ZipEntry): { title: string; markdown: string } {
+  const doc = JSON.parse(decoder.decode(entry.data)) as SyNode;
+  const title =
+    doc.Properties?.title?.trim() ||
+    baseName(entry.name).replace(/\.sy$/i, "");
+  const body = syBlocks(doc.Children).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { title, markdown: `# ${title}\n\n${body}\n` };
+}
+
+/** 语雀/思源 Markdown 清洗：frontmatter、HTML 残留、块引用、IAL。 */
+export function cleanImportedMarkdown(md: string): string {
+  let text = md.replace(/\r\n?/g, "\n");
+  // frontmatter：取 title 补 H1，其余丢弃
+  const fm = text.match(/^---\n([\s\S]*?)\n---\n?/);
+  if (fm) {
+    const titleMatch = fm[1].match(/^title:\s*["']?(.+?)["']?\s*$/m);
+    text = text.slice(fm[0].length);
+    if (titleMatch && !/^#\s/m.test(text.slice(0, 200))) {
+      text = `# ${titleMatch[1].trim()}\n\n${text}`;
+    }
+  }
+  text = text
+    // 思源块引用 ((id "标题")) / ((id '标题')) → 双链
+    .replace(/\(\([0-9a-zA-Z-]+ ["']([^"']+)["']\)\)/g, "[[$1]]")
+    // 思源 IAL 属性行 {: id="..." ...}
+    .replace(/^\{:[^}]*\}\s*$/gm, "")
+    // 语雀锚点与注释
+    .replace(/<a\s+name="[^"]*"\s*><\/a>/g, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    // HTML 图片 → Markdown 图片
+    .replace(
+      /<img[^>]*\ssrc="([^"]+)"[^>]*>/gi,
+      (_m, src: string) => `![](${src})`,
+    )
+    .replace(/<br\s*\/?>/gi, "\n")
+    // 语雀提示容器 :::info ... ::: → 引用
+    .replace(/^:::\s*\w*\s*$/gm, "");
+  return text;
+}
+
+interface PreprocessResult {
+  entries: ZipEntry[];
+  source: string | null;
+  notes: string[];
+}
+
+/**
+ * 导入预处理：识别思源 .sy 包 / 语雀包并归一为 MD+附件。
+ * 普通 MD/Notion 包只做 Markdown 清洗（frontmatter/HTML 残留），不改结构。
+ */
+function preprocessEntries(entries: ZipEntry[]): PreprocessResult {
+  const notes: string[] = [];
+  const syFiles = entries.filter((e) => extOf(e.name) === "sy");
+  if (syFiles.length > 0) {
+    // 文档父子关系：子文档在父文档同名目录下（notebook/<父id>/<子id>.sy）
+    const byDocDir = new Map<string, ZipEntry>();
+    for (const f of syFiles) byDocDir.set(f.name.replace(/\.sy$/i, ""), f);
+    const titles = new Map<string, string>();
+    const parsed = new Map<string, { title: string; markdown: string }>();
+    for (const f of syFiles) {
+      try {
+        const doc = syToMarkdown(f);
+        parsed.set(f.name, doc);
+        titles.set(f.name.replace(/\.sy$/i, ""), doc.title);
+      } catch {
+        notes.push(`思源文档「${f.name}」解析失败，已跳过`);
+      }
+    }
+    const hasChildren = (docDir: string) =>
+      syFiles.some((f) => f.name.startsWith(`${docDir}/`));
+    const out: ZipEntry[] = [];
+    for (const f of syFiles) {
+      const doc = parsed.get(f.name);
+      if (!doc) continue;
+      const docDir = f.name.replace(/\.sy$/i, "");
+      const segments = docDir.split("/");
+      // 祖先文档标题链（笔记本目录段不是文档，不建页）
+      const ancestors: string[] = [];
+      for (let i = 1; i < segments.length; i++) {
+        const prefix = segments.slice(0, i).join("/");
+        const t = titles.get(prefix);
+        if (t) ancestors.push(safeName(t));
+      }
+      const name = safeName(doc.title);
+      const dir = ancestors.join("/");
+      // 有子文档：放进同名目录作目录页正文（既有管线 dirContentFile 规则）
+      const path = hasChildren(docDir)
+        ? `${dir ? `${dir}/` : ""}${name}/${name}.md`
+        : `${dir ? `${dir}/` : ""}${name}.md`;
+      out.push({ name: path, data: encoder.encode(doc.markdown) });
+    }
+    let assets = 0;
+    for (const e of entries) {
+      if (extOf(e.name) === "sy") continue;
+      if (IMAGE_MIME[extOf(e.name)]) {
+        out.push(e);
+        assets += 1;
+      } else if (!/(^|\/)(conf|temp|history|repo)(\/|$)/.test(e.name)) {
+        notes.push(`思源包内文件「${e.name}」未导入（非文档/图片附件）`);
+      }
+    }
+    notes.unshift(
+      `识别为思源导出包：${parsed.size} 篇文档、${assets} 个图片附件`,
+    );
+    return { entries: out, source: "思源", notes };
+  }
+
+  const mdFiles = entries.filter((e) => extOf(e.name) === "md");
+  const isYuque = mdFiles.some((f) => {
+    const text = decoder.decode(f.data.slice(0, 8192));
+    return (
+      /yuque\.com|cdn\.nlark\.com/.test(text) ||
+      /^:::\s*(info|tips|warning|danger)/m.test(text) ||
+      /<a\s+name="[a-zA-Z0-9]+"><\/a>/.test(text)
+    );
+  });
+  const cleaned = entries.map((e) =>
+    extOf(e.name) === "md"
+      ? { name: e.name, data: encoder.encode(cleanImportedMarkdown(decoder.decode(e.data))) }
+      : e,
+  );
+  if (isYuque) {
+    const attachments = entries.filter((e) => IMAGE_MIME[extOf(e.name)]).length;
+    notes.unshift(
+      `识别为语雀导出包：${mdFiles.length} 篇文档、${attachments} 个图片附件（外链图片保留原链接）`,
+    );
+    return { entries: cleaned, source: "语雀", notes };
+  }
+  // 思源 Markdown 包（块引用/IAL 特征）同样标注来源
+  const isSiyuanMd = mdFiles.some((f) =>
+    /\(\([0-9a-zA-Z-]+ ["']/.test(decoder.decode(f.data.slice(0, 8192))),
+  );
+  if (isSiyuanMd) {
+    notes.unshift(`识别为思源 Markdown 包：${mdFiles.length} 篇文档`);
+    return { entries: cleaned, source: "思源", notes };
+  }
+  return { entries: cleaned, source: null, notes };
+}
+
 /**
  * 导入一批文件（MD 文件/文件夹/Notion ZIP 解包后统一走这里）。
  * 两遍：先建页面壳（双链可互引），再填内容；CSV 建数据库，
@@ -301,10 +626,14 @@ function inferProperty(
 export async function importEntries(
   storage: Storage,
   workspaceId: string,
-  entries: ZipEntry[],
+  rawEntries: ZipEntry[],
   existingPages: PageMeta[],
 ): Promise<ImportReport> {
+  const preprocessed = preprocessEntries(rawEntries);
+  const entries = preprocessed.entries;
   const report: ImportReport = {
+    source: null,
+    attachments: 0,
     createdPages: 0,
     createdDatabases: 0,
     createdRows: 0,
@@ -312,6 +641,8 @@ export async function importEntries(
     skipped: [],
     details: [],
   };
+  report.source = preprocessed.source;
+  report.details.push(...preprocessed.notes);
   const mdFiles = entries.filter((e) => extOf(e.name) === "md");
   const csvFiles = entries.filter((e) => extOf(e.name) === "csv");
   const imageMap = new Map<string, ZipEntry>();
@@ -340,6 +671,7 @@ export async function importEntries(
       }
       let binary = "";
       entry.data.forEach((byte) => (binary += String.fromCharCode(byte)));
+      report.attachments += 1;
       return `data:${IMAGE_MIME[extOf(key)]};base64,${btoa(binary)}`;
     }
     return url;
@@ -582,6 +914,10 @@ export async function importEntries(
       });
     }
   }
+  report.details.push(
+    `对账：建页 ${report.createdPages}、数据库 ${report.createdDatabases}（${report.createdRows} 行）、` +
+      `嵌入附件 ${report.attachments}、失败 ${report.failed.length}、跳过 ${report.skipped.length}`,
+  );
   return report;
 }
 

@@ -72,7 +72,8 @@ const LATEST_HANDSHAKE = SUPPORTED_VERSIONS[0];
 const SERVER_INFO = { name: "xingxing", title: "狌狌 Xingxing", version: "0.1.1" };
 const INSTRUCTIONS =
   "狌狌 Xingxing 知识库。先用 search_pages / list_pages 找到页面，再 get_page 读 Markdown；" +
-  "写入用 create_page / update_page（append 追加、replace 替换），正文为 Markdown，" +
+  "写入用 create_page / update_page（append 追加、replace 替换）/ append_blocks（文末追加块）/ " +
+  "update_block（按 blockId 改单块）/ create_database_row（给数据库加行），正文为 Markdown，" +
   "[[页面标题]] 双链命中已有页时自动成链。所有写入进版本历史可回滚。" +
   "不要臆造 pageId：id 一律来自搜索/列表结果。";
 
@@ -111,7 +112,7 @@ const TOOLS = [
   {
     name: "get_page",
     description:
-      "读一页的完整内容，Markdown 返回（首行 H1 为标题）。双链以 [[标题]] 呈现。",
+      "读一页的完整内容，Markdown 返回（首行 H1 为标题），结构化结果另带 blocks 块数组（含 blockId，供 update_block 定位）。双链以 [[标题]] 呈现。",
     inputSchema: {
       type: "object",
       properties: {
@@ -180,6 +181,60 @@ const TOOLS = [
       },
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "append_blocks",
+    description:
+      "在页面文末追加块：markdown 正文解析为块追加（等价 update_page append，" +
+      "语义更明确）。改前内容自动存版本快照。需要读写 Key。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pageId: { type: "string" },
+        markdown: { type: "string", description: "要追加的 Markdown 正文" },
+      },
+      required: ["pageId", "markdown"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: "update_block",
+    description:
+      "按 blockId 替换单个块（块 id 来自 get_page 的块结构或建页返回；含嵌套子块）。" +
+      "markdown 解析为新块原地替换（多块则展开为多块）。改前内容自动存版本快照。需要读写 Key。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pageId: { type: "string" },
+        blockId: { type: "string", description: "要替换的块 id" },
+        markdown: { type: "string", description: "新块的 Markdown" },
+      },
+      required: ["pageId", "blockId", "markdown"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  },
+  {
+    name: "create_database_row",
+    description:
+      "给数据库新建一行：databaseId 或 name（数据库标题）定位，title 为行标题，" +
+      "values 按属性名填值（单选/多选填选项名或选项 id，多选传数组；" +
+      "数字/复选/日期按其类型传），markdown 为行页正文（可选）。需要读写 Key。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        databaseId: { type: "string" },
+        name: { type: "string", description: "数据库标题（与 databaseId 二选一）" },
+        title: { type: "string", description: "行标题" },
+        values: {
+          type: "object",
+          description: "属性名 → 值，如 {\"状态\": \"进行中\", \"优先级\": 3}",
+          additionalProperties: true,
+        },
+        markdown: { type: "string", description: "行页正文 Markdown（可选）" },
+        workspaceId: { type: "string" },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
 ] as const;
 
@@ -313,6 +368,134 @@ export function registerMcp(app: FastifyInstance, ctx: McpContext): void {
     updatedAt: Number(r.updated_at),
   });
 
+
+  interface DbProp {
+    id: string;
+    name: string;
+    type: string;
+    options?: { id: string; name: string }[];
+  }
+
+  /** 按 databaseId / name 定位数据库页并读定义（query/create row 共用）。 */
+  async function resolveDatabase(
+    user: McpUser,
+    args: Args,
+    need: "view" | "edit",
+  ): Promise<{ dbPage: Row; wsId: string; properties: DbProp[] }> {
+    const wsId = await resolveWorkspace(user, argStr(args, "workspaceId"), "viewer");
+    let dbPage: Row | undefined;
+    const databaseId = argStr(args, "databaseId");
+    const nameArg = argStr(args, "name");
+    if (databaseId) {
+      dbPage = await requirePage(user, databaseId, need);
+      if (dbPage.workspace_id !== wsId) throw new ToolError("数据库不在本工作区");
+    } else if (nameArg) {
+      const rows = await db.query<Row>(
+        `SELECT * FROM pages WHERE workspace_id=$1 AND kind='database'
+           AND deleted_at IS NULL AND title=$2 ORDER BY created_at`,
+        [wsId, nameArg],
+      );
+      const acc = await ctx.accessMap(user.id, wsId);
+      dbPage = rows.find(
+        (r) => acc.get(r.id as string) && (need === "view" || acc.get(r.id as string) === "edit"),
+      );
+      if (!dbPage) throw new ToolError(`找不到名为「${nameArg}」的数据库`);
+    } else {
+      throw new ToolError("需要 databaseId 或 name");
+    }
+    if (dbPage.kind !== "database") throw new ToolError("该页面不是数据库页");
+    const defs = await db.query<Row>("SELECT def FROM databases WHERE page_id=$1", [
+      dbPage.id,
+    ]);
+    if (!defs[0]) throw new ToolError("数据库定义不存在");
+    const def = (typeof defs[0].def === "string"
+      ? JSON.parse(defs[0].def)
+      : defs[0].def) as { properties: DbProp[] };
+    return { dbPage, wsId, properties: def.properties ?? [] };
+  }
+
+  /** values（属性名→值）→ 落库值（属性 id→CellValue）；未知属性名报错不静默吞。 */
+  function convertRowValues(
+    properties: DbProp[],
+    raw: unknown,
+  ): Record<string, unknown> {
+    if (raw === undefined || raw === null) return {};
+    if (typeof raw !== "object" || Array.isArray(raw)) {
+      throw new ToolError("values 须为对象（属性名 → 值）");
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      const prop =
+        properties.find((p) => p.name === key) ??
+        properties.find((p) => p.id === key);
+      if (!prop) {
+        throw new ToolError(
+          `数据库没有属性「${key}」（现有：${properties.map((p) => p.name).join("、") || "无"}）`,
+        );
+      }
+      if (value === null || value === undefined) {
+        out[prop.id] = null;
+        continue;
+      }
+      const optId = (v: unknown): string => {
+        const hit = prop.options?.find((o) => o.id === v || o.name === v);
+        if (!hit) {
+          throw new ToolError(
+            `属性「${prop.name}」没有选项「${String(v)}」（现有：${(prop.options ?? []).map((o) => o.name).join("、") || "无"}）`,
+          );
+        }
+        return hit.id;
+      };
+      switch (prop.type) {
+        case "select":
+          out[prop.id] = optId(value);
+          break;
+        case "multiSelect": {
+          const arr = Array.isArray(value) ? value : [value];
+          out[prop.id] = arr.map(optId);
+          break;
+        }
+        case "number": {
+          const n = Number(value);
+          if (!Number.isFinite(n)) throw new ToolError(`属性「${prop.name}」须为数字`);
+          out[prop.id] = n;
+          break;
+        }
+        case "checkbox":
+          out[prop.id] = value === true || value === "true" || value === "Yes";
+          break;
+        case "relation": {
+          const arr = Array.isArray(value) ? value : [value];
+          out[prop.id] = arr.map((v) => String(v));
+          break;
+        }
+        default:
+          out[prop.id] = String(value);
+      }
+    }
+    return out;
+  }
+
+  /** 递归替换块：命中 blockId 的块换成 replacement 数组；返回是否命中。 */
+  function replaceBlock(
+    blocks: unknown[],
+    blockId: string,
+    replacement: unknown[],
+  ): boolean {
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i] as Record<string, unknown>;
+      if (b && typeof b === "object" && b.id === blockId) {
+        blocks.splice(i, 1, ...replacement);
+        return true;
+      }
+      const children = b?.children;
+      if (Array.isArray(children) && replaceBlock(children, blockId, replacement)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function callTool(
     req: FastifyRequest,
     user: McpUser,
@@ -374,7 +557,7 @@ export function registerMcp(app: FastifyInstance, ctx: McpContext): void {
         const markdown = `# ${title}\n\n${body}\n`;
         return {
           text: markdown,
-          structured: { page: pageSummary(page), markdown },
+          structured: { page: pageSummary(page), markdown, blocks: content },
         };
       }
 
@@ -568,6 +751,124 @@ export function registerMcp(app: FastifyInstance, ctx: McpContext): void {
         };
       }
 
+
+      case "append_blocks": {
+        requireWrite(user);
+        const pageId = argStr(args, "pageId");
+        if (!pageId) throw new ToolError("缺少 pageId");
+        if (typeof args.markdown !== "string" || !args.markdown.trim()) {
+          throw new ToolError("缺少 markdown");
+        }
+        const page = await requirePage(user, pageId, "edit");
+        const wsId = page.workspace_id as string;
+        const { byTitle } = await visibleTitles(user, wsId);
+        const parsed = parseMarkdown(args.markdown, (t) => byTitle.get(t) ?? null);
+        const blocks: unknown[] = [...parsed.blocks];
+        if (parsed.title) {
+          blocks.unshift({
+            id: randomUUID(),
+            type: "heading",
+            props: { level: 1 },
+            content: [{ type: "text", text: parsed.title, styles: {} }],
+            children: [],
+          });
+        }
+        if (!blocks.length) throw new ToolError("markdown 没有可追加的内容");
+        await db.tx(async (tx) => {
+          const before = await ctx.docContent(tx, pageId);
+          const next = [...(Array.isArray(before) ? before : []), ...blocks];
+          await saveDoc(tx, page, next, { content: before });
+        });
+        ctx.emit(req, wsId, "page", pageId);
+        return {
+          text: `已向页面 [${pageId}] 追加 ${blocks.length} 个块，改前内容已存版本快照。`,
+          structured: { pageId, appended: blocks.length },
+        };
+      }
+
+      case "update_block": {
+        requireWrite(user);
+        const pageId = argStr(args, "pageId");
+        const blockId = argStr(args, "blockId");
+        if (!pageId) throw new ToolError("缺少 pageId");
+        if (!blockId) throw new ToolError("缺少 blockId");
+        if (typeof args.markdown !== "string" || !args.markdown.trim()) {
+          throw new ToolError("缺少 markdown");
+        }
+        const page = await requirePage(user, pageId, "edit");
+        const wsId = page.workspace_id as string;
+        const { byTitle } = await visibleTitles(user, wsId);
+        const parsed = parseMarkdown(args.markdown, (t) => byTitle.get(t) ?? null);
+        const replacement: unknown[] = [...parsed.blocks];
+        if (parsed.title) {
+          replacement.unshift({
+            id: randomUUID(),
+            type: "heading",
+            props: { level: 1 },
+            content: [{ type: "text", text: parsed.title, styles: {} }],
+            children: [],
+          });
+        }
+        if (!replacement.length) throw new ToolError("markdown 没有可替换的内容");
+        await db.tx(async (tx) => {
+          const before = await ctx.docContent(tx, pageId);
+          const next = JSON.parse(JSON.stringify(Array.isArray(before) ? before : [])) as unknown[];
+          if (!replaceBlock(next, blockId, replacement)) {
+            throw new ToolError(`页面里找不到块 ${blockId}（先 get_page 看 blocks 里的 id）`);
+          }
+          await saveDoc(tx, page, next, { content: before });
+        });
+        ctx.emit(req, wsId, "page", pageId);
+        return {
+          text: `已替换页面 [${pageId}] 的块 ${blockId}，改前内容已存版本快照。`,
+          structured: { pageId, blockId, replacedWith: replacement.length },
+        };
+      }
+
+      case "create_database_row": {
+        requireWrite(user);
+        const { dbPage, wsId, properties } = await resolveDatabase(user, args, "edit");
+        const values = convertRowValues(properties, args.values);
+        const title = argStr(args, "title") ?? "";
+        const markdown = typeof args.markdown === "string" ? args.markdown : "";
+        const { byTitle } = await visibleTitles(user, wsId);
+        const parsed = markdown
+          ? parseMarkdown(markdown, (t) => byTitle.get(t) ?? null)
+          : { title: null, blocks: [] as unknown[] };
+        const row = await db.tx(async (tx) => {
+          const created = await ctx.createPageRow(tx, {
+            workspaceId: wsId,
+            parentId: null,
+            title: title || parsed.title || "",
+            kind: "row",
+            databaseId: dbPage.id as string,
+            createdBy: user.id,
+          });
+          if (Object.keys(values).length) {
+            await tx.query(
+              "UPDATE row_values SET values=$1::jsonb, updated_at=$2 WHERE row_page_id=$3",
+              [JSON.stringify(values), Date.now(), created.id],
+            );
+          }
+          if (parsed.blocks.length) {
+            const rowPage = (await tx.query<Row>("SELECT * FROM pages WHERE id=$1", [
+              created.id,
+            ]))[0];
+            await saveDoc(tx, rowPage, parsed.blocks, { content: parsed.blocks });
+          }
+          return created;
+        });
+        ctx.emit(req, wsId, "database", dbPage.id as string);
+        return {
+          text: `已在数据库「${(dbPage.title as string) || "无标题"}」新建行 [${row.id}] ${row.title || "无标题"}。`,
+          structured: {
+            database: { id: dbPage.id, title: dbPage.title },
+            row: { id: row.id, title: row.title },
+            values: args.values ?? {},
+          },
+        };
+      }
+
       default:
         throw Object.assign(new Error(`未知工具 ${name}`), { rpcCode: -32602 });
     }
@@ -625,14 +926,30 @@ export function registerMcp(app: FastifyInstance, ctx: McpContext): void {
           const name = msg.params?.name;
           if (typeof name !== "string") return replyError(-32602, "缺少工具名");
           const args = (msg.params?.arguments ?? {}) as Args;
+          // 审计：每次 tools/call 记一行（调用者/Key/工具/结果/时间），
+          // 只记元数据不记参数正文；写失败不影响调用本身。
+          const audit = (status: "ok" | "error", detail: string) =>
+            void db
+              .query(
+                `INSERT INTO mcp_audit_log(id,user_id,user_email,api_key_id,tool,status,detail,created_at)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+                [
+                  randomUUID(), user.id, user.email,
+                  user.apiKey?.id ?? null, name, status,
+                  detail.slice(0, 500), Date.now(),
+                ],
+              )
+              .catch(() => {});
           try {
             const { text, structured } = await callTool(req, user, name, args);
+            audit("ok", "");
             return reply({
               content: [{ type: "text", text }],
               structuredContent: structured,
               isError: false,
             });
           } catch (e) {
+            audit("error", e instanceof Error ? e.message : String(e));
             if (e instanceof ToolError) {
               // 工具级错误按规范回 isError 结果，让模型能读懂并纠正
               return reply({

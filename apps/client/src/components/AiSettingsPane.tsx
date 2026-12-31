@@ -23,7 +23,13 @@ import {
 import { aiTransportDescription, testAiConnection } from "../ai/client";
 
 /** 常用供应商 base URL 快填（模型名由用户按自己开通的填）。 */
-const PRESETS: { name: string; baseUrl: string }[] = [
+const PRESETS: { name: string; baseUrl: string; apiKey?: string; hint?: string }[] = [
+  {
+    name: "LM Studio 本地",
+    baseUrl: "http://localhost:1234/v1",
+    apiKey: "lm-studio",
+    hint: "LM Studio 开启 Local Server 并在设置里打开 CORS 后，模型名填已加载的模型",
+  },
   { name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
   { name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
   { name: "通义千问", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
@@ -126,7 +132,16 @@ export default function AiSettingsPane(props: {
                       "ai-preset-chip" +
                       (cfg.baseUrl.trim() === p.baseUrl ? " active" : "")
                     }
-                    onClick={() => update({ baseUrl: p.baseUrl })}
+                    data-testid={`ai-preset-${p.name}`}
+                    title={p.hint ?? p.baseUrl}
+                    onClick={() =>
+                      update({
+                        baseUrl: p.baseUrl,
+                        ...(p.apiKey && !cfg.apiKey.trim()
+                          ? { apiKey: p.apiKey }
+                          : {}),
+                      })
+                    }
                   >
                     {p.name}
                   </button>
@@ -183,6 +198,30 @@ export default function AiSettingsPane(props: {
               />
             </label>
             <label className="ai-field">
+              <span className="ai-field-label">写作模型（可空，跟随主模型）</span>
+              <input
+                data-testid="ai-writing-model"
+                placeholder="如快模型；留空用上面的主模型"
+                value={cfg.writingModel}
+                spellCheck={false}
+                onChange={(e) => update({ writingModel: e.target.value })}
+              />
+            </label>
+            <label className="ai-field">
+              <span className="ai-field-label">问答模型（可空，跟随主模型）</span>
+              <input
+                data-testid="ai-qa-model"
+                placeholder="如强模型；留空用上面的主模型"
+                value={cfg.qaModel}
+                spellCheck={false}
+                onChange={(e) => update({ qaModel: e.target.value })}
+              />
+              <span className="ai-field-hint">
+                每个功能可单独选模型：写作辅助用写作模型，知识库问答用问答模型，
+                嵌入用下面的嵌入模型；留空都跟随主模型。
+              </span>
+            </label>
+            <label className="ai-field">
               <span className="ai-field-label">嵌入模型（知识库问答，可空）</span>
               <input
                 data-testid="ai-embedding-model"
@@ -226,6 +265,26 @@ export default function AiSettingsPane(props: {
               <span className="ai-field-hint">
                 先在本机 ollama pull 拉好模型，再填这里。
               </span>
+            </label>
+            <label className="ai-field">
+              <span className="ai-field-label">写作模型（可空，跟随主模型）</span>
+              <input
+                data-testid="ai-ollama-writing-model"
+                placeholder="留空用上面的主模型"
+                value={cfg.ollamaWritingModel}
+                spellCheck={false}
+                onChange={(e) => update({ ollamaWritingModel: e.target.value })}
+              />
+            </label>
+            <label className="ai-field">
+              <span className="ai-field-label">问答模型（可空，跟随主模型）</span>
+              <input
+                data-testid="ai-ollama-qa-model"
+                placeholder="留空用上面的主模型"
+                value={cfg.ollamaQaModel}
+                spellCheck={false}
+                onChange={(e) => update({ ollamaQaModel: e.target.value })}
+              />
             </label>
             <label className="ai-field">
               <span className="ai-field-label">嵌入模型（知识库问答，可空）</span>

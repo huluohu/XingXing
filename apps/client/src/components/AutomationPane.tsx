@@ -23,6 +23,7 @@ const EVENT_LABELS: Record<string, string> = {
   "page.deleted": "页面删除",
   "comment.created": "新评论",
   "database.row_changed": "数据库行变更",
+  "share.viewed": "分享页被访问",
   "automation.triggered": "自动化触发",
   ping: "测试 ping",
 };

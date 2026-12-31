@@ -16,7 +16,7 @@ import http from "node:http";
 
 const PORT = Number(process.env.MOCK_PORT || 8791);
 
-const counts = { chatRequests: 0, embeddingRequests: 0, embeddingInputs: 0 };
+const counts = { chatRequests: 0, embeddingRequests: 0, embeddingInputs: 0, models: [] };
 
 /** 确定性词袋嵌入：CJK bigram + 拉丁词哈希到 128 维，L2 归一化。 */
 function embedText(text) {
@@ -92,6 +92,9 @@ function replyFor(messages) {
   if (user.includes("缩写")) return "【缩写结果】精简后的核心意思。";
   if (user.includes("翻译")) return "[Translated] This is the translated text.";
   if (user.includes("续写")) return "【续写结果】顺着前文的语气，故事继续往下展开。";
+  if (user.includes("语气")) return "【改语气结果】这段话已经换成了目标语气，意思不变。";
+  if (user.includes("标题")) return "【标题结果】狌狌销账批的标题";
+  if (user.includes("摘要")) return "【摘要结果】这段内容的核心已经被概括成两三句话。";
   if (user.includes("总结")) return "【总结结果】核心要点已经提炼完毕。";
   return "【AI生成】这是根据你的指令生成的一段文字，内容完整，语气克制。";
 }
@@ -117,6 +120,7 @@ const server = http.createServer((req, res) => {
   }
   if (req.url === "/__reset" && req.method === "POST") {
     counts.chatRequests = 0;
+    counts.models = [];
     counts.embeddingRequests = 0;
     counts.embeddingInputs = 0;
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -189,6 +193,7 @@ const server = http.createServer((req, res) => {
     }
 
     counts.chatRequests += 1;
+    counts.models.push(json.model);
     const messages = json.messages ?? [];
 
     /* 带工具：先发 tool_calls，收到工具结果后给终答 */

@@ -5,6 +5,25 @@ Cargo.toml 与 tauri.conf.json、前端 `src/version.ts`），发版时一起改
 
 ## 0.1.1 — 未发布（发版准备中，资产清单待用户确认后打 tag）
 
+文档承诺销账批：
+
+- 单页导出 PDF（客户端打印路线：打印样式、公式 MathML 预渲染、
+  图片/表格，系统打印另存为 PDF，零新增体积）。
+- 语雀导出包（Markdown+附件目录）与思源导出（.sy 包 / Markdown 包）
+  基础导入：页面树、附件嵌入、HTML 残留清洗，报告对账来源与附件数。
+- MCP 补齐 `append_blocks` / `update_block` / `create_database_row`
+  （远程与本地 stdio 一致，共十工具）；远程 MCP 审计日志
+  （调用者/Key/工具/结果/时间，管理员后台可见）。
+- OpenAPI 文档 `GET /api/openapi.json` 随服务端发布，设置页有链接。
+- AI 选中菜单加改语气（五种语气可选）/生成标题/生成摘要；
+  LM Studio 预设快填；写作/问答/嵌入每功能可单独选模型（默认跟随主模型）。
+- Webhook 新增分享访问事件 `share.viewed`。
+- 文档口径销账：通行密钥/OIDC、S3 附件、桌面自动更新、块级引用/嵌入、
+  Skill 宿主执行、官方技能库、定时自动化、浏览器扩展、管理员配额、
+  pgvector、jieba、整理辅助、Agent 任务、RAG 范围可选等未实现项，
+  在 README 与 docs/product.md、ai-integration.md、architecture.md
+  逐处标注「规划中」与现状，不再冒充已实现。
+
 样式与错误人话（P2 批）：
 
 - 页面标题多行换行显示（自适应高度，不单行截断）；数据库满幅，

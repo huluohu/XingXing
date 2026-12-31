@@ -16,9 +16,17 @@ export interface AiConfig {
   /** 只存本机；Docker 版 Web 请求时随请求经服务端转发，不落库。 */
   apiKey: string;
   model: string;
+  /** 写作辅助专用模型（可空=跟随主模型）。 */
+  writingModel: string;
+  /** 知识库问答专用模型（可空=跟随主模型）。 */
+  qaModel: string;
   /** Ollama 地址，如 http://localhost:11434（走其 OpenAI 兼容端点 /v1）。 */
   ollamaUrl: string;
   ollamaModel: string;
+  /** Ollama 写作模型（可空=跟随 ollamaModel）。 */
+  ollamaWritingModel: string;
+  /** Ollama 问答模型（可空=跟随 ollamaModel）。 */
+  ollamaQaModel: string;
   /** 知识库问答嵌入模型（OpenAI 兼容 /embeddings）；留空则问答走关键词检索降级。 */
   embeddingModel: string;
   /** Ollama 嵌入模型（走 /v1/embeddings）；留空同上。 */
@@ -38,8 +46,12 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   baseUrl: "https://api.openai.com/v1",
   apiKey: "",
   model: "",
+  writingModel: "",
+  qaModel: "",
   ollamaUrl: "http://localhost:11434",
   ollamaModel: "",
+  ollamaWritingModel: "",
+  ollamaQaModel: "",
   embeddingModel: "",
   ollamaEmbeddingModel: "",
   toolConfirm: "ask",
@@ -56,6 +68,12 @@ export function loadAiConfig(): AiConfig {
       ...parsed,
       provider: parsed.provider === "ollama" ? "ollama" : "openai",
       enabled: parsed.enabled !== false,
+      writingModel: typeof parsed.writingModel === "string" ? parsed.writingModel : "",
+      qaModel: typeof parsed.qaModel === "string" ? parsed.qaModel : "",
+      ollamaWritingModel:
+        typeof parsed.ollamaWritingModel === "string" ? parsed.ollamaWritingModel : "",
+      ollamaQaModel:
+        typeof parsed.ollamaQaModel === "string" ? parsed.ollamaQaModel : "",
       embeddingModel:
         typeof parsed.embeddingModel === "string" ? parsed.embeddingModel : "",
       ollamaEmbeddingModel:
@@ -132,7 +150,22 @@ function hostOf(url: string): string {
  * - OpenAI 兼容：填到 /v1 或直接填完整 /chat/completions 都行；
  * - Ollama：填根地址自动补 /v1/chat/completions，填 /v1 补 /chat/completions。
  */
-export function resolveAiEndpoint(cfg: AiConfig): AiEndpoint {
+/** 功能维度：writing=写作辅助，qa=知识库问答；缺省主模型。 */
+export type AiFeature = "writing" | "qa";
+
+/** 某功能实际用的模型名：专用模型优先，留空跟随主模型。 */
+export function modelForFeature(cfg: AiConfig, feature?: AiFeature): string {
+  if (cfg.provider === "ollama") {
+    const specific =
+      feature === "writing" ? cfg.ollamaWritingModel : feature === "qa" ? cfg.ollamaQaModel : "";
+    return specific.trim() || cfg.ollamaModel.trim();
+  }
+  const specific =
+    feature === "writing" ? cfg.writingModel : feature === "qa" ? cfg.qaModel : "";
+  return specific.trim() || cfg.model.trim();
+}
+
+export function resolveAiEndpoint(cfg: AiConfig, feature?: AiFeature): AiEndpoint {
   if (cfg.provider === "ollama") {
     const base = stripTrailingSlash(cfg.ollamaUrl) || "http://localhost:11434";
     const url = base.endsWith("/chat/completions")
@@ -144,7 +177,7 @@ export function resolveAiEndpoint(cfg: AiConfig): AiEndpoint {
       url,
       // Ollama 的 OpenAI 兼容端点不校验 Key，惯例填占位值。
       apiKey: "ollama",
-      model: cfg.ollamaModel.trim(),
+      model: modelForFeature(cfg, feature),
       host: hostOf(base),
     };
   }
@@ -155,7 +188,7 @@ export function resolveAiEndpoint(cfg: AiConfig): AiEndpoint {
   return {
     url,
     apiKey: cfg.apiKey.trim(),
-    model: cfg.model.trim(),
+    model: modelForFeature(cfg, feature),
     host: hostOf(base),
   };
 }

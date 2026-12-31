@@ -17,7 +17,10 @@ import {
   CircleAlert,
   Expand,
   Languages,
+  Heading1,
   ListChecks,
+  MessagesSquare,
+  ScrollText,
   LoaderCircle,
   Replace,
   Settings2,
@@ -35,12 +38,14 @@ import {
   type AiConfig,
 } from "../ai/config";
 import {
+  AI_TONES,
   aiTransportDescription,
   buildActionMessages,
   buildInstructionMessages,
   chatWithTools,
   streamChat,
   type AiActionId,
+  type AiTone,
   type AiMessage,
   type ToolEvent,
 } from "../ai/client";
@@ -88,6 +93,9 @@ export const AI_ACTIONS: {
   { id: "translate", label: "翻译", desc: "中英互译", icon: <Languages size={15} strokeWidth={1.8} /> },
   { id: "continue", label: "续写", desc: "顺着语气往下写", icon: <ArrowRight size={15} strokeWidth={1.8} /> },
   { id: "summarize", label: "总结", desc: "提炼核心要点", icon: <ListChecks size={15} strokeWidth={1.8} /> },
+  { id: "tone", label: "改语气", desc: "正式 / 口语化 / 亲切…", icon: <MessagesSquare size={15} strokeWidth={1.8} /> },
+  { id: "title", label: "生成标题", desc: "为选中内容拟标题", icon: <Heading1 size={15} strokeWidth={1.8} /> },
+  { id: "summary", label: "生成摘要", desc: "2–3 句概括核心", icon: <ScrollText size={15} strokeWidth={1.8} /> },
 ];
 
 const actionLabel = (id: AiActionId) =>
@@ -148,8 +156,8 @@ export function AiToolbarButton(props: {
             Math.min(r.left, window.innerWidth - menuW - 12),
           );
           const top =
-            r.bottom + 8 + 330 > window.innerHeight && r.top > 340
-              ? r.top - 338
+            r.bottom + 8 + 460 > window.innerHeight && r.top > 470
+              ? r.top - 468
               : r.bottom + 8;
           setMenuPos({ left, top });
           setOpen((v) => !v);
@@ -198,7 +206,7 @@ export function AiToolbarButton(props: {
   );
 }
 
-type Phase = "setup" | "consent" | "prompt" | "streaming" | "done" | "error";
+type Phase = "setup" | "consent" | "prompt" | "tone" | "streaming" | "done" | "error";
 
 /** AI 预览面板：锚定选区/光标浮出，移动端变底部弹层（CSS 媒体查询）。 */
 export function AiAssistPanel(props: {
@@ -210,13 +218,15 @@ export function AiAssistPanel(props: {
   onApply: (result: string, mode: "replace" | "insert") => void;
 }) {
   const { session, cfg } = props;
-  const endpoint = resolveAiEndpoint(cfg);
+  const endpoint = resolveAiEndpoint(cfg, "writing");
   const [phase, setPhase] = useState<Phase>(() => {
     if (session.kind === "setup" || !isAiConfigured(cfg)) return "setup";
     if (!cfg.privacyAcked) return "consent";
-    return session.kind === "slash" ? "prompt" : "streaming";
+    if (session.kind === "slash") return "prompt";
+    return session.action === "tone" ? "tone" : "streaming";
   });
   const [instruction, setInstruction] = useState("");
+  const [tone, setTone] = useState<AiTone>("正式");
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
@@ -230,13 +240,13 @@ export function AiAssistPanel(props: {
 
   const messagesFor = useCallback((): AiMessage[] => {
     if (session.kind === "selection") {
-      return buildActionMessages(session.action, session.text);
+      return buildActionMessages(session.action, session.text, { tone });
     }
     return buildInstructionMessages(
       instruction,
       session.kind === "slash" ? session.contextText : "",
     );
-  }, [session, instruction]);
+  }, [session, instruction, tone]);
 
   const run = useCallback(() => {
     abortRef.current?.abort();
@@ -254,6 +264,7 @@ export function AiAssistPanel(props: {
           const { defs, byFunctionName } = toToolDefs(tools);
           toolMapRef.current = byFunctionName;
           return chatWithTools(cfg, messagesFor(), defs, execute, {
+            feature: "writing",
             signal: ctrl.signal,
             onToolEvent: (ev) =>
               setToolEvents((prev) => [...prev, ev]),
@@ -265,6 +276,7 @@ export function AiAssistPanel(props: {
         messagesFor(),
         (_delta, full) => setResult(full),
         ctrl.signal,
+        "writing",
       );
     };
     void generate()
@@ -318,6 +330,8 @@ export function AiAssistPanel(props: {
     saveAiConfig({ ...cfg, privacyAcked: true });
     if (session.kind === "slash") {
       setPhase("prompt");
+    } else if (session.kind === "selection" && session.action === "tone") {
+      setPhase("tone");
     } else {
       startedRef.current = false;
       setPhase("streaming");
@@ -360,7 +374,10 @@ export function AiAssistPanel(props: {
   const insertFirst =
     session.kind === "slash" ||
     (session.kind === "selection" &&
-      (session.action === "continue" || session.action === "summarize"));
+      (session.action === "continue" ||
+        session.action === "summarize" ||
+        session.action === "title" ||
+        session.action === "summary"));
 
   return (
     <div
@@ -445,6 +462,42 @@ export function AiAssistPanel(props: {
               onClick={acceptPrivacy}
             >
               <Check size={14} /> 同意并继续
+            </button>
+          </div>
+        </div>
+      )}
+
+      {phase === "tone" && session.kind === "selection" && (
+        <div className="ai-panel-body">
+          <p className="ai-panel-text">改成什么语气？原意不变，只换表达方式。</p>
+          <div className="ai-tone-row" data-testid="ai-tone-row">
+            {AI_TONES.map((t) => (
+              <button
+                key={t}
+                type="button"
+                className={"ai-preset-chip" + (tone === t ? " active" : "")}
+                data-testid={`ai-tone-${t}`}
+                onClick={() => setTone(t)}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+          <div className="ai-original">
+            <span className="ai-original-label">原文</span>
+            <span className="ai-original-text">{session.text}</span>
+          </div>
+          <div className="ai-panel-actions">
+            <button type="button" className="ghost-btn small" onClick={close}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="primary-btn small"
+              data-testid="ai-tone-generate"
+              onClick={run}
+            >
+              <Sparkles size={14} /> 改成{tone}语气
             </button>
           </div>
         </div>

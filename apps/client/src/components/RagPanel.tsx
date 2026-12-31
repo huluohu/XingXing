@@ -115,7 +115,7 @@ export default function RagPanel(props: {
   );
   const aiReady = isAiConfigured(cfg);
   const vectorMode = isEmbeddingConfigured(cfg);
-  const endpoint = resolveAiEndpoint(cfg);
+  const endpoint = resolveAiEndpoint(cfg, "qa");
   const embedEndpoint = resolveEmbeddingEndpoint(cfg);
 
   const { execute, pending, decide } = useToolExecutor(cfg, servers, toolMapRef);
@@ -248,6 +248,7 @@ export default function RagPanel(props: {
             defs,
             execute,
             {
+              feature: "qa",
               signal: ctrl.signal,
               onToolEvent: (ev) =>
                 setMessages((prev) => {
@@ -270,6 +271,7 @@ export default function RagPanel(props: {
           chatMessages,
           (_delta, full) => patchLast({ content: full }),
           ctrl.signal,
+          "qa",
         );
       }
     } catch (e) {

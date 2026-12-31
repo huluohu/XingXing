@@ -74,6 +74,8 @@ const server = spawn("node", ["apps/server/dist/index.js"], {
     ALLOW_REGISTRATION: "true",
     LOG_LEVEL: "silent",
     WEBHOOK_RETRY_DELAYS_MS: "60,60,60",
+    // 测试接收器在 127.0.0.1：显式放行内网 webhook（P1 SSRF 防护后必需）
+    ALLOW_PRIVATE_WEBHOOKS: "1",
   },
   stdio: ["ignore", "pipe", "pipe"],
   detached: true,

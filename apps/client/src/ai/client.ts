@@ -1,7 +1,7 @@
 // AI 写作辅助客户端：OpenAI 兼容端点（SSE 流式）。
 // 传输按形态：桌面/移动插件直连，Docker 版 Web 经服务端代理（见 aiFetch）。
 import { humanizeError } from "../errors";
-import { resolveAiEndpoint, type AiConfig } from "./config";
+import { resolveAiEndpoint, type AiConfig, type AiFeature } from "./config";
 import { loadServerSession } from "../storage/api";
 import { isTauri } from "../storage/tauri";
 
@@ -11,7 +11,14 @@ export type AiActionId =
   | "shorten"
   | "translate"
   | "continue"
-  | "summarize";
+  | "summarize"
+  | "tone"
+  | "title"
+  | "summary";
+
+/** 改语气可选语气（选中菜单二级选择）。 */
+export const AI_TONES = ["正式", "口语化", "亲切", "专业", "幽默"] as const;
+export type AiTone = (typeof AI_TONES)[number];
 
 export interface AiMessage {
   role: "system" | "user";
@@ -56,16 +63,27 @@ const ACTION_INSTRUCTIONS: Record<AiActionId, string> = {
     "续写下面这段文字：顺着语气与内容往下写一段（约 100–200 字），只输出续写的部分，不要重复原文。",
   summarize:
     "总结下面这段文字：提炼核心要点，用简洁的条目或一小段话呈现。",
+  tone:
+    "改写下面这段文字的语气：保持原意与信息不变，只调整表达方式与措辞风格。",
+  title:
+    "为下面这段文字生成一个标题：准确概括主题，简洁有吸引力，只输出标题本身，不要书名号或引号包裹，不要解释。",
+  summary:
+    "为下面这段文字写一段摘要：用 2–3 句话概括核心内容与结论，只输出摘要本身。",
 };
 
 /** 选中文本类动作的消息。 */
 export function buildActionMessages(
   action: AiActionId,
   text: string,
+  opts?: { tone?: AiTone },
 ): AiMessage[] {
+  const instruction =
+    action === "tone" && opts?.tone
+      ? `把下面这段文字改成${opts.tone}的语气：保持原意与信息不变，只调整表达方式与措辞风格。`
+      : ACTION_INSTRUCTIONS[action];
   return [
     { role: "system", content: SYSTEM_PROMPT },
-    { role: "user", content: `${ACTION_INSTRUCTIONS[action]}\n\n${text}` },
+    { role: "user", content: `${instruction}\n\n${text}` },
   ];
 }
 
@@ -187,8 +205,8 @@ async function readErrorDetail(resp: Response): Promise<string> {
 function networkError(host: string, transport: AiTransport): AiRequestError {
   if (transport === "direct" && !isTauri()) {
     return new AiRequestError(
-      `连接失败：浏览器无法访问本机地址 ${host}。检查 Ollama 是否启动，` +
-        `并允许跨域来源（OLLAMA_ORIGINS=* 后重启 Ollama）。`,
+      `连接失败：浏览器无法访问本机地址 ${host}。检查本地模型服务（Ollama / LM Studio）是否启动，` +
+        `并允许跨域来源（Ollama 需 OLLAMA_ORIGINS=* 后重启；LM Studio 在设置里开启 CORS）。`,
       "cors",
     );
   }
@@ -286,8 +304,9 @@ async function postChat(
   stream: boolean,
   signal?: AbortSignal,
   extra?: Record<string, unknown>,
+  feature?: AiFeature,
 ): Promise<Response> {
-  const ep = resolveAiEndpoint(cfg);
+  const ep = resolveAiEndpoint(cfg, feature);
   return aiFetch(
     ep.url,
     ep.apiKey,
@@ -305,8 +324,9 @@ export async function streamChat(
   messages: AiMessage[] | ChatMessage[],
   onToken: (delta: string, full: string) => void,
   signal?: AbortSignal,
+  feature?: AiFeature,
 ): Promise<string> {
-  const resp = await postChat(cfg, messages, true, signal);
+  const resp = await postChat(cfg, messages, true, signal, undefined, feature);
   const contentType = resp.headers.get("content-type") ?? "";
 
   if (!resp.body || contentType.includes("application/json")) {
@@ -439,6 +459,7 @@ export async function chatWithTools(
     signal?: AbortSignal;
     maxRounds?: number;
     onToolEvent?: (ev: ToolEvent) => void;
+    feature?: AiFeature;
   },
 ): Promise<string> {
   const maxRounds = opts?.maxRounds ?? 5;
@@ -453,10 +474,14 @@ export async function chatWithTools(
   }));
 
   for (let round = 0; round <= maxRounds; round++) {
-    const resp = await postChat(cfg, history, false, opts?.signal, {
-      tools: toolPayload,
-      tool_choice: "auto",
-    });
+    const resp = await postChat(
+      cfg,
+      history,
+      false,
+      opts?.signal,
+      { tools: toolPayload, tool_choice: "auto" },
+      opts?.feature,
+    );
     const json = (await resp.json().catch(() => null)) as {
       choices?: {
         message?: {

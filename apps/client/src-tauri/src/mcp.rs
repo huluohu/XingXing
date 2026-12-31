@@ -111,6 +111,48 @@ fn tools_list() -> Value {
                 }
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        },
+        {
+            "name": "append_blocks",
+            "description": "在页面文末追加块：markdown 解析为块追加。改前内容自动存版本快照。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pageId": { "type": "string" },
+                    "markdown": { "type": "string" }
+                },
+                "required": ["pageId", "markdown"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
+        },
+        {
+            "name": "update_block",
+            "description": "按 blockId 替换单个块（含嵌套子块；id 来自 get_page 结构化结果的 blocks）。markdown 解析为新块原地替换。改前内容自动存版本快照。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pageId": { "type": "string" },
+                    "blockId": { "type": "string" },
+                    "markdown": { "type": "string" }
+                },
+                "required": ["pageId", "blockId", "markdown"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false }
+        },
+        {
+            "name": "create_database_row",
+            "description": "给数据库新建一行：databaseId 或 name 定位，title 行标题，values 按属性名填值（单选/多选填选项名，多选传数组），markdown 为行页正文（可选）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "databaseId": { "type": "string" },
+                    "name": { "type": "string" },
+                    "title": { "type": "string" },
+                    "values": { "type": "object", "additionalProperties": true },
+                    "markdown": { "type": "string" }
+                }
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
         }
     ])
 }
@@ -495,6 +537,123 @@ fn snippet(body: &str, query: &str) -> String {
     }
 }
 
+
+/// markdown → 块数组（首个 H1 保留为标题块，与 update_page 同口径）。
+fn markdown_blocks(
+    conn: &Connection,
+    workspace_id: &str,
+    markdown: &str,
+) -> Result<Vec<Value>, String> {
+    let (_, by_title) = title_maps(conn, workspace_id)?;
+    let parsed = parse_markdown(markdown, &by_title);
+    let mut blocks = parsed.blocks;
+    if let Some(h1) = &parsed.title {
+        blocks.insert(
+            0,
+            json!({
+                "id": uuid::Uuid::new_v4().to_string(),
+                "type": "heading",
+                "props": { "level": 1 },
+                "content": [{ "type": "text", "text": h1, "styles": {} }],
+                "children": [],
+            }),
+        );
+    }
+    Ok(blocks)
+}
+
+/// 递归替换块：命中 block_id 换成 replacement；返回是否命中。
+fn replace_block(blocks: &mut Vec<Value>, block_id: &str, replacement: &[Value]) -> bool {
+    for i in 0..blocks.len() {
+        if blocks[i].get("id").and_then(|v| v.as_str()) == Some(block_id) {
+            blocks.splice(i..=i, replacement.iter().cloned());
+            return true;
+        }
+        if let Some(children) = blocks[i]
+            .get_mut("children")
+            .and_then(|c| c.as_array_mut())
+        {
+            if replace_block(children, block_id, replacement) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// values（属性名→值）→ 落库值（属性 id→值）；未知属性/选项报错。
+fn convert_row_values(properties: &[Value], raw: Option<&Value>) -> Result<Value, String> {
+    let mut out = serde_json::Map::new();
+    let Some(raw) = raw else { return Ok(Value::Object(out)) };
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| "values 须为对象（属性名 → 值）".to_string())?;
+    for (key, value) in obj {
+        let prop = properties
+            .iter()
+            .find(|p| p.get("name").and_then(|v| v.as_str()) == Some(key.as_str()))
+            .or_else(|| {
+                properties
+                    .iter()
+                    .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(key.as_str()))
+            })
+            .ok_or_else(|| format!("数据库没有属性「{key}」"))?;
+        let prop_id = prop.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let prop_name = prop.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if value.is_null() {
+            out.insert(prop_id.to_string(), Value::Null);
+            continue;
+        }
+        let opt_id = |v: &Value| -> Result<Value, String> {
+            prop.get("options")
+                .and_then(|o| o.as_array())
+                .and_then(|opts| {
+                    opts.iter().find(|o| {
+                        o.get("id") == Some(v)
+                            || o.get("name").and_then(|n| n.as_str())
+                                == v.as_str()
+                    })
+                })
+                .and_then(|o| o.get("id").cloned())
+                .ok_or_else(|| format!("属性「{prop_name}」没有选项「{v}」"))
+        };
+        let converted = match prop.get("type").and_then(|t| t.as_str()) {
+            Some("select") => opt_id(value)?,
+            Some("multiSelect") => {
+                let arr = value.as_array().cloned().unwrap_or_else(|| vec![value.clone()]);
+                let mut ids = Vec::new();
+                for v in &arr {
+                    ids.push(opt_id(v)?);
+                }
+                Value::Array(ids)
+            }
+            Some("number") => {
+                let n = value
+                    .as_f64()
+                    .or_else(|| value.as_str().and_then(|s| s.parse::<f64>().ok()))
+                    .ok_or_else(|| format!("属性「{prop_name}」须为数字"))?;
+                json!(n)
+            }
+            Some("checkbox") => json!(
+                value.as_bool().unwrap_or(false)
+                    || value.as_str() == Some("true")
+                    || value.as_str() == Some("Yes")
+            ),
+            Some("relation") => {
+                let arr = value.as_array().cloned().unwrap_or_else(|| vec![value.clone()]);
+                Value::Array(
+                    arr.iter()
+                        .map(|v| json!(v.as_str().unwrap_or_default()))
+                        .collect(),
+                )
+            }
+            _ => json!(value.as_str().map(|s| s.to_string()).unwrap_or_else(|| value.to_string())),
+        };
+        out.insert(prop_id.to_string(), converted);
+    }
+    Ok(Value::Object(out))
+}
+
 fn call_tool(conn: &mut Connection, name: &str, args: &Value) -> Result<(String, Value), String> {
     let workspace_id = ensure_workspace(conn)?;
     match name {
@@ -656,7 +815,7 @@ fn call_tool(conn: &mut Connection, name: &str, args: &Value) -> Result<(String,
             let markdown = format!("# {title}\n\n{body}\n");
             Ok((
                 markdown.clone(),
-                json!({ "page": page_summary(&page), "markdown": markdown }),
+                json!({ "page": page_summary(&page), "markdown": markdown, "blocks": content }),
             ))
         }
 
@@ -1025,6 +1184,176 @@ fn call_tool(conn: &mut Connection, name: &str, args: &Value) -> Result<(String,
                     "database": { "id": db_page.id, "title": db_page.title },
                     "columns": columns,
                     "rows": out_rows,
+                }),
+            ))
+        }
+
+
+        "append_blocks" => {
+            let page_id = arg_str(args, "pageId").ok_or("缺少 pageId")?;
+            let markdown = args
+                .get("markdown")
+                .and_then(|v| v.as_str())
+                .filter(|m| !m.trim().is_empty())
+                .ok_or("缺少 markdown")?;
+            let page = get_page(conn, page_id)?;
+            let blocks = markdown_blocks(conn, &workspace_id, markdown)?;
+            if blocks.is_empty() {
+                return Err("markdown 没有可追加的内容".to_string());
+            }
+            let appended = blocks.len();
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let before = doc_content(&tx, page_id)?;
+            let mut all = before.as_array().cloned().unwrap_or_default();
+            all.extend(blocks);
+            save_doc(&tx, &page, &Value::Array(all), Some(&before))?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok((
+                format!("已向页面 [{page_id}] 追加 {appended} 个块，改前内容已存版本快照。"),
+                json!({ "pageId": page_id, "appended": appended }),
+            ))
+        }
+
+        "update_block" => {
+            let page_id = arg_str(args, "pageId").ok_or("缺少 pageId")?;
+            let block_id = arg_str(args, "blockId").ok_or("缺少 blockId")?;
+            let markdown = args
+                .get("markdown")
+                .and_then(|v| v.as_str())
+                .filter(|m| !m.trim().is_empty())
+                .ok_or("缺少 markdown")?;
+            let page = get_page(conn, page_id)?;
+            let replacement = markdown_blocks(conn, &workspace_id, markdown)?;
+            if replacement.is_empty() {
+                return Err("markdown 没有可替换的内容".to_string());
+            }
+            let replaced_with = replacement.len();
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let before = doc_content(&tx, page_id)?;
+            let mut next = before.as_array().cloned().unwrap_or_default();
+            if !replace_block(&mut next, block_id, &replacement) {
+                return Err(format!(
+                    "页面里找不到块 {block_id}（先 get_page 看 blocks 里的 id）"
+                ));
+            }
+            save_doc(&tx, &page, &Value::Array(next), Some(&before))?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok((
+                format!("已替换页面 [{page_id}] 的块 {block_id}，改前内容已存版本快照。"),
+                json!({ "pageId": page_id, "blockId": block_id, "replacedWith": replaced_with }),
+            ))
+        }
+
+        "create_database_row" => {
+            let db_page = if let Some(id) = arg_str(args, "databaseId") {
+                get_page(conn, id)?
+            } else if let Some(name) = arg_str(args, "name") {
+                let found: Option<PageMeta> = conn
+                    .query_row(
+                        "SELECT * FROM pages WHERE workspace_id = ?1
+                         AND kind = 'database' AND deleted_at IS NULL AND title = ?2
+                         ORDER BY created_at LIMIT 1",
+                        params![workspace_id, name],
+                        row_to_page,
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                found.ok_or_else(|| format!("找不到名为「{name}」的数据库"))?
+            } else {
+                return Err("需要 databaseId 或 name".to_string());
+            };
+            if db_page.kind != "database" {
+                return Err("该页面不是数据库页".to_string());
+            }
+            let def_json: Option<String> = conn
+                .query_row(
+                    "SELECT def_json FROM databases WHERE page_id = ?1",
+                    params![db_page.id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let def: Value = def_json
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .ok_or("数据库定义不存在")?;
+            let properties = def
+                .get("properties")
+                .and_then(|p| p.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let values = convert_row_values(&properties, args.get("values"))?;
+            let markdown = args.get("markdown").and_then(|v| v.as_str()).unwrap_or("");
+            let (_, by_title) = title_maps(conn, &workspace_id)?;
+            let parsed = parse_markdown(markdown, &by_title);
+            let title = arg_str(args, "title")
+                .map(|s| s.to_string())
+                .or(parsed.title)
+                .unwrap_or_default();
+            let max_order: Option<f64> = conn
+                .query_row(
+                    "SELECT MAX(sort_order) FROM row_values WHERE database_id = ?1",
+                    params![db_page.id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let now = now_ms();
+            let page = PageMeta {
+                id: uuid::Uuid::new_v4().to_string(),
+                workspace_id: workspace_id.clone(),
+                parent_id: None,
+                kind: "row".to_string(),
+                database_id: Some(db_page.id.clone()),
+                title: title.clone(),
+                icon: None,
+                cover: None,
+                tags: Vec::new(),
+                source_url: None,
+                snapshot_attachment_id: None,
+                pdf_attachment_id: None,
+                pdf_page_count: None,
+                sort_order: 0.0,
+                created_at: now,
+                updated_at: now,
+                deleted_at: None,
+            };
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO pages (id, workspace_id, parent_id, kind, database_id, title,
+                                    icon, cover, tags_json, sort_order, created_at,
+                                    updated_at, deleted_at)
+                 VALUES (?1, ?2, NULL, 'row', ?3, ?4, NULL, NULL, '[]', 0, ?5, ?5, NULL)",
+                params![page.id, page.workspace_id, db_page.id, page.title, now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO row_values (row_page_id, database_id, values_json, sort_order)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    page.id,
+                    db_page.id,
+                    values.to_string(),
+                    max_order.map(|m| m + 1.0).unwrap_or(0.0)
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let content = Value::Array(parsed.blocks);
+            if !content.as_array().map(|a| a.is_empty()).unwrap_or(true) {
+                save_doc(&tx, &page, &content, Some(&content))?;
+            } else {
+                index_page(&tx, &page.id, &page.title, None, &content)?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok((
+                format!(
+                    "已在数据库「{}」新建行 [{}] {}。",
+                    if db_page.title.is_empty() { "无标题".to_string() } else { db_page.title.clone() },
+                    page.id,
+                    if title.is_empty() { "无标题".to_string() } else { title }
+                ),
+                json!({
+                    "database": { "id": db_page.id, "title": db_page.title },
+                    "row": { "id": page.id, "title": page.title },
+                    "values": args.get("values").cloned().unwrap_or_else(|| json!({})),
                 }),
             ))
         }

@@ -22,6 +22,10 @@ interface ApiKeyRow {
   id: string; name: string; prefix: string; scope: string;
   workspaceId: string | null; lastUsedAt: number | null; revoked: boolean; createdAt: number;
 }
+interface McpAuditEntry {
+  id: string; userEmail: string; keyName: string | null; keyPrefix: string | null;
+  tool: string; status: string; detail: string; createdAt: number;
+}
 interface AdminUser {
   id: string; email: string; name: string; isAdmin: boolean;
   disabled: boolean; createdAt: number; workspaces: number;
@@ -58,6 +62,7 @@ export default function SettingsPanel(props: {
   const [curPassword, setCurPassword] = useState("");
   const [nextPassword, setNextPassword] = useState("");
   const [users, setUsers] = useState<AdminUser[] | null>(null);
+  const [mcpAudit, setMcpAudit] = useState<McpAuditEntry[]>([]);
   const [regOpen, setRegOpen] = useState<boolean | null>(null);
   const [trashDays, setTrashDays] = useState(() => getTrashRetentionDays());
   const [storageInfo, setStorageInfo] = useState<string>("读取中…");
@@ -124,6 +129,10 @@ export default function SettingsPanel(props: {
       );
       setRegOpen(s.registrationOpen);
       setServerTrashDays(s.trashRetentionDays);
+      const audit = await api.call<{ entries: McpAuditEntry[] }>(
+        "GET", "/api/admin/mcp-audit?limit=50",
+      ).catch(() => ({ entries: [] as McpAuditEntry[] }));
+      setMcpAudit(audit.entries);
     } catch (e) {
       // 403 = 非管理员，隐藏管理员页签是预期；其余错误要出声
       if ((e as { status?: number }).status !== 403)
@@ -408,7 +417,9 @@ export default function SettingsPanel(props: {
             <p className="share-hint">
               让外部 AI（Claude Code、Cursor、Muse 等）通过 MCP
               搜索、读取和写入你的知识库。工具：search_pages、get_page、
-              create_page、update_page、list_pages、get_backlinks、query_database。
+              create_page、update_page、append_blocks、update_block、
+              create_database_row、list_pages、get_backlinks、query_database。
+              每次调用记审计日志，实例管理员在「管理员」页签可见。
               所有写入进版本历史，改坏了能回滚；权限与页面级权限一致，
               私有页对无权 Key 不可见。集成全档开放，不锁付费墙。
             </p>
@@ -513,6 +524,20 @@ export default function SettingsPanel(props: {
           <div>
             <p className="share-hint">
               用 Bearer Key 调用开放接口（页面读写/搜索），scope 分只读/读写，可限定工作区。明文只显示一次。
+              {api && (
+                <>
+                  {" "}接口文档（OpenAPI）：
+                  <a
+                    href={`${api.currentSession.baseUrl.replace(/\/+$/, "")}/api/openapi.json`}
+                    target="_blank"
+                    rel="noreferrer"
+                    data-testid="openapi-link"
+                  >
+                    /api/openapi.json
+                  </a>
+                  ，可导入 Postman / Apifox 等工具。
+                </>
+              )}
             </p>
             <div className="invite-row">
               <input placeholder="Key 名称，如：脚本备份" value={keyName}
@@ -627,6 +652,34 @@ export default function SettingsPanel(props: {
                   )}
                 </div>
               ))}
+            </div>
+            <div className="share-label-row">
+              <span className="share-label">MCP 审计日志</span>
+            </div>
+            <p className="share-hint">
+              远程 MCP 每次工具调用记一行（调用者 / API Key / 工具 / 结果 / 时间），
+              只记元数据不记正文。最近 50 条：
+            </p>
+            <div className="member-list" data-testid="mcp-audit-list">
+              {mcpAudit.map((e) => (
+                <div className="member-row" key={e.id}>
+                  <span className="member-meta">
+                    <span className="member-name">
+                      {e.tool} · {e.status === "ok" ? "成功" : "失败"}
+                    </span>
+                    <span className="member-email">
+                      {e.userEmail}
+                      {e.keyName ? ` · Key「${e.keyName}」` : ""}
+                      {e.keyPrefix ? ` ${e.keyPrefix}…` : ""}
+                      {" · "}{new Date(e.createdAt).toLocaleString()}
+                      {e.detail ? ` · ${e.detail}` : ""}
+                    </span>
+                  </span>
+                </div>
+              ))}
+              {mcpAudit.length === 0 && (
+                <p className="share-hint">还没有 MCP 调用记录。</p>
+              )}
             </div>
           </div>
         )}

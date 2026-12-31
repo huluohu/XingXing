@@ -8,6 +8,10 @@ export interface ExportOptions {
   pageTitle: (pageId: string) => string | null;
   /** 图片 URL 改写（工作区 ZIP 导出时把 data: 图抽成附件文件）；不传则原样。 */
   imageUrl?: (url: string) => string;
+  /** 公式渲染（PDF 打印导出传 KaTeX MathML 渲染器）；不传则保留 $$ 原文。 */
+  renderMath?: (tex: string, display: boolean) => string | null;
+  /** 打印/PDF 模式：加 @page 与分页控制样式。 */
+  print?: boolean;
 }
 
 type Block = {
@@ -105,8 +109,11 @@ function inlineHtml(content: unknown, opts: ExportOptions, depth = 0): string {
         ? `<span class="page-link">📄 ${escHtml(title)}</span>`
         : `<span class="page-link dead">已删除页面</span>`;
     } else if (o.type === "mathInline") {
-      const tex = (o.props as Record<string, unknown> | undefined)?.tex;
-      out += `<span class="math-inline">$${escHtml(String(tex ?? ""))}$</span>`;
+      const tex = String((o.props as Record<string, unknown> | undefined)?.tex ?? "");
+      const rendered = opts.renderMath?.(tex, false);
+      out += rendered
+        ? `<span class="math-inline">${rendered}</span>`
+        : `<span class="math-inline">$${escHtml(tex)}$</span>`;
     } else if (o.type === "link") {
       const href = safeHref(o.href);
       out += href
@@ -314,9 +321,14 @@ function blocksHtml(blocks: Block[], opts: ExportOptions, nest = 0): string {
       case "codeBlock":
         out += `<pre><code>${escHtml(inlineMd(block.content, opts))}</code></pre>\n`;
         break;
-      case "mathBlock":
-        out += `<div class="math-block">$$${escHtml(String(props.tex ?? ""))}$$</div>\n`;
+      case "mathBlock": {
+        const tex = String(props.tex ?? "");
+        const rendered = opts.renderMath?.(tex, true);
+        out += rendered
+          ? `<div class="math-block">${rendered}</div>\n`
+          : `<div class="math-block">$$${escHtml(tex)}$$</div>\n`;
         break;
+      }
       case "mermaidBlock":
         out += `<pre><code class="language-mermaid">${escHtml(String(props.code ?? ""))}</code></pre>\n`;
         break;
@@ -375,6 +387,21 @@ img{max-width:100%;border-radius:8px}figure{margin:1em 0}figcaption{color:rgba(5
 li.check{list-style:none;margin-left:-1.2em}hr{border:none;border-top:1px solid rgba(55,53,47,.12)}
 `.trim();
 
+const PRINT_STYLE = `
+@page{size:A4;margin:18mm 16mm}
+@media print{
+  body{max-width:none;margin:0;padding:0;font-size:11pt}
+  h1,h2,h3{break-after:avoid}
+  table,pre,figure,blockquote,.math-block{break-inside:avoid}
+  tr{break-inside:avoid}
+  img{max-height:240mm}
+  a{color:inherit;text-decoration:none}
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+.math-block{text-align:center;margin:1em 0;overflow-x:auto}
+.math-inline math{font-size:1em}
+`.trim();
+
 /** 单页导出独立 HTML（内联样式，离线可看）。 */
 export function pageToHtml(
   title: string,
@@ -384,7 +411,7 @@ export function pageToHtml(
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escHtml(title || "无标题")}</title><style>${HTML_STYLE}</style></head>
+<title>${escHtml(title || "无标题")}</title><style>${HTML_STYLE}${opts.print ? "\n" + PRINT_STYLE : ""}</style></head>
 <body>
 <h1>${escHtml(title || "无标题")}</h1>
 ${blocksHtml(asBlocks(content), opts)}</body>

@@ -64,6 +64,9 @@ Claude Code 也可一条命令添加：
 | `update_page` | 改页：`mode: "append"` 文末追加 / `"replace"` 整页替换，可选 `title` 改名 |
 | `get_backlinks` | 谁引用了本页（双链来源与片段） |
 | `query_database` | 查数据库行：`databaseId` 或 `name`（数据库标题）定位，单选/多选已解析为选项名 |
+| `append_blocks` | 文末追加块：`pageId` + `markdown` |
+| `update_block` | 按 `blockId` 改单块（id 来自 `get_page` 结构化结果的 `blocks`） |
+| `create_database_row` | 给数据库加行：`databaseId`/`name` + `title` + `values`（按属性名，单选填选项名）+ 可选 `markdown` 行页正文 |
 
 远程连接时各工具可传 `workspaceId`；Key 已限定工作区时传别的会被拒绝，
 不传则用 Key 限定或账号默认工作区。

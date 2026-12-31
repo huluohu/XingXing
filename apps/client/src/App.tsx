@@ -1509,6 +1509,24 @@ function MainApp() {
     showToast(`已导出「${selected.title || "无标题"}.${format}」`);
   };
 
+  const doExportPdf = async () => {
+    if (!selected) return;
+    // 同步开窗保住用户手势，await 后再 open 会被弹窗拦截
+    const win = window.open("", "_blank");
+    await flushDoc();
+    try {
+      const { exportPagePdf } = await import("./io/pdf");
+      const result = await exportPagePdf(storage, selected, pages, win);
+      showToast(
+        result === "print"
+          ? "已打开打印窗口，在打印对话框选「另存为 PDF」"
+          : "弹窗被拦截，已下载打印 HTML，打开后打印另存为 PDF",
+      );
+    } catch (e) {
+      showToast(humanizeError(e, "PDF 导出失败"));
+    }
+  };
+
   const doExportWorkspace = async () => {
     if (!workspace) return;
     await flushDoc();
@@ -1546,6 +1564,8 @@ function MainApp() {
     } catch (err) {
       setImportOpen(false);
       setImportReport({
+        source: null,
+        attachments: 0,
         createdPages: 0,
         createdDatabases: 0,
         createdRows: 0,
@@ -3310,6 +3330,15 @@ function MainApp() {
             <FileDown size={15} /> 导出 HTML
           </button>
           <button
+            data-testid="export-pdf"
+            onClick={() => {
+              setTopMenu(null);
+              void doExportPdf();
+            }}
+          >
+            <FileDown size={15} /> 导出 PDF
+          </button>
+          <button
             onClick={() => {
               setTopMenu(null);
               setSaveTplName(selected.title || "");
@@ -3418,6 +3447,26 @@ function MainApp() {
                   <small>ZIP 内的 MD 建页、CSV 建数据库</small>
                 </span>
               </button>
+              <button
+                data-testid="import-yuque"
+                onClick={() => importZipRef.current?.click()}
+              >
+                <Download size={18} strokeWidth={1.8} />
+                <span>
+                  <strong>语雀导出包</strong>
+                  <small>知识库导出 ZIP（Markdown + 附件），按目录建页面树</small>
+                </span>
+              </button>
+              <button
+                data-testid="import-siyuan"
+                onClick={() => importZipRef.current?.click()}
+              >
+                <Download size={18} strokeWidth={1.8} />
+                <span>
+                  <strong>思源导出包</strong>
+                  <small>.sy.zip 或 Markdown 包，文档父子关系与附件一并导入</small>
+                </span>
+              </button>
             </div>
             <div className="modal-actions">
               <button className="ghost-btn" onClick={() => setImportOpen(false)}>
@@ -3453,7 +3502,7 @@ function MainApp() {
               type="file"
               accept=".zip,application/zip"
               hidden
-              aria-label="选择 Notion 导出包"
+              aria-label="选择导出包 ZIP（Notion / 语雀 / 思源）"
               onChange={(e) => {
                 void onImportFiles([...(e.target.files ?? [])], "zip");
                 e.target.value = "";
@@ -3467,7 +3516,7 @@ function MainApp() {
       {importReport && (
         <div className="modal-backdrop" onClick={() => setImportReport(null)}>
           <div className="modal report-modal" onClick={(e) => e.stopPropagation()}>
-            <h3>导入完成</h3>
+            <h3>导入完成{importReport.source ? `（${importReport.source}）` : ""}</h3>
             <div className="report-stats">
               <span>
                 <strong>{importReport.createdPages}</strong> 页
@@ -3477,6 +3526,9 @@ function MainApp() {
               </span>
               <span>
                 <strong>{importReport.createdRows}</strong> 行
+              </span>
+              <span>
+                <strong>{importReport.attachments}</strong> 附件
               </span>
               <span>
                 <strong>{importReport.failed.length}</strong> 失败
