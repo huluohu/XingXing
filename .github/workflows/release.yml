@@ -192,9 +192,9 @@ jobs:
           VER="${TAG#v}"
           found=0
           while IFS= read -r apk; do
-            case "$(basename "$apk")" in
-              *arm64-v8a*release*.apk) cp "$apk" "dist-apk/xingxing_${VER}_arm64-v8a.apk"; found=$((found+1)) ;;
-              *x86_64*release*.apk)    cp "$apk" "dist-apk/xingxing_${VER}_x86_64.apk";    found=$((found+1)) ;;
+            case "$apk" in
+              */arm64/release/*.apk|*arm64-v8a*release*.apk) cp "$apk" "dist-apk/xingxing_${VER}_arm64-v8a.apk"; found=$((found+1)) ;;
+              */x86_64/release/*.apk|*x86_64*release*.apk)    cp "$apk" "dist-apk/xingxing_${VER}_x86_64.apk";    found=$((found+1)) ;;
               *) echo "::warning::跳过非目标 APK: $apk" ;;
             esac
           done <<EOF
