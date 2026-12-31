@@ -32,6 +32,7 @@ import {
 import {
   loadLocalStorageSettings,
   localVectorStats,
+  withTimeout,
   type LocalStorageOps,
   type StorageCleanupOptions,
   type StorageCleanupResult,
@@ -359,12 +360,20 @@ export class TauriStorage implements Storage, LocalStorageOps, AttachmentRecordS
   /* ---------- 存储管理（性能专项第2段C，桌面 SQLite + 本机向量 IDB） ---------- */
   async storageStats(workspaceId: string): Promise<StorageStats> {
     const [stats, vectors, estimate] = await Promise.all([
-      invoke<Omit<StorageStats, "settings" | "estimateUsage" | "estimateQuota">>(
-        "storage_stats",
-        { workspaceId },
+      withTimeout(
+        invoke<Omit<StorageStats, "settings" | "estimateUsage" | "estimateQuota">>(
+          "storage_stats",
+          { workspaceId },
+        ),
+        30000,
+        "盘点本地数据库",
       ),
       localVectorStats(),
-      navigator.storage?.estimate?.().catch(() => null) ?? Promise.resolve(null),
+      withTimeout(
+        navigator.storage?.estimate?.().catch(() => null) ?? Promise.resolve(null),
+        2000,
+        "读取浏览器存储估算",
+      ).catch(() => null),
     ]);
     const categories = stats.categories.map((c) =>
       c.key === "embeddings"

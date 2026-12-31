@@ -81,6 +81,12 @@ import { useAiConfig } from "./ai/config";
 const ragHooks = () => import("./ai/rag");
 import InviteAccept from "./components/InviteAccept";
 import { TauriStorage, isTauri } from "./storage/tauri";
+import {
+  confirmDefaultDataLocation,
+  getDataLocation,
+  type DataLocation,
+} from "./storage/datalocation";
+import { FirstRunDataLocationDialog } from "./components/DataLocation";
 import PageTree, { buildTree } from "./components/PageTree";
 import type { MobileEditorApi } from "./components/EditorPane";
 const EditorPane = lazy(() => import("./components/EditorPane"));
@@ -390,6 +396,8 @@ function MainApp() {
   const [clipInitialUrl, setClipInitialUrl] = useState("");
   const [snapshotView, setSnapshotView] = useState<{ title: string; html: string } | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
+  const [firstRunLocation, setFirstRunLocation] = useState<DataLocation | null>(null);
+  const firstRunResolve = useRef<(() => void) | null>(null);
   const [diaryOpen, setDiaryOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -1005,6 +1013,23 @@ function MainApp() {
     (async () => {
       await storage.init();
       let ws = await storage.getWorkspace();
+      // 首次使用（桌面、尚无工作区、未选过数据位置）：先让用户选
+      // 数据存放目录再建工作区；老用户已有数据则静默标记不打扰。
+      if (isTauri() && !linkedStorage) {
+        const loc = await getDataLocation().catch(() => null);
+        if (loc && !loc.chosen && !loc.mobile) {
+          if (ws) {
+            void confirmDefaultDataLocation().catch(() => {});
+          } else {
+            await new Promise<void>((resolve) => {
+              firstRunResolve.current = resolve;
+              setFirstRunLocation(loc);
+            });
+            setFirstRunLocation(null);
+          }
+        }
+        if (loc?.warning) showToast(loc.warning);
+      }
       if (!ws) ws = await storage.createWorkspace("我的知识库");
       setWorkspace(ws);
       let list = await storage.listPages(ws.id);
@@ -3434,6 +3459,12 @@ function MainApp() {
             />
           </div>
         </div>
+      )}
+      {firstRunLocation && (
+        <FirstRunDataLocationDialog
+          location={firstRunLocation}
+          onDone={() => firstRunResolve.current?.()}
+        />
       )}
       {quickOpen && (
         <Suspense fallback={null}>

@@ -23,10 +23,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let conn = storage::open_db(app.handle())
+            let info = storage::resolve_data_dir(app.handle())
                 .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
-            app.manage(DbState(Mutex::new(conn)));
+            let conn = storage::open_db(&info)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            app.manage(DbState(Mutex::new(conn), info));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -75,6 +78,10 @@ pub fn run() {
             storage::delete_board_elements,
             storage::storage_stats,
             storage::storage_cleanup,
+            storage::get_data_location,
+            storage::confirm_default_data_location,
+            storage::set_data_location,
+            storage::restart_app,
             mcp_client::mcp_stdio,
         ])
         .run(tauri::generate_context!())

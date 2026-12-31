@@ -3950,6 +3950,7 @@ td.db-cell .db-checkbox {
   border: 1px solid var(--xx-border-strong); border-radius: 8px;
   background: var(--xx-bg); color: var(--xx-ink); font-size: 13px;
 }
+.ghost-btn, .primary-btn { white-space: nowrap; flex: none; }
 .ghost-btn.small, .primary-btn.small { height: 34px; padding: 0 12px; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; }
 .primary-btn {
   background: var(--xx-cinnabar); color: #fff; border: none;
@@ -5621,12 +5622,15 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   margin-top: 14px;
 }
 .quick-hint {
   font-size: 12.5px;
   color: var(--xx-ink-faint);
+  flex: 1 1 150px;
+  min-width: 0;
 }
 .quick-actions {
   display: inline-flex;
@@ -6640,10 +6644,12 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
 }
 .diary-recent-row:hover { background: var(--xx-hover); }
 .diary-recent-tags { color: var(--xx-ink-faint); font-size: 12.5px; }
-.quick-target { display: inline-flex; gap: 2px; margin-right: auto; }
+.quick-target { display: inline-flex; gap: 2px; margin-right: auto; flex: none; }
 .quick-target-btn {
   height: 26px;
   padding: 0 10px;
+  white-space: nowrap;
+  flex: none;
   border: 1px solid var(--xx-border-strong);
   border-radius: 999px;
   background: transparent;
@@ -7034,4 +7040,60 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   .imghost-grid { grid-template-columns: 1fr; }
   .imghost-card { flex-wrap: wrap; }
   .imghost-card-actions { width: 100%; justify-content: flex-start; }
+}
+
+/* 本地数据位置（首次选择/设置迁移）：长路径可断行，按钮不挤压 */
+.data-location-path { word-break: break-all; }
+.modal-actions { flex-wrap: wrap; }
+
+/* 全界面巡检修复（2026-12-31，119 张三视口截图逐项） */
+/* #1 窄窗右栏改覆盖式抽屉，主区不再被压到 180px 竖排 */
+@media (max-width: 1100px) {
+  .app.rail-open,
+  .app.sidebar-collapsed.rail-open,
+  .app.rail-open.comments-open,
+  .app.sidebar-collapsed.rail-open.comments-open {
+    grid-template-columns: var(--xx-sidebar-w) minmax(0, 1fr) var(--xx-rail-w);
+  }
+  .app.sidebar-collapsed.rail-open,
+  .app.sidebar-collapsed.rail-open.comments-open {
+    grid-template-columns: 0 minmax(0, 1fr) var(--xx-rail-w);
+  }
+  .app.rail-open .side-panel {
+    position: fixed;
+    top: 0; bottom: 0;
+    right: var(--xx-rail-w);
+    width: min(320px, 86vw);
+    z-index: 55;
+    box-shadow: var(--xx-shadow-modal);
+  }
+}
+.topbar { overflow: hidden; }
+.topbar-actions { flex: none; }
+.prop-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crumb { min-width: 0; }
+.crumb > span:not(.crumb-icon) { overflow: hidden; text-overflow: ellipsis; }
+/* #3 数据库工具条换行，视图页签不再被工具钮挤出 */
+.db-toolbar { flex-wrap: wrap; }
+.db-view-tabs { flex: 1 1 240px; }
+@media (max-width: 720px) {
+  .db-toolbar-spacer { display: none; }
+  .db-view-tabs { flex-basis: 100%; }
+}
+/* #4 设置页签横滚边缘渐隐提示还有更多 */
+.settings-tabs {
+  mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+}
+/* #6 白板工具条窄宽换行，不横滚藏工具 */
+.wb-toolbar { flex-wrap: wrap; justify-content: center; overflow: visible; width: max-content; }
+.pdf-toolbar > * { min-width: 0; }
+@media (max-width: 720px) {
+  /* #5 移动端标题控件常显可达，分享入口保留 */
+  .title-controls { display: flex; opacity: 1; flex-wrap: wrap; height: auto; }
+  .topbar .text-btn { display: inline-flex; }
+  .crumb { max-width: 96px; }
+  /* #7 评论抽屉不盖顶栏操作区 */
+  .app.comments-open .side-panel { top: 52px; }
+  /* #10 主页末行不被底栏遮 */
+  .home-recent { margin-bottom: calc(var(--xx-mobile-nav-h) + 16px); }
 }

@@ -135,28 +135,58 @@ export function estimateRecordBytes(v: unknown): number {
   return 8;
 }
 
+/** 给可能永不 settle 的平台 API（WKWebView 的 IndexedDB /
+ * navigator.storage 等）套超时：超时按失败处理，绝不无限等。
+ * 2026-12-31 真机：存储盘点卡在「正在盘点…」即此类无超时等待。 */
+export function withTimeout<T>(
+  p: Promise<T>,
+  ms: number,
+  label: string,
+): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error(`${label}超时（${Math.round(ms / 1000)} 秒）`)), ms),
+    ),
+  ]);
+}
+
 /** 本机向量库（xingxing-rag 独立 IDB）占用估算；库不存在返回零，
- * 不为盘点而新建空库。 */
+ * 不为盘点而新建空库。每步带超时+onblocked，盘点不被它拖死。 */
 export async function localVectorStats(): Promise<{ count: number; bytes: number }> {
   try {
-    const dbs = await indexedDB.databases?.();
+    const dbs = await withTimeout(
+      indexedDB.databases?.() ?? Promise.resolve(undefined),
+      3000,
+      "读取本机数据库列表",
+    ).catch(() => undefined);
     if (dbs && !dbs.some((d) => d.name === "xingxing-rag")) {
       return { count: 0, bytes: 0 };
     }
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("xingxing-rag");
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
+    if (!dbs) return { count: 0, bytes: 0 };
+    const db = await withTimeout(
+      new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open("xingxing-rag");
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+        req.onblocked = () => reject(new Error("向量库被其他连接占用"));
+      }),
+      3000,
+      "打开向量库",
+    );
     let count = 0;
     let bytes = 0;
     for (const name of ["chunks", "page_meta"]) {
       if (!db.objectStoreNames.contains(name)) continue;
-      const all = await new Promise<unknown[]>((resolve, reject) => {
-        const req = db.transaction(name).objectStore(name).getAll();
-        req.onsuccess = () => resolve(req.result as unknown[]);
-        req.onerror = () => reject(req.error);
-      });
+      const all = await withTimeout(
+        new Promise<unknown[]>((resolve, reject) => {
+          const req = db.transaction(name).objectStore(name).getAll();
+          req.onsuccess = () => resolve(req.result as unknown[]);
+          req.onerror = () => reject(req.error);
+        }),
+        10000,
+        "读取向量库",
+      );
       if (name === "chunks") count = all.length;
       bytes += estimateRecordBytes(all);
     }

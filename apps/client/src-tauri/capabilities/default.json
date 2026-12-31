@@ -22,7 +22,8 @@
           "url": "https://github.com/huluohu/XingXing/*"
         }
       ]
-    }
+    },
+    "dialog:allow-open"
   ],
   "windows": [
     "main"

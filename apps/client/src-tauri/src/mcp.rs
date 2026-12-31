@@ -171,9 +171,33 @@ fn default_db_path() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
     };
-    base.unwrap_or_else(|| PathBuf::from("."))
+    let default = base
+        .unwrap_or_else(|| PathBuf::from("."))
         .join("app.xingxing")
-        .join("xingxing.db")
+        .join("xingxing.db");
+    // 用户在设置里改过本地数据位置时，配置在 app_config_dir 下
+    // data-location.json（mac/win 与 app_data 同基目录，Linux 为
+    // XDG_CONFIG_HOME 或 ~/.config），MCP 必须跟随同一份数据。
+    let config_base = if cfg!(target_os = "linux") {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .map(|b| b.join("app.xingxing"))
+    } else {
+        default.parent().map(|p| p.to_path_buf())
+    };
+    if let Some(dir) = config_base {
+        if let Ok(text) = std::fs::read_to_string(dir.join("data-location.json")) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(custom) = v.get("dataDir").and_then(|d| d.as_str()) {
+                    if !custom.trim().is_empty() {
+                        return PathBuf::from(custom).join("xingxing.db");
+                    }
+                }
+            }
+        }
+    }
+    default
 }
 
 fn resolve_db_path(args: &[String]) -> PathBuf {

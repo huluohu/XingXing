@@ -52,6 +52,7 @@ import {
   estimateRecordBytes,
   loadLocalStorageSettings,
   localVectorStats,
+  withTimeout,
   type LocalStorageOps,
   type StorageCleanupOptions,
   type StorageCleanupResult,
@@ -1753,7 +1754,11 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       getAll<PdfAnnotation>("pdf_annotations"),
       getAll<LinkRecord>("page_links"),
       localVectorStats(),
-      navigator.storage?.estimate?.().catch(() => null) ?? Promise.resolve(null),
+      withTimeout(
+        navigator.storage?.estimate?.().catch(() => null) ?? Promise.resolve(null),
+        2000,
+        "读取浏览器存储估算",
+      ).catch(() => null),
     ]);
     const inv = await this.attachmentInventoryLocal({
       pages, docs, versions, templates, board, rowValues,

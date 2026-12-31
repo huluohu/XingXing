@@ -4,11 +4,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Database, HardDrive, RefreshCw, Trash2 } from "lucide-react";
 import type { ApiStorage } from "../storage/api";
+import { DataLocationSection } from "./DataLocation";
 import {
   clearLocalVectorIndex,
   formatBytes,
   hasLocalStorageOps,
   saveLocalStorageSettings,
+  withTimeout,
   type AttachmentMigrationJob,
   type StorageCleanupOptions,
   type StorageCleanupResult,
@@ -46,16 +48,23 @@ export default function StoragePane(props: {
   });
   const [snapRetDays, setSnapRetDays] = useState(90);
 
+  const [loadSeconds, setLoadSeconds] = useState(0);
   const load = useCallback(async () => {
     setError("");
+    setLoadSeconds(0);
+    const ticker = setInterval(() => setLoadSeconds((v) => v + 1), 1000);
     try {
-      const s = api
-        ? (await api.call<{ storage: StorageStats }>(
-            "GET", `/api/workspaces/${workspaceId}/storage`,
-          )).storage
-        : local
-          ? await local.storageStats(workspaceId)
-          : null;
+      const s = await withTimeout(
+        api
+          ? api.call<{ storage: StorageStats }>(
+              "GET", `/api/workspaces/${workspaceId}/storage`,
+            ).then((r) => r.storage)
+          : local
+            ? local.storageStats(workspaceId)
+            : Promise.resolve(null),
+        35000,
+        "盘点存储占用",
+      );
       if (!s) throw new Error("当前模式不支持存储盘点");
       setStats(s);
       setSettings(s.settings);
@@ -66,7 +75,9 @@ export default function StoragePane(props: {
       const status = (e as { status?: number }).status;
       setError(status === 403
         ? "需要工作区管理员权限才能查看与清理存储。"
-        : (e as Error).message);
+        : `盘点失败：${(e as Error).message}。数据不受影响，可重试。`);
+    } finally {
+      clearInterval(ticker);
     }
   }, [api, local, workspaceId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void load(); }, [load]);
@@ -250,6 +261,7 @@ export default function StoragePane(props: {
   if (error) {
     return (
       <div data-testid="storage-pane">
+        {!api && <DataLocationSection toast={props.toast} />}
         <p className="share-hint">{error}</p>
         <button className="ghost-btn small" onClick={() => void load()}>
           <RefreshCw size={14} /> 重试
@@ -260,7 +272,11 @@ export default function StoragePane(props: {
   if (!stats) {
     return (
       <div data-testid="storage-pane">
-        <p className="share-hint">正在盘点存储占用…</p>
+        {!api && <DataLocationSection toast={props.toast} />}
+        <p className="share-hint" data-testid="storage-loading">
+          正在盘点存储占用…{loadSeconds > 0 ? `（已等待 ${loadSeconds} 秒）` : ""}
+          {loadSeconds >= 8 ? " 数据量大时需要更久，超过 35 秒会自动报错可重试。" : ""}
+        </p>
       </div>
     );
   }
@@ -268,6 +284,7 @@ export default function StoragePane(props: {
   const maxBytes = Math.max(1, ...stats.categories.map((c) => c.bytes));
   return (
     <div data-testid="storage-pane">
+      {!api && <DataLocationSection toast={props.toast} />}
       <div className="storage-total">
         <HardDrive size={16} />
         <span>总占用 {formatBytes(stats.totalBytes)}</span>

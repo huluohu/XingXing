@@ -21,15 +21,225 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 
-pub struct DbState(pub Mutex<Connection>);
+pub struct DbState(pub Mutex<Connection>, pub DataDirInfo);
 
-/// 打开数据库并跑迁移。路径运行时解析，禁止持久化绝对路径。
-pub fn open_db(app: &AppHandle) -> Result<Connection, String> {
-    let dir: PathBuf = app
+/// 本地数据目录信息（启动时解析，设置页展示/更改）。
+#[derive(Clone)]
+pub struct DataDirInfo {
+    pub current_dir: PathBuf,
+    pub default_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub chosen: bool,
+    pub warning: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct DataLocationConfig {
+    data_dir: Option<String>,
+    chosen: bool,
+}
+
+fn read_location_config(path: &PathBuf) -> DataLocationConfig {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_location_config(path: &PathBuf, cfg: &DataLocationConfig) -> CmdResult<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(cfg).unwrap_or_default())
+        .map_err(|e| format!("写入数据位置配置失败：{e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("保存数据位置配置失败：{e}"))
+}
+
+/// 解析数据目录：配置文件在 app_config_dir（不在数据目录内，避免鸡生蛋）；
+/// 自定义目录不可用时回退默认并带 warning，绝不静默分裂数据无提示。
+pub fn resolve_data_dir(app: &AppHandle) -> Result<DataDirInfo, String> {
+    let default_dir: PathBuf = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("app_data_dir: {e}"))?;
-    open_db_at(&dir.join("xingxing.db"))
+    let config_dir: PathBuf = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("app_config_dir: {e}"))?;
+    let config_path = config_dir.join("data-location.json");
+    let cfg = read_location_config(&config_path);
+    let mut warning = None;
+    let current_dir = match &cfg.data_dir {
+        Some(dir) if !dir.trim().is_empty() => {
+            let p = PathBuf::from(dir);
+            match std::fs::create_dir_all(&p) {
+                Ok(()) => p,
+                Err(e) => {
+                    warning = Some(format!(
+                        "自定义数据目录 {dir} 不可用（{e}），本次已回退默认位置，请在设置里重新选择。"
+                    ));
+                    default_dir.clone()
+                }
+            }
+        }
+        _ => default_dir.clone(),
+    };
+    Ok(DataDirInfo {
+        current_dir,
+        default_dir,
+        config_path,
+        // 移动端沙盒目录由系统管理，不弹选择、不允许改
+        chosen: cfg.chosen || cfg!(mobile),
+        warning,
+    })
+}
+
+/// 打开数据库并跑迁移。附件字节也在库内，迁移只需搬 xingxing.db。
+pub fn open_db(info: &DataDirInfo) -> Result<Connection, String> {
+    std::fs::create_dir_all(&info.current_dir)
+        .map_err(|e| format!("创建数据目录失败：{e}"))?;
+    open_db_at(&info.current_dir.join("xingxing.db"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataLocationOut {
+    pub current_dir: String,
+    pub default_dir: String,
+    pub db_path: String,
+    pub db_size_bytes: i64,
+    pub is_custom: bool,
+    pub chosen: bool,
+    pub mobile: bool,
+    pub default_db_exists: bool,
+    pub warning: Option<String>,
+}
+
+#[tauri::command]
+pub fn get_data_location(state: State<'_, DbState>) -> DataLocationOut {
+    let info = &state.1;
+    let db_path = info.current_dir.join("xingxing.db");
+    DataLocationOut {
+        db_size_bytes: std::fs::metadata(&db_path).map(|m| m.len() as i64).unwrap_or(0),
+        current_dir: info.current_dir.to_string_lossy().into_owned(),
+        default_dir: info.default_dir.to_string_lossy().into_owned(),
+        db_path: db_path.to_string_lossy().into_owned(),
+        is_custom: info.current_dir != info.default_dir,
+        chosen: info.chosen,
+        mobile: cfg!(mobile),
+        default_db_exists: info.default_dir.join("xingxing.db").exists(),
+        warning: info.warning.clone(),
+    }
+}
+
+/// 首次使用确认用默认位置（或老用户升级静默标记），之后不再弹选择。
+#[tauri::command]
+pub fn confirm_default_data_location(state: State<'_, DbState>) -> CmdResult<()> {
+    let info = &state.1;
+    let mut cfg = read_location_config(&info.config_path);
+    cfg.chosen = true;
+    write_location_config(&info.config_path, &cfg)
+}
+
+fn verify_db_file(path: &PathBuf) -> CmdResult<()> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| format!("目标数据库打不开：{e}"))?;
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .map_err(|e| format!("目标数据库校验失败：{e}"))?;
+    if integrity != "ok" {
+        return Err(format!("目标数据库完整性校验未通过：{integrity}"));
+    }
+    let has_ws: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='workspaces'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if has_ws == 0 {
+        return Err("目标目录里的 xingxing.db 不是狌狌数据库（缺 workspaces 表）".into());
+    }
+    Ok(())
+}
+
+/// 更改本地数据位置。mode=migrate 把当前库复制到目标（目标已有库则拒绝，
+/// 防覆盖）；mode=adopt 指向目标已有库（校验通过才切换）。只写配置，
+/// 重启后生效；原目录数据保留不删，可随时切回。
+#[tauri::command]
+pub fn set_data_location(
+    state: State<'_, DbState>,
+    path: String,
+    mode: String,
+) -> CmdResult<()> {
+    if cfg!(mobile) {
+        return Err("移动端数据目录由系统沙盒管理，不能更改；请用导出/同步迁移数据。".into());
+    }
+    let info = &state.1;
+    let target = PathBuf::from(path.trim());
+    if !target.is_absolute() {
+        return Err("请选择绝对路径目录".into());
+    }
+    if target == info.current_dir {
+        return Err("这已经是当前数据目录".into());
+    }
+    std::fs::create_dir_all(&target).map_err(|e| format!("目标目录不可用：{e}"))?;
+    // 可写探针
+    let probe = target.join(".xingxing-write-probe");
+    std::fs::write(&probe, b"ok").map_err(|e| format!("目标目录不可写：{e}"))?;
+    let _ = std::fs::remove_file(&probe);
+    let target_db = target.join("xingxing.db");
+    match mode.as_str() {
+        "migrate" => {
+            if target_db.exists() {
+                return Err(
+                    "目标目录已有 xingxing.db。为防覆盖已拒绝迁移；想用那份数据请选「指向已有数据目录」，想迁移请换空目录。"
+                        .into(),
+                );
+            }
+            // 先 checkpoint 把 WAL 并回主库再复制
+            {
+                let conn = lock(&state)?;
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                    .map_err(|e| format!("合并数据库日志失败：{e}"))?;
+            }
+            let src = info.current_dir.join("xingxing.db");
+            let tmp = target.join("xingxing.db.migrating");
+            std::fs::copy(&src, &tmp).map_err(|e| format!("复制数据库失败：{e}"))?;
+            if let Err(e) = verify_db_file(&tmp) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("迁移副本校验未通过，已放弃切换：{e}"));
+            }
+            std::fs::rename(&tmp, &target_db)
+                .map_err(|e| format!("迁移落位失败：{e}"))?;
+        }
+        "adopt" => {
+            if !target_db.exists() {
+                return Err("目标目录里没有 xingxing.db，不是已有数据目录".into());
+            }
+            verify_db_file(&target_db)?;
+        }
+        _ => return Err(format!("未知模式：{mode}")),
+    }
+    let cfg = DataLocationConfig {
+        data_dir: if target == info.default_dir {
+            None
+        } else {
+            Some(target.to_string_lossy().into_owned())
+        },
+        chosen: true,
+    };
+    write_location_config(&info.config_path, &cfg)
+}
+
+#[tauri::command]
+pub fn restart_app(app: AppHandle) {
+    app.restart();
 }
 
 fn lock<'a>(state: &'a State<'_, DbState>) -> CmdResult<std::sync::MutexGuard<'a, Connection>> {
