@@ -1,0 +1,463 @@
+// 单机客户端性能基线量测：种子直灌 IndexedDB（perf-seed.mjs 确定性语料），
+// 量冷/热启动、搜索索引构建与三类查询、5000 块大页、数据库表格/筛选/排序/
+// 看板、导出 ZIP、IndexedDB 占用、页面树展开与滚动帧率。
+// 用法：先 npm run build，再 node apps/client/scripts/perf-client.mjs
+//   PERF_SCALE=ci        缩小到 1000 页 / 500 行 / 1000 块（CI 防回归）
+//   PERF_PAGES/PERF_ROWS/PERF_BIG_BLOCKS  单项覆盖
+//   PERF_OUT=path.json   结果 JSON 落盘（缺省只打印）
+//   PERF_PORT=4173       vite preview 端口
+// 说明：种子直灌绕过逐页保存路径（那条路的吞吐在 perf-server 的导入量测里
+// 有对应数字）；索引构建走真实 reload 触发的 Worker 全量建索引。
+import { createRequire } from "node:module";
+import { spawn } from "node:child_process";
+import { writeFileSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import os from "node:os";
+import path from "node:path";
+import {
+  scaleFromEnv, layout, pageAt, bigPage, databasePage, rowAt,
+  SEARCH_QUERIES, PROP, OPT, stats, fmtMs, fmtBytes,
+} from "./perf-seed.mjs";
+
+const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/workspace/verify-lab/anchor.js");
+const { chromium } = require("playwright");
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const PORT = Number(process.env.PERF_PORT || 4173);
+const BASE = `http://127.0.0.1:${PORT}`;
+const { scale, pages: PAGES, rows: ROWS, bigBlocks: BIG } = scaleFromEnv();
+const lay = layout(PAGES);
+
+const R = {
+  env: {
+    cpu: os.cpus()[0]?.model, cores: os.cpus().length,
+    memGB: +(os.totalmem() / 1073741824).toFixed(1),
+    node: process.version, platform: `${os.platform()} ${os.arch()}`,
+  },
+  scale, pages: PAGES, rows: ROWS, bigBlocks: BIG,
+  totalPagesInWorkspace: PAGES + 2 + ROWS,
+};
+const log = (s) => console.log(s);
+log(`[perf-client] scale=${scale} pages=${PAGES} rows=${ROWS} bigBlocks=${BIG}`);
+log(`[perf-client] env cpu=${R.env.cpu} cores=${R.env.cores} mem=${R.env.memGB}GB node=${R.env.node}`);
+
+// 直调 vite bin：npm workspace 转发会吞掉 --port/--host 的 flag 名。
+const server = spawn(path.join(root, "node_modules/.bin/vite"),
+  ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"], {
+    cwd: path.join(root, "apps/client"), stdio: "ignore", detached: true,
+  });
+async function waitServer() {
+  for (let i = 0; i < 80; i++) {
+    try { const r = await fetch(BASE); if (r.ok) return; } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error("preview server not up");
+}
+
+const stage = async (name, fn) => {
+  const t0 = Date.now();
+  try {
+    const out = await fn();
+    log(`[stage] ${name} ok (${fmtMs(Date.now() - t0)})`);
+    return out;
+  } catch (e) {
+    log(`[stage] ${name} FAILED (${fmtMs(Date.now() - t0)}): ${e.message?.slice(0, 300)}`);
+    R.errors = [...(R.errors ?? []), { stage: name, error: String(e.message ?? e).slice(0, 500) }];
+    return null;
+  }
+};
+
+let browser;
+try {
+  await waitServer();
+  browser = await chromium.launch({ args: ["--enable-precise-memory-info"] });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(240000);
+  page.on("pageerror", (e) => log(`PAGEERROR ${e.message.slice(0, 200)}`));
+
+  const heapMB = () =>
+    page.evaluate(() => (performance.memory ? performance.memory.usedJSHeapSize / 1048576 : null));
+  const domNodes = () => page.evaluate(() => document.querySelectorAll("*").length);
+  const treeRows = () => page.evaluate(() => document.querySelectorAll(".page-tree .tree-row").length);
+
+  /* ---------- 空工作区首载（基线） ---------- */
+  await stage("empty-first-load", async () => {
+    const t0 = Date.now();
+    await page.goto(BASE, { waitUntil: "commit" });
+    await page.waitForSelector(".empty-state img");
+    R.emptyFirstLoadMs = Date.now() - t0;
+    log(`empty workspace first load: ${fmtMs(R.emptyFirstLoadMs)}`);
+  });
+
+  /* ---------- 种子直灌 IndexedDB ---------- */
+  let rawTextBytes = 0;
+  await stage("seed-idb", async () => {
+    const t0 = Date.now();
+    const putChunk = (chunk) =>
+      page.evaluate(async (c) => {
+        const db = await new Promise((resolve, reject) => {
+          const req = indexedDB.open("xingxing");
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        const ws = await new Promise((resolve, reject) => {
+          const req = db.transaction("workspaces").objectStore("workspaces").getAll();
+          req.onsuccess = () => resolve(req.result[0]);
+          req.onerror = () => reject(req.error);
+        });
+        await new Promise((resolve, reject) => {
+          const stores = ["pages", "docs", ...(c.rowValues?.length ? ["row_values"] : []), ...(c.def ? ["databases"] : [])];
+          const tx = db.transaction(stores, "readwrite");
+          for (const p of c.pages) tx.objectStore("pages").put({ ...p, workspaceId: ws.id });
+          for (const d of c.docs) tx.objectStore("docs").put(d);
+          for (const rv of c.rowValues ?? []) tx.objectStore("row_values").put(rv);
+          if (c.def) tx.objectStore("databases").put(c.def);
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+      }, chunk);
+    const docOf = (p) => ({ pageId: p.meta.id, content: p.content, yjsState: null, updatedAt: p.meta.updatedAt });
+
+    for (let start = 0; start < PAGES; start += 250) {
+      const chunk = { pages: [], docs: [] };
+      for (let i = start; i < Math.min(PAGES, start + 250); i++) {
+        const p = pageAt(i, PAGES);
+        rawTextBytes += p.rawTextBytes;
+        chunk.pages.push(p.meta);
+        chunk.docs.push(docOf(p));
+      }
+      await putChunk(chunk);
+    }
+    const big = bigPage(PAGES, BIG);
+    const dbp = databasePage(PAGES);
+    rawTextBytes += big.rawTextBytes;
+    await putChunk({ pages: [big.meta, dbp.meta], docs: [docOf(big), docOf(dbp)], def: dbp.def });
+    for (let start = 0; start < ROWS; start += 500) {
+      const chunk = { pages: [], docs: [], rowValues: [] };
+      for (let i = start; i < Math.min(ROWS, start + 500); i++) {
+        const r = rowAt(i, PAGES);
+        chunk.pages.push(r.meta);
+        chunk.docs.push(docOf(r));
+        chunk.rowValues.push({ rowPageId: r.meta.id, databaseId: lay.dbPageId, values: r.values, sortOrder: r.sortOrder });
+      }
+      await putChunk(chunk);
+    }
+    R.seedMs = Date.now() - t0;
+    R.rawTextBytes = rawTextBytes;
+    log(`seeded ${R.totalPagesInWorkspace} pages in ${fmtMs(R.seedMs)}, raw text ${fmtBytes(rawTextBytes)} (avg ${fmtBytes(rawTextBytes / PAGES)}/page)`);
+  });
+
+  /* ---------- 种子后首载：冷启动（索引未建，后台构建） ---------- */
+  let reloadStart = 0;
+  await stage("cold-start-seeded", async () => {
+    reloadStart = Date.now();
+    await page.reload({ waitUntil: "commit" });
+    await page.waitForSelector(".page-title");
+    await page.waitForFunction(() => document.querySelectorAll(".page-tree .tree-row").length > 0);
+    R.coldStartMs = Date.now() - reloadStart;
+    R.treeRowsCollapsed = await treeRows();
+    R.domNodesStartup = await domNodes();
+    R.heapStartupMB = await heapMB();
+    log(`cold start (seeded, index not built) → title+tree: ${fmtMs(R.coldStartMs)}, tree rows=${R.treeRowsCollapsed}, DOM=${R.domNodesStartup}, heap=${R.heapStartupMB?.toFixed(0)}MB`);
+  });
+
+  /* ---------- 索引构建 + 首次搜索 ---------- */
+  await stage("index-build", async () => {
+    const first = await page.evaluate(async () => {
+      const t0 = performance.now();
+      const hits = await window.__xxStorage.searchPages("紫石英137号");
+      return { ms: performance.now() - t0, hits: hits.length };
+    });
+    R.indexReadyFromReloadMs = Date.now() - reloadStart;
+    R.firstSearchMs = first.ms;
+    R.searchStats = await page.evaluate(() => window.__xxSearchStats ?? null);
+    log(`index ready ${fmtMs(R.indexReadyFromReloadMs)} after reload start; worker buildMs=${R.searchStats?.buildMs} indexedPages=${R.searchStats?.indexedPages} termCount=${R.searchStats?.termCount}; first search ${fmtMs(first.ms)} hits=${first.hits}`);
+  });
+
+  /* ---------- 搜索延迟：中文词 / 拼音全拼 / 首字母，各 20 ---------- */
+  await stage("search-latency", async () => {
+    R.search = {};
+    for (const [cat, queries] of Object.entries(SEARCH_QUERIES)) {
+      const timings = await page.evaluate(async (qs) => {
+        // 预热 3 次
+        for (const q of qs.slice(0, 3)) await window.__xxStorage.searchPages(q);
+        const out = [];
+        for (const q of qs) {
+          const t0 = performance.now();
+          const hits = await window.__xxStorage.searchPages(q);
+          out.push({ q, ms: performance.now() - t0, hits: hits.length });
+        }
+        return out;
+      }, queries);
+      const s = stats(timings.map((t) => t.ms));
+      R.search[cat] = { ...s, zeroHitQueries: timings.filter((t) => t.hits === 0).map((t) => t.q) };
+      log(`search ${cat}: p50=${fmtMs(s.p50)} p95=${fmtMs(s.p95)} max=${fmtMs(s.max)} mean=${fmtMs(s.mean)} zeroHit=${R.search[cat].zeroHitQueries.length}`);
+    }
+  });
+
+  /* ---------- rAF 基线校准（headless 帧率上限） ---------- */
+  await stage("raf-baseline", async () => {
+    R.rafBaseline = await page.evaluate(async () => {
+      const deltas = [];
+      let last = performance.now();
+      const start = last;
+      await new Promise((resolve) => {
+        const step = (now) => {
+          deltas.push(now - last);
+          last = now;
+          if (now - start < 2000) requestAnimationFrame(step);
+          else resolve();
+        };
+        requestAnimationFrame(step);
+      });
+      const frames = deltas.slice(1);
+      return { frames: frames.length, fps: frames.length / (frames.reduce((a, b) => a + b, 0) / 1000) };
+    });
+    log(`rAF idle baseline: fps=${R.rafBaseline.fps.toFixed(1)}`);
+  });
+
+  /* ---------- 热重载（索引已落盘）+ 可交互 ---------- */
+  await stage("warm-reload", async () => {
+    const samples = [];
+    for (let i = 0; i < 3; i++) {
+      const t0 = Date.now();
+      await page.reload({ waitUntil: "commit" });
+      await page.waitForSelector(".page-title");
+      await page.waitForFunction(() => document.querySelectorAll(".page-tree .tree-row").length > 0);
+      samples.push(Date.now() - t0);
+    }
+    R.warmReloadSamplesMs = samples;
+    R.warmReloadMs = stats(samples).p50;
+    // 可交互证据：点第二个根页，标题切换
+    const t1 = Date.now();
+    await page.evaluate((id) => document.querySelector(`[data-page-id="${id}"]`)?.click(), lay.pageId(1));
+    await page.waitForFunction(
+      (title) => document.querySelector(".page-title")?.value === title,
+      pageAt(1, PAGES).meta.title,
+    );
+    R.clickToOpenPageMs = Date.now() - t1;
+    log(`warm reload → title+tree: ${fmtMs(R.warmReloadMs)}; click root page → title switch: ${fmtMs(R.clickToOpenPageMs)}`);
+  });
+
+  /* ---------- 大页打开 ---------- */
+  await stage("big-page-open", async () => {
+    const t0 = Date.now();
+    await page.evaluate((id) => document.querySelector(`[data-page-id="${id}"]`)?.click(), lay.bigPageId);
+    await page.waitForFunction(
+      (n) => document.querySelectorAll(".bn-editor [data-content-type]").length >= n,
+      BIG,
+      { timeout: 240000 },
+    );
+    // 等两帧绘制落地
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    R.bigPageOpenMs = Date.now() - t0;
+    R.bigPageDomNodes = await domNodes();
+    R.heapBigPageMB = await heapMB();
+    log(`big page (${BIG} blocks) open → all blocks in DOM: ${fmtMs(R.bigPageOpenMs)}, DOM=${R.bigPageDomNodes}, heap=${R.heapBigPageMB?.toFixed(0)}MB`);
+  });
+
+  /* ---------- 数据库：首屏 / 排序 / 筛选 / 看板 ---------- */
+  const armDomTimer = () =>
+    page.evaluate(() => {
+      window.__perfT0 = performance.now();
+      window.__perfDone = new Promise((resolve) => {
+        const obs = new MutationObserver(() => {
+          obs.disconnect();
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - window.__perfT0)));
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+        setTimeout(() => { obs.disconnect(); resolve(-1); }, 120000);
+      });
+    });
+  const readDomTimer = () => page.evaluate(() => window.__perfDone);
+  const dbRowCount = () => page.evaluate(() => document.querySelectorAll(".db-table .db-row").length);
+
+  await stage("database-open", async () => {
+    const t0 = Date.now();
+    await page.evaluate((id) => document.querySelector(`[data-page-id="${id}"]`)?.click(), lay.dbPageId);
+    await page.waitForFunction(
+      (n) => document.querySelectorAll(".db-table .db-row").length >= n,
+      ROWS,
+      { timeout: 240000 },
+    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    R.dbOpenMs = Date.now() - t0;
+    R.dbDomNodes = await domNodes();
+    R.heapDbMB = await heapMB();
+    log(`database table (${ROWS} rows) open → all rows in DOM: ${fmtMs(R.dbOpenMs)}, DOM=${R.dbDomNodes}, heap=${R.heapDbMB?.toFixed(0)}MB`);
+  });
+
+  await stage("database-sort", async () => {
+    await page.click("button[aria-label='排序']");
+    await page.click("text=添加排序");
+    await page.waitForSelector("select[aria-label='排序列']");
+    await armDomTimer();
+    await page.selectOption("select[aria-label='排序列']", PROP.score);
+    R.dbSortMs = await readDomTimer();
+    await page.keyboard.press("Escape");
+    await page.mouse.click(900, 60); // 关弹窗
+    log(`database sort by score (${ROWS} rows): ${fmtMs(R.dbSortMs)} (mutation+2rAF)`);
+  });
+
+  await stage("database-filter", async () => {
+    const expected = Math.floor((ROWS + 1) / 3); // status i%3==2 的行数（近似下取整校验用 waitForFunction 精确值）
+    const exact = Array.from({ length: ROWS }, (_, i) => i % 3 === 2).filter(Boolean).length;
+    await page.click("button[aria-label='筛选']");
+    await page.click("text=添加筛选");
+    await page.waitForSelector("select[aria-label='筛选列']");
+    await page.selectOption("select[aria-label='筛选列']", PROP.status);
+    await page.waitForSelector("select[aria-label='筛选值']");
+    const t0 = Date.now();
+    await page.selectOption("select[aria-label='筛选值']", OPT.done);
+    await page.waitForFunction(
+      (n) => document.querySelectorAll(".db-table .db-row").length === n,
+      exact,
+      { timeout: 120000 },
+    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    R.dbFilterMs = Date.now() - t0;
+    R.dbFilterRows = exact;
+    log(`database filter status=已完成: ${ROWS}→${exact} rows in ${fmtMs(R.dbFilterMs)} (expected≈${expected})`);
+    // 清筛选+排序，恢复全量
+    await page.mouse.click(900, 60);
+    await page.click("button[aria-label='移除筛选']");
+    await page.waitForFunction((n) => document.querySelectorAll(".db-table .db-row").length === n, ROWS, { timeout: 120000 });
+    const rmSort = await page.$("button[aria-label='移除排序']");
+    if (rmSort) {
+      await rmSort.click();
+      await page.waitForTimeout(300);
+    }
+    log(`database restored to ${await dbRowCount()} rows`);
+  });
+
+  await stage("database-kanban", async () => {
+    const t0 = Date.now();
+    await page.click(".db-view-tab[data-view-type='kanban']");
+    await page.waitForFunction(
+      (n) => document.querySelectorAll(".db-kanban .db-card").length >= n,
+      ROWS,
+      { timeout: 240000 },
+    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    R.dbKanbanMs = Date.now() - t0;
+    R.dbKanbanDomNodes = await domNodes();
+    log(`database kanban (${ROWS} cards): ${fmtMs(R.dbKanbanMs)}, DOM=${R.dbKanbanDomNodes}`);
+    await page.click(".db-view-tab[data-view-type='table']");
+    await page.waitForFunction((n) => document.querySelectorAll(".db-table .db-row").length >= n, ROWS, { timeout: 240000 });
+  });
+
+  /* ---------- IndexedDB 占用 ---------- */
+  await stage("idb-usage", async () => {
+    R.idb = await page.evaluate(async () => {
+      const estimate = navigator.storage?.estimate ? await navigator.storage.estimate() : null;
+      const db = await new Promise((resolve, reject) => {
+        const req = indexedDB.open("xingxing");
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const stores = {};
+      for (const name of db.objectStoreNames) {
+        const all = await new Promise((resolve, reject) => {
+          const req = db.transaction(name).objectStore(name).getAll();
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        stores[name] = { records: all.length, jsonBytes: new Blob([JSON.stringify(all)]).size };
+      }
+      db.close();
+      return { estimateUsage: estimate?.usage ?? null, estimateQuota: estimate?.quota ?? null, stores };
+    });
+    const jsonTotal = Object.values(R.idb.stores).reduce((a, s) => a + s.jsonBytes, 0);
+    R.idb.jsonTotalBytes = jsonTotal;
+    R.idb.ratioEstimateVsRaw = R.idb.estimateUsage / rawTextBytes;
+    R.idb.ratioJsonVsRaw = jsonTotal / rawTextBytes;
+    log(`IDB estimate usage=${fmtBytes(R.idb.estimateUsage)} ratio vs raw=${R.idb.ratioEstimateVsRaw.toFixed(2)}x; per-store JSON total=${fmtBytes(jsonTotal)} ratio=${R.idb.ratioJsonVsRaw.toFixed(2)}x`);
+    for (const [name, s] of Object.entries(R.idb.stores).sort((a, b) => b[1].jsonBytes - a[1].jsonBytes)) {
+      log(`  store ${name}: ${s.records} records, JSON ${fmtBytes(s.jsonBytes)}`);
+    }
+  });
+
+  /* ---------- 导出 ZIP ---------- */
+  await stage("export-zip", async () => {
+    const t0 = Date.now();
+    const [download] = await Promise.all([
+      page.waitForEvent("download", { timeout: 600000 }),
+      page.evaluate(() => {
+        const btn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("导出工作区"));
+        btn?.click();
+      }),
+    ]);
+    R.exportMs = Date.now() - t0;
+    const p = await download.path();
+    R.exportZipBytes = p ? statSync(p).size : null;
+    log(`export workspace ZIP (${R.totalPagesInWorkspace} pages): ${fmtMs(R.exportMs)}, size=${fmtBytes(R.exportZipBytes)}`);
+  });
+
+  /* ---------- 页面树展开全部 + 滚动帧率 ---------- */
+  await stage("tree-expand-scroll", async () => {
+    const t0 = Date.now();
+    await page.evaluate(() => {
+      document.querySelectorAll(".page-tree .tree-chevron:not(.open)").forEach((b) => b.click());
+    });
+    const expectedRows = PAGES + 2; // 普通页 + 大页 + 数据库页（行页不进树）
+    await page.waitForFunction(
+      (n) => document.querySelectorAll(".page-tree .tree-row").length >= n,
+      expectedRows,
+      { timeout: 240000 },
+    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    R.treeExpandAllMs = Date.now() - t0;
+    R.treeRowsExpanded = await treeRows();
+    R.domNodesTreeExpanded = await domNodes();
+    R.heapTreeExpandedMB = await heapMB();
+    log(`tree expand all: ${fmtMs(R.treeExpandAllMs)}, rows=${R.treeRowsExpanded}, DOM=${R.domNodesTreeExpanded}, heap=${R.heapTreeExpandedMB?.toFixed(0)}MB`);
+
+    R.treeScroll = await page.evaluate(async () => {
+      const el = document.querySelector(".page-tree");
+      el.scrollTop = 0;
+      await new Promise((r) => setTimeout(r, 300));
+      const deltas = [];
+      let last = performance.now();
+      const start = last;
+      await new Promise((resolve) => {
+        const step = (now) => {
+          deltas.push(now - last);
+          last = now;
+          el.scrollTop += 240; // 约 8 行/帧的快速滚动
+          if (now - start < 3000 && el.scrollTop < el.scrollHeight - el.clientHeight - 10) {
+            requestAnimationFrame(step);
+          } else resolve();
+        };
+        requestAnimationFrame(step);
+      });
+      const frames = deltas.slice(1);
+      const sorted = [...frames].sort((a, b) => a - b);
+      const at = (q) => sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)];
+      return {
+        frames: frames.length,
+        fps: frames.length / ((frames.reduce((a, b) => a + b, 0)) / 1000),
+        frameP50: at(0.5), frameP95: at(0.95), frameMax: sorted[sorted.length - 1],
+        longFrames32: frames.filter((d) => d > 32).length,
+        scrollHeight: el.scrollHeight,
+      };
+    });
+    log(`tree scroll: fps=${R.treeScroll.fps.toFixed(1)} frame p50=${fmtMs(R.treeScroll.frameP50)} p95=${fmtMs(R.treeScroll.frameP95)} max=${fmtMs(R.treeScroll.frameMax)} long>32ms=${R.treeScroll.longFrames32}/${R.treeScroll.frames}`);
+  });
+} catch (e) {
+  console.error("ERROR", e);
+  R.fatal = String(e.message ?? e).slice(0, 500);
+  process.exitCode = 1;
+} finally {
+  await browser?.close().catch(() => {});
+  try { process.kill(-server.pid, "SIGTERM"); } catch {}
+}
+
+log("\n=== perf-client summary ===");
+log(JSON.stringify(R, null, 2));
+if (process.env.PERF_OUT) {
+  writeFileSync(process.env.PERF_OUT, JSON.stringify(R, null, 2));
+  log(`wrote ${process.env.PERF_OUT}`);
+}
+if (R.errors?.length) process.exitCode = 1;
+process.exit(process.exitCode ?? 0);

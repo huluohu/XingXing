@@ -5,3 +5,4 @@ target/
 *.local
 .DS_Store
 apps/client/src-tauri/gen/schemas/
+.perf-tmp/
