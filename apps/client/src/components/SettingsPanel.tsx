@@ -7,6 +7,7 @@ import { bookmarkletCode, clipSnapshotDefault } from "./Clipper";
 import AiSettingsPane from "./AiSettingsPane";
 import McpSettings from "./McpSettings";
 import AutomationPane from "./AutomationPane";
+import { UpdateSettingsPane } from "./UpdateCheck";
 import { getTrashRetentionDays, setTrashRetentionDays } from "../trash";
 import StoragePane from "./StoragePane";
 import type { ApiStorage } from "../storage/api";
@@ -329,10 +330,7 @@ export default function SettingsPanel(props: {
               单机模式打开应用时，删除超过保留天数的页面会被彻底清理；
               联机工作区由服务端按管理员设置清理。
             </p>
-            <p className="share-hint">
-              检查更新：发布渠道（GitHub Release / 应用商店）就绪后开启自动更新，
-              当前版本请手动更新。
-            </p>
+            <UpdateSettingsPane toast={props.toast} serverConnected={!!api} />
           </div>
         )}
 

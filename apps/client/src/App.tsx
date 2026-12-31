@@ -73,6 +73,7 @@ import CommentsPanel, {
   type PendingBlockComment,
 } from "./components/CommentsPanel";
 import SettingsPanel, { type SettingsTab } from "./components/SettingsPanel";
+import { UpdateSidebarHint } from "./components/UpdateCheck";
 import { getTrashRetentionDays, purgeExpiredTrashLocal } from "./trash";
 import RagPanel from "./components/RagPanel";
 import { useAiConfig } from "./ai/config";
@@ -2071,6 +2072,7 @@ function MainApp() {
           <button className="foot-row" onClick={() => openSettings()}>
             <Settings size={16} strokeWidth={1.8} /> 设置
           </button>
+          <UpdateSidebarHint onOpen={() => openSettings("about")} />
           <button className="foot-row" onClick={() => setConnectOpen(true)}>
             <Cloud size={16} strokeWidth={1.8} />{" "}
             {serverSession

@@ -430,7 +430,7 @@ export function MobileMeSheet(props: {
           },
         )}
         <div className="mobile-me-foot">
-          检查更新：发布渠道（GitHub Release / 应用商店）就绪后开启，当前为手动更新。
+          检查更新在「关于」页里，有新版会在那里给出下载。
         </div>
       </div>
     </div>

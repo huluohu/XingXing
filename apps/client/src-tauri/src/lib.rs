@@ -22,6 +22,7 @@ pub fn run_mcp(args: &[String]) -> i32 {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let conn = storage::open_db(app.handle())
                 .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
