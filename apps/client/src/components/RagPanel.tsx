@@ -23,6 +23,7 @@ import {
   useAiConfig,
 } from "../ai/config";
 import {
+  aiTransportDescription,
   chatWithTools,
   streamChat,
   type ChatMessage,
@@ -411,8 +412,7 @@ export default function RagPanel(props: {
               Ollama，就能对整个知识库提问，回答带引用出处。
             </p>
             <p className="rag-hint">
-              Key 只存在这台设备；问题与引用片段由浏览器直连你配置的接口，
-              狌狌服务端不经手。
+              Key 只存在这台设备。{aiTransportDescription(cfg)}
             </p>
             <button
               type="button"

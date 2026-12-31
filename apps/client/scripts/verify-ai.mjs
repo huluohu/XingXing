@@ -182,7 +182,7 @@ try {
   check(
     "首次使用隐私说明（发往地址明示）",
     (consentText?.includes("127.0.0.1:8791") ?? false) &&
-      (consentText?.includes("狌狌不经手") ?? false),
+      (consentText?.includes("直连本机地址") ?? false),
   );
   await page.click("[data-testid='ai-consent-accept']");
   // 流式：结果文本应逐步增长

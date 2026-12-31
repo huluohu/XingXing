@@ -37,6 +37,7 @@ import type { Db } from "./db.js";
 import { registerMcp } from "./mcp.js";
 import {
   ClipError,
+  assertClipUrlAllowed,
   extractClip,
   fetchClipImage,
   fetchClipPage,
@@ -1999,6 +2000,88 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   });
 
   /* ---------- P2b 网页剪藏 + 微信适配 + 快照 ---------- */
+
+  /* ---------- AI 代理（用户实测修复：供应商接口普遍未开 CORS，浏览器直连被拦） ----------
+   * 联机模式下 AI 请求经本服务端转发：Key 只在请求体经手、不落库、不记日志
+   * （Fastify 日志不打印 body）；目标 URL 过剪藏同套 SSRF 校验（内网/元数据拒绝），
+   * 且路径只允许 OpenAI 兼容的 /chat/completions 与 /embeddings。
+   * 响应流式透传（SSE 不缓冲），上游状态码原样返回并打 x-xx-ai-upstream 头，
+   * 客户端据此区分「代理/登录错误」与「供应商错误」。 */
+  const aiProxyLimit = { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } };
+  app.post("/api/ai/proxy", aiProxyLimit, async (req, reply) => {
+    if (me(req).apiKey) throw forbidden();
+    const b = body(req);
+    const url = reqStr(b, "url", 4000).trim();
+    const apiKey = typeof b.apiKey === "string" ? b.apiKey.slice(0, 500) : "";
+    const payload = b.payload;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw bad("payload 必须是对象");
+    }
+    let target: URL;
+    try {
+      target = await assertClipUrlAllowed(
+        url,
+        process.env.XX_AI_PROXY_TEST_ORIGIN || null,
+      );
+    } catch (e) {
+      if (e instanceof ClipError) throw new ApiError(e.status, e.code, e.message);
+      throw e;
+    }
+    if (!/\/(chat\/completions|embeddings)$/.test(target.pathname)) {
+      throw bad("只允许转发 OpenAI 兼容的 chat/completions 与 embeddings 接口");
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10 * 60 * 1000);
+    req.raw.on("close", () => ctrl.abort());
+    let upstream: Response;
+    try {
+      upstream = await fetch(target, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+        redirect: "error",
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      if ((e as Error)?.name === "AbortError") {
+        throw new ApiError(504, "ai_proxy_timeout", "供应商接口超时，服务端未等到响应");
+      }
+      throw new ApiError(
+        502,
+        "ai_proxy_unreachable",
+        `服务端无法连接供应商接口 ${target.host}，请检查接口地址`,
+      );
+    }
+    reply.hijack();
+    const headers: Record<string, string> = {
+      "x-xx-ai-upstream": String(upstream.status),
+      "cache-control": "no-store",
+    };
+    const contentType = upstream.headers.get("content-type");
+    if (contentType) headers["content-type"] = contentType;
+    reply.raw.writeHead(upstream.status, headers);
+    try {
+      if (upstream.body) {
+        const reader = upstream.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!reply.raw.write(Buffer.from(value))) {
+            await new Promise((resolve) => reply.raw.once("drain", resolve));
+          }
+        }
+      }
+    } catch {
+      /* 上游中断/客户端断开：直接收尾，错误已在流内或连接已断 */
+    } finally {
+      clearTimeout(timer);
+      reply.raw.end();
+    }
+  });
 
   const clipLimit = { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } };
   /**

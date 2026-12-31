@@ -19,7 +19,7 @@ import {
   type AiConfig,
   type AiProviderKind,
 } from "../ai/config";
-import { testAiConnection } from "../ai/client";
+import { aiTransportDescription, testAiConnection } from "../ai/client";
 
 /** 常用供应商 base URL 快填（模型名由用户按自己开通的填）。 */
 const PRESETS: { name: string; baseUrl: string }[] = [
@@ -28,6 +28,7 @@ const PRESETS: { name: string; baseUrl: string }[] = [
   { name: "通义千问", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
   { name: "Kimi", baseUrl: "https://api.moonshot.cn/v1" },
   { name: "智谱", baseUrl: "https://open.bigmodel.cn/api/paas/v4" },
+  { name: "智谱 Coding", baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4" },
 ];
 
 export default function AiSettingsPane(props: {
@@ -167,7 +168,7 @@ export default function AiSettingsPane(props: {
                 )}
               </span>
               <span className="ai-field-hint">
-                只存在这台设备的浏览器里，联机模式也不会上传狌狌服务端。
+                只存在这台设备；Docker 版 Web 请求时随请求经你的服务端转发，不落库、不记日志。
               </span>
             </label>
             <label className="ai-field">
@@ -283,7 +284,7 @@ export default function AiSettingsPane(props: {
           <ShieldCheck size={16} strokeWidth={1.8} />
           <span>
             <strong>数据去向：</strong>
-            使用 AI 时，选中内容或指令由浏览器直接发往你配置的接口
+            使用 AI 时，选中内容或指令发往你配置的接口
             {configured ? (
               <>
                 {" "}（当前为 <strong>{endpoint.host}</strong>）
@@ -291,9 +292,10 @@ export default function AiSettingsPane(props: {
             ) : (
               ""
             )}
-            ，狌狌服务端不经手、不保存；API Key 只存本机。
+            。{aiTransportDescription(cfg)}
+            API Key 只存本机。
             {cfg.provider === "ollama"
-              ? "本地模型模式下，内容只发往你填写的本机/局域网地址。"
+              ? ""
               : "供应商如何处理数据，以其隐私政策为准。"}
             知识库问答同理：问题与引用片段发往同一接口；配置嵌入模型后，
             建索引时页面文本发往你配置的嵌入接口，联机时向量与块文本存你的

@@ -1,5 +1,5 @@
 // AI 配置（阶段 A：写作辅助）。红线：
-// - BYOK / Ollama 双轨，纯客户端直连供应商，不经狌狌服务端；
+// - BYOK / Ollama 双轨；桌面/移动直连，Docker 版 Web 经服务端代理（CORS）；
 // - API Key 只存本机 localStorage，联机模式也不上传服务端；
 // - AI 可完全关闭（enabled=false 时编辑器入口全隐藏）。
 import { useEffect, useState } from "react";
@@ -12,7 +12,7 @@ export interface AiConfig {
   provider: AiProviderKind;
   /** OpenAI 兼容 base URL，如 https://api.openai.com/v1 */
   baseUrl: string;
-  /** 只存本机，永不上传狌狌服务端。 */
+  /** 只存本机；Docker 版 Web 请求时随请求经服务端转发，不落库。 */
   apiKey: string;
   model: string;
   /** Ollama 地址，如 http://localhost:11434（走其 OpenAI 兼容端点 /v1）。 */

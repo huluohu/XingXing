@@ -1,6 +1,8 @@
-// AI 写作辅助客户端：浏览器直连用户配置的 OpenAI 兼容端点（SSE 流式）。
-// 内容只发往用户配置的接口地址，狌狌服务端不经手。
+// AI 写作辅助客户端：OpenAI 兼容端点（SSE 流式）。
+// 传输按形态：桌面/移动插件直连，Docker 版 Web 经服务端代理（见 aiFetch）。
 import { resolveAiEndpoint, type AiConfig } from "./config";
+import { loadServerSession } from "../storage/api";
+import { isTauri } from "../storage/tauri";
 
 export type AiActionId =
   | "polish"
@@ -80,9 +82,65 @@ export function buildInstructionMessages(
   ];
 }
 
-export class AiRequestError extends Error {}
+/* ---------- AI 请求传输（按产品形态，修供应商 CORS 设计缺口） ----------
+ * 供应商接口普遍未开放浏览器跨域，Web 直连必然被拦。产品只有两种形态：
+ * - 桌面/移动端（Tauri）：HTTP 插件直连供应商，无 CORS；
+ * - Docker 版 Web 客户端（服务端托管，PWA 同源）：一律经服务端
+ *   /api/ai/proxy 转发（Key 只在请求体经手，不落库、不记日志，设置页明示）。
+ * Ollama/本地地址始终浏览器直连（服务端够不到用户本机）。 */
 
-/** 把 HTTP 状态与供应商报错翻成人话，错误明示原因。 */
+export type AiTransport = "tauri" | "proxy" | "direct";
+
+export function aiTransportFor(url: string): AiTransport {
+  if (isTauri()) return "tauri";
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return "direct";
+  }
+  const isLocal =
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    /^127\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^10\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    host === "::1";
+  if (isLocal) return "direct";
+  return "proxy";
+}
+
+/** 当前路径的数据去向说明（设置页/隐私提示明示用）。 */
+export function aiTransportDescription(cfg: AiConfig): string {
+  const ep = resolveAiEndpoint(cfg);
+  const transport = aiTransportFor(ep.url);
+  if (transport === "tauri") {
+    return `本机直连 ${ep.host}，不经任何中转。`;
+  }
+  if (transport === "proxy") {
+    const session = loadServerSession();
+    const serverHost = session
+      ? new URL(session.baseUrl).host
+      : window.location.host;
+    return (
+      `经你的狌狌服务端（${serverHost}）代理转发到 ${ep.host}：` +
+      `供应商未开放浏览器跨域，Web 端直连会被拦。API Key 只随请求经手服务端，不落库、不记日志。`
+    );
+  }
+  return `浏览器直连本机地址 ${ep.host}，内容不出本机；连不上时检查 Ollama 是否启动并允许跨域来源（OLLAMA_ORIGINS）。`;
+}
+
+export type AiErrorKind = "cors" | "auth" | "notfound" | "timeout" | "http" | "network";
+
+export class AiRequestError extends Error {
+  kind: AiErrorKind;
+  constructor(message: string, kind: AiErrorKind = "http") {
+    super(message);
+    this.kind = kind;
+  }
+}
+
 function httpErrorMessage(status: number, detail: string, host: string): string {
   const suffix = detail ? `（${detail}）` : "";
   if (status === 401 || status === 403) {
@@ -98,6 +156,12 @@ function httpErrorMessage(status: number, detail: string, host: string): string 
     return `${host} 服务端出错（HTTP ${status}）${suffix}，稍后再试。`;
   }
   return `请求失败（HTTP ${status}）${suffix}`;
+}
+
+function httpErrorKind(status: number): AiErrorKind {
+  if (status === 401 || status === 403) return "auth";
+  if (status === 404) return "notfound";
+  return "http";
 }
 
 async function readErrorDetail(resp: Response): Promise<string> {
@@ -119,12 +183,100 @@ async function readErrorDetail(resp: Response): Promise<string> {
   }
 }
 
-function networkErrorMessage(host: string): string {
-  return (
-    `连接失败：无法访问 ${host}。请检查接口地址与网络；` +
-    `若地址无误，可能是该接口未开放浏览器跨域（CORS）访问，` +
-    `或本地模型（Ollama）未启动 / 未允许跨域来源。`
+function networkError(host: string, transport: AiTransport): AiRequestError {
+  if (transport === "direct" && !isTauri()) {
+    return new AiRequestError(
+      `连接失败：浏览器无法访问本机地址 ${host}。检查 Ollama 是否启动，` +
+        `并允许跨域来源（OLLAMA_ORIGINS=* 后重启 Ollama）。`,
+      "cors",
+    );
+  }
+  return new AiRequestError(
+    `连接失败：无法访问 ${host}。请检查接口地址与网络。`,
+    "network",
   );
+}
+
+/**
+ * 发一个 OpenAI 兼容 POST（chat/completions 或 embeddings），按传输路径走。
+ * 返回原始 Response（流式由调用方读 body）；非 2xx 在此分类抛错。
+ */
+export async function aiFetch(
+  url: string,
+  apiKey: string,
+  payload: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const host = (() => {
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
+  })();
+  const transport = aiTransportFor(url);
+  let resp: Response;
+  try {
+    if (transport === "tauri") {
+      const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
+      resp = await tauriFetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } else if (transport === "proxy") {
+      const session = loadServerSession();
+      const proxyBase = session?.baseUrl ?? window.location.origin;
+      resp = await fetch(`${proxyBase}/api/ai/proxy`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(session ? { Authorization: `Bearer ${session.accessToken}` } : {}),
+        },
+        body: JSON.stringify({ url, apiKey, payload }),
+        signal,
+      });
+      // 无上游头 = 代理自身错误（登录过期/SSRF 拒绝/服务端够不到供应商）
+      if (!resp.ok && !resp.headers.get("x-xx-ai-upstream")) {
+        const detail = await readErrorDetail(resp);
+        if (resp.status === 401) {
+          throw new AiRequestError(
+            "狌狌服务端登录已过期，重新登录后再试。",
+            "auth",
+          );
+        }
+        throw new AiRequestError(
+          detail || `服务端代理转发失败（HTTP ${resp.status}）`,
+          resp.status === 504 ? "timeout" : "network",
+        );
+      }
+    } else {
+      resp = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    }
+  } catch (e) {
+    if (e instanceof AiRequestError) throw e;
+    if ((e as Error)?.name === "AbortError") throw e;
+    throw networkError(host, transport);
+  }
+  if (!resp.ok) {
+    throw new AiRequestError(
+      httpErrorMessage(resp.status, await readErrorDetail(resp), host),
+      httpErrorKind(resp.status),
+    );
+  }
+  return resp;
 }
 
 async function postChat(
@@ -135,29 +287,13 @@ async function postChat(
   extra?: Record<string, unknown>,
 ): Promise<Response> {
   const ep = resolveAiEndpoint(cfg);
-  let resp: Response;
-  try {
-    resp = await fetch(ep.url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${ep.apiKey}`,
-      },
-      body: JSON.stringify({ model: ep.model, messages, stream, ...extra }),
-      signal,
-    });
-  } catch (e) {
-    if ((e as Error)?.name === "AbortError") throw e;
-    throw new AiRequestError(networkErrorMessage(ep.host));
-  }
-  if (!resp.ok) {
-    throw new AiRequestError(
-      httpErrorMessage(resp.status, await readErrorDetail(resp), ep.host),
-    );
-  }
-  return resp;
+  return aiFetch(
+    ep.url,
+    ep.apiKey,
+    { model: ep.model, messages, stream, ...extra },
+    signal,
+  );
 }
-
 /**
  * 流式生成：解析 SSE（data: {...} / data: [DONE]），逐 token 回调。
  * 兼容少数不返回流、直接给 JSON 的端点。返回完整文本。
@@ -268,7 +404,7 @@ export async function testAiConnection(cfg: AiConfig): Promise<string> {
     return json.model || ep.model;
   } catch (e) {
     if ((e as Error)?.name === "AbortError") {
-      throw new AiRequestError(`连接超时：20 秒内 ${ep.host} 没有响应。`);
+      throw new AiRequestError(`连接超时：20 秒内 ${ep.host} 没有响应。`, "timeout");
     }
     throw e;
   } finally {

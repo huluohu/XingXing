@@ -1,6 +1,6 @@
 // 知识库问答（RAG，P2c）：页面分块 → 嵌入 → 向量检索 → 带引用回答。
 // 红线：
-// - 嵌入请求由浏览器直连用户配置的接口（BYOK/Ollama），页面文本只发往该接口；
+// - 嵌入请求走 aiFetch 三路传输（桌面直连/联机经自己服务端代理/单机直连）；
 // - 单机：向量与块文本存本机独立 IndexedDB（xingxing-rag），不出设备；
 // - 联机：向量与块文本同步到用户自己的服务端（embeddings API），检索走服务端；
 // - 未配置嵌入模型时降级关键词检索（storage.searchPages），面板明示模式；
@@ -15,6 +15,7 @@ import {
   type AiConfig,
 } from "./config";
 import type { ApiStorage } from "../storage/api";
+import { aiFetch } from "./client";
 
 export interface RagHit {
   pageId: string;
@@ -134,40 +135,11 @@ export async function embedTexts(
     const batch = texts.slice(i, i + EMBED_BATCH);
     let resp: Response;
     try {
-      resp = await fetch(ep.url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${ep.apiKey}`,
-        },
-        body: JSON.stringify({ model: ep.model, input: batch }),
-        signal,
-      });
+      // 与对话同一传输（桌面直连/联机代理/单机直连），错误已分类人话化
+      resp = await aiFetch(ep.url, ep.apiKey, { model: ep.model, input: batch }, signal);
     } catch (e) {
       if ((e as Error)?.name === "AbortError") throw e;
-      throw new RagError(
-        `嵌入请求连接失败：无法访问 ${ep.host}。请检查接口地址与网络，` +
-          `或该接口未开放浏览器跨域（CORS）访问。`,
-      );
-    }
-    if (!resp.ok) {
-      const detail = await resp.text().catch(() => "");
-      let msg = detail.slice(0, 200);
-      try {
-        const j = JSON.parse(detail) as {
-          error?: { message?: string } | string;
-        };
-        msg =
-          typeof j.error === "string"
-            ? j.error
-            : (j.error?.message ?? msg);
-      } catch {
-        /* 非 JSON 错误体用原文截断 */
-      }
-      throw new RagError(
-        `嵌入请求失败（HTTP ${resp.status}）${msg ? `：${msg}` : ""}，` +
-          `请检查嵌入模型名与接口是否支持 /embeddings。`,
-      );
+      throw new RagError(`嵌入请求失败：${(e as Error).message}`);
     }
     const json = (await resp.json().catch(() => null)) as {
       data?: { index?: number; embedding?: number[] }[];

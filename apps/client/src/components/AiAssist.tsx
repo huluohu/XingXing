@@ -34,6 +34,7 @@ import {
   type AiConfig,
 } from "../ai/config";
 import {
+  aiTransportDescription,
   buildActionMessages,
   buildInstructionMessages,
   chatWithTools,
@@ -397,8 +398,7 @@ export function AiAssistPanel(props: {
             就能在这里润色、扩写、翻译、续写。
           </p>
           <p className="ai-panel-text ai-panel-muted">
-            Key 只存在这台设备的浏览器里，不上传狌狌服务端；
-            内容由浏览器直连你配置的接口，狌狌不经手。
+            Key 只存在这台设备。{aiTransportDescription(props.cfg)}
           </p>
           <div className="ai-panel-actions">
             <button type="button" className="ghost-btn small" onClick={close}>
@@ -424,10 +424,10 @@ export function AiAssistPanel(props: {
           <p className="ai-panel-text ai-consent-text">
             <ShieldCheck size={16} strokeWidth={1.8} />
             <span>
-              使用 AI 时，你选中的内容（或输入的指令）将由浏览器直接发往
-              你配置的接口地址 <strong>{endpoint.host}</strong>，
-              狌狌不经手、不保存。API Key 只存在本机，
-              联机模式也不会上传服务端。
+              使用 AI 时，你选中的内容（或输入的指令）将发往
+              你配置的接口地址 <strong>{endpoint.host}</strong>。
+              {aiTransportDescription(props.cfg)}
+              API Key 只存在本机。
             </span>
           </p>
           <p className="ai-panel-text ai-panel-muted">

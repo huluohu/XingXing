@@ -13,6 +13,8 @@ tauri-build = { version = "=2.8.1", features = [] }
 
 [dependencies]
 tauri = { version = "=2.13.1", features = [] }
+# AI 供应商直连（桌面无 CORS，绕开浏览器跨域限制）
+tauri-plugin-http = "=2.5.0"
 # 本地真源 SQLite：rusqlite 自写 command，不用 tauri-plugin-sql
 # （插件连接池无事务原语，多表原子写会锁库，见 docs/research-tech-stack.md）
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
