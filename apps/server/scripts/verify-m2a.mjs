@@ -159,6 +159,42 @@ try {
     s4.data.hits[0]?.snippet.includes("拼音") && s4.data.hits[0]?.highlights.length > 0,
   );
 
+  // 拼音多音字正确读音（pinyin-pro）：备份 beifen / 迁移 qianyi 必须命中，
+  // 旧 tiny-pinyin 错音 baofen/qieyi 不得命中
+  const p3 = await api("POST", `/api/workspaces/${wsId}/pages`, {
+    token: t1,
+    body: { parentId: null, title: "数据备份与迁移" },
+  });
+  const page3 = p3.data.page.id;
+  await api("PUT", `/api/pages/${page3}/doc`, {
+    token: t1,
+    body: { content: [para("银行账户也要定期备份，迁移前先验证。")] },
+  });
+  for (const q of ["beifen", "qianyi", "bf", "yh"]) {
+    const r = await api("GET", `/api/workspaces/${wsId}/search?q=${q}`, { token: t1 });
+    check(`搜索正确拼音 ${q}`, r.data.hits.some((h) => h.pageId === page3),
+      JSON.stringify(r.data.hits.map((h) => h.title)));
+  }
+  for (const q of ["baofen", "qieyi"]) {
+    const r = await api("GET", `/api/workspaces/${wsId}/search?q=${q}`, { token: t1 });
+    check(`搜索错音 ${q} 不命中`, !r.data.hits.some((h) => h.pageId === page3));
+  }
+
+  // 分页：limit/offset 窗口 + nextOffset 推进可拿全
+  const pg1 = await api("GET", `/api/workspaces/${wsId}/pages?limit=2&offset=0`, { token: t1 });
+  check("分页第一页", pg1.data.pages.length === 2 && pg1.data.total === 3 && pg1.data.nextOffset === 2,
+    JSON.stringify({ n: pg1.data.pages.length, total: pg1.data.total, next: pg1.data.nextOffset }));
+  const pg2 = await api("GET", `/api/workspaces/${wsId}/pages?limit=2&offset=${pg1.data.nextOffset}`, { token: t1 });
+  check("分页第二页拿全且不重叠",
+    pg2.data.pages.length === 1 && pg2.data.nextOffset === null &&
+    !pg1.data.pages.some((p) => p.id === pg2.data.pages[0].id));
+
+  // 硬删后 postings 摘除：删页再搜拼音应零命中
+  const del3 = await api("DELETE", `/api/pages/${page3}`, { token: t1 });
+  check("硬删页面", del3.status === 200);
+  const sDel = await api("GET", `/api/workspaces/${wsId}/search?q=beifen`, { token: t1 });
+  check("硬删后搜索零命中", !sDel.data.hits.some((h) => h.pageId === page3));
+
   // 反链
   const bl = await api("GET", `/api/pages/${page2}/backlinks`, { token: t1 });
   check(

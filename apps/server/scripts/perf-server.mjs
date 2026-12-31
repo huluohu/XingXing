@@ -5,10 +5,11 @@
 //   PERF_SCALE=ci   缩小到 1000 页 / 500 行（CI 防回归）
 //   PERF_OUT=path.json  结果 JSON 落盘
 //   PERF_KEEP=1     保留临时数据目录（缺省量完删除）
-// 方法说明：全量种子经 import API 逐页重索引约 350ms/页（本脚本单独量测
-// 前 200 页的导入吞吐），万页全走 API 需近一小时，故其余种子停服后直灌
-// PGlite（搜索索引按 apps/server/src/search.ts 的 buildPageIndex 同规则
-// 在脚本内复刻生成，规则变更时两处同步——与 search.ts 头注的双份维护一致）。
+// 方法说明：本脚本单独量测前 200 页经 import API 的导入吞吐，其余种子
+// 停服后直灌 PGlite（只灌 pages/page_docs/search_pages 原始记录，
+// 拼音字段留空），并删 kv 的 search_index_version 标记，重启时由服务端
+// 启动重建（ensureSearchIndex）生成全部 postings——同时量测旧库升级
+// 全量重建耗时（R.indexRebuildMs，含进程启动）。
 // 外部 PostgreSQL：本机无环境，未测（DATABASE_URL 路径与 PGlite 同 SQL，
 // 但连接池/并发行为不同，数字不可外推）。
 import { spawn } from "node:child_process";
@@ -16,7 +17,6 @@ import { mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, writeFileSync } 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes, createHash } from "node:crypto";
-import TinyPinyin from "tiny-pinyin";
 import * as Y from "yjs";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import WebSocket from "ws";
@@ -110,43 +110,9 @@ const stage = async (name, fn) => {
   }
 };
 
-/* ---------- 索引复刻（与 apps/server/src/search.ts buildPageIndex 同规则） ---------- */
-const HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
-const SEGMENT_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+|[a-z0-9]+/g;
-function termFrequencies(text) {
-  const tf = new Map();
-  const add = (t) => tf.set(t, (tf.get(t) ?? 0) + 1);
-  for (const m of text.toLowerCase().matchAll(SEGMENT_RE)) {
-    const seg = m[0];
-    if (!HAN_RE.test(seg[0])) { add(seg); continue; }
-    const chars = [...seg];
-    for (const c of chars) add(c);
-    for (let i = 0; i + 1 < chars.length; i++) add(chars[i] + chars[i + 1]);
-  }
-  return tf;
-}
-function pinyinFields(text) {
-  let full = "", initials = "";
-  for (const tok of TinyPinyin.parse(text)) {
-    if (tok.type === 2) {
-      const py = tok.target.toLowerCase();
-      full += py;
-      initials += py[0] ?? "";
-    }
-  }
-  return { full, initials };
-}
+/* ---------- 种子正文提取（search_pages.body_text，索引由服务端重建） ---------- */
 const bodyTextOf = (content) =>
   content.map((b) => b.content?.map((c) => c.text ?? "").join("") ?? "").filter(Boolean).join("\n");
-function buildIndex(title, content) {
-  const bodyText = bodyTextOf(content);
-  const terms = new Map();
-  for (const [t, n] of termFrequencies(title)) terms.set(t, (terms.get(t) ?? 0) + n * 10);
-  for (const [t, n] of termFrequencies(bodyText)) terms.set(t, (terms.get(t) ?? 0) + Math.min(n, 8));
-  const tp = pinyinFields(title);
-  const bp = pinyinFields(bodyText);
-  return { bodyText, titlePinyin: tp.full, titleInitials: tp.initials, bodyInitials: bp.initials, terms };
-}
 
 let users = [];
 let wsId = null;
@@ -207,7 +173,6 @@ try {
     const db = new PGlite(pgliteDir);
     await db.waitReady;
     const t0 = Date.now();
-    let termRows = 0;
 
     const insertChunk = async (table, cols, rows, chunkSize = 500) => {
       for (let s = 0; s < rows.length; s += chunkSize) {
@@ -217,26 +182,6 @@ try {
       }
     };
     await db.exec("SET synchronous_commit=off");
-    // search_terms 千万行级：先卸 PK/索引/FK 做 heap 字面插入、灌完原样重建，
-    // 最终 schema 与迁移一致（仅种子装载优化，PGlite 参数化插入慢一个量级）。
-    const fk = await db.query(
-      `SELECT conname FROM pg_constraint WHERE conrelid='search_terms'::regclass AND contype='f'`,
-    );
-    const fkName = fk.rows[0]?.conname;
-    await db.exec(`
-      ALTER TABLE search_terms DROP CONSTRAINT IF EXISTS search_terms_pkey;
-      DROP INDEX IF EXISTS idx_search_terms_lookup;
-      DROP INDEX IF EXISTS idx_search_terms_page;
-      ${fkName ? `ALTER TABLE search_terms DROP CONSTRAINT "${fkName}";` : ""}
-    `);
-    let termBuf = [];
-    const flushTerms = async () => {
-      while (termBuf.length) {
-        const part = termBuf.splice(0, 20000);
-        await db.exec(`INSERT INTO search_terms(workspace_id,term,page_id,score) VALUES ${part.join(",")}`);
-      }
-    };
-
     // 收集待灌页面（流式分批，批内建索引）
     const batches = [];
     const normal = [];
@@ -272,49 +217,36 @@ try {
             await insertChunk("row_values", ["row_page_id", "database_id", "values", "sort_order", "updated_at"],
               rowItems.map((p) => [p.meta.id, lay.dbPageId, JSON.stringify(p.values), p.sortOrder, p.meta.updatedAt]));
           }
-          const searchPages = [];
-          for (const p of items) {
-            const idx = buildIndex(p.meta.title, p.content);
-            searchPages.push([p.meta.id, wsId, p.meta.title, null, idx.bodyText, idx.titlePinyin, idx.titleInitials, idx.bodyInitials, p.meta.updatedAt]);
-            for (const [term, score] of idx.terms) {
-              // term 只含汉字/拉丁/数字，仍转义单引号保底
-              termBuf.push(`('${wsId}','${term.replace(/'/g, "''")}','${p.meta.id}',${score})`);
-              termRows += 1;
-            }
-          }
+          const searchPages = items.map((p) => [
+            p.meta.id, wsId, p.meta.title, null, bodyTextOf(p.content),
+            "", "", "", p.meta.updatedAt,
+          ]);
           await insertChunk("search_pages",
             ["page_id", "workspace_id", "title", "icon", "body_text", "title_pinyin", "title_initials", "body_initials", "updated_at"],
             searchPages, 200);
           await db.query("COMMIT");
-          if (termBuf.length >= 20000) await flushTerms();
         } catch (e) {
           await db.query("ROLLBACK").catch(() => {});
           throw e;
         }
       }
-      log(`bulk seed progress: ${fmtMs(Date.now() - t0)} elapsed, termRows so far ${termRows}`);
+      log(`bulk seed progress: ${fmtMs(Date.now() - t0)} elapsed`);
     }
-    await flushTerms();
-    log(`terms inserted, rebuilding PK/indexes/FK (${fmtMs(Date.now() - t0)} elapsed)`);
-    await db.exec(`
-      ALTER TABLE search_terms ADD PRIMARY KEY(workspace_id, term, page_id);
-      CREATE INDEX idx_search_terms_lookup ON search_terms(workspace_id, term);
-      CREATE INDEX idx_search_terms_page ON search_terms(page_id);
-      ${fkName ? `ALTER TABLE search_terms ADD CONSTRAINT "${fkName}" FOREIGN KEY(page_id) REFERENCES pages(id) ON DELETE CASCADE;` : ""}
-      ANALYZE search_terms;
-      ANALYZE search_pages;
-      ANALYZE pages;
-    `);
+    // 删索引版本标记：重启时服务端全量重建 postings（模拟旧库升级路径）
+    await db.query("DELETE FROM kv WHERE key='search_index_version'");
+    await db.exec("ANALYZE search_pages; ANALYZE pages;");
     const count = await db.query("SELECT count(*)::int AS n FROM pages WHERE workspace_id=$1", [wsId]);
-    R.bulkSeed = { ms: Date.now() - t0, termRowsInserted: termRows, pagesInDb: count.rows[0].n };
+    R.bulkSeed = { ms: Date.now() - t0, pagesInDb: count.rows[0].n };
     R.rawTextBytes = rawTextBytes;
-    log(`bulk seeded: pages=${count.rows[0].n} termRows=${termRows} in ${fmtMs(R.bulkSeed.ms)}, raw text ${fmtBytes(rawTextBytes)}`);
+    log(`bulk seeded: pages=${count.rows[0].n} in ${fmtMs(R.bulkSeed.ms)}, raw text ${fmtBytes(rawTextBytes)}`);
     await db.close();
   });
 
+  const restartT0 = Date.now();
   startServer();
   await waitHealth();
-  log("server restarted with full corpus");
+  R.indexRebuildMs = Date.now() - restartT0;
+  log(`server restarted with full corpus (boot+index rebuild ${fmtMs(R.indexRebuildMs)})`);
 
   /* ---------- 接口量测：单用户顺序基线 ---------- */
   const scratchPages = [];
@@ -332,11 +264,13 @@ try {
     const pageId = lay.pageId((round * 37 + userIdx * 101) % PAGES);
     return [
       ["pages-list", () => api("GET", `/api/workspaces/${wsId}/pages`, users[userIdx].token)],
+      ["pages-list-page1", () => api("GET", `/api/workspaces/${wsId}/pages?limit=100&offset=0`, users[userIdx].token)],
       ["search-zh", () => api("GET", `/api/workspaces/${wsId}/search?q=${encodeURIComponent(zh)}`, users[userIdx].token)],
       ["search-pinyin", () => api("GET", `/api/workspaces/${wsId}/search?q=${py}`, users[userIdx].token)],
       ["search-initials", () => api("GET", `/api/workspaces/${wsId}/search?q=${ini}`, users[userIdx].token)],
       ["doc-get", () => api("GET", `/api/pages/${pageId}/doc`, users[userIdx].token)],
       ["database-get", () => api("GET", `/api/pages/${lay.dbPageId}/database`, users[userIdx].token)],
+      ["database-page1", () => api("GET", `/api/pages/${lay.dbPageId}/database?limit=100&offset=0`, users[userIdx].token)],
       ["backlinks", () => api("GET", `/api/pages/${pageId}/backlinks`, users[userIdx].token)],
       ["doc-put", () => api("PUT", `/api/pages/${scratchPages[userIdx]}/doc`, users[userIdx].token, {
         content: [{ id: "perf-block", type: "paragraph", props: {}, content: [{ type: "text", text: `压测保存 ${round}：同步引擎保证多端一致，搜索索引增量更新。`, styles: {} }], children: [] }],
@@ -387,7 +321,7 @@ try {
     }));
     const wallMs = Date.now() - t0;
     const total = Object.values(bucket).reduce((a, v) => a + v.ms.length + v.errors, 0);
-    log(`concurrent 5 users × ${ROUNDS} rounds × 8 endpoints = ${total} req in ${fmtMs(wallMs)} (${(total / (wallMs / 1000)).toFixed(1)} req/s):`);
+    log(`concurrent 5 users × ${ROUNDS} rounds × ${Object.keys(bucket).length} endpoints = ${total} req in ${fmtMs(wallMs)} (${(total / (wallMs / 1000)).toFixed(1)} req/s):`);
     R.apiConcurrent = { ...summarize(bucket), wallMs, totalRequests: total, reqPerSec: total / (wallMs / 1000) };
   });
 

@@ -1,11 +1,14 @@
 // 本地搜索核心：应用层预分词（调研结论 docs/research-tech-stack.md §4）。
 // 一期方案：汉字 unigram+bigram（零词典、二字词召回完整）+ 拉丁词整词/前缀
-// + 拼音全拼/首字母（tiny-pinyin，dist 36KB）。jieba JS 实现 8.7–16MB
-// 过重，一期不引入；分词规则变更靠 indexer_version 全量重建。
-import TinyPinyin from "tiny-pinyin";
+// + 拼音全拼/首字母。拼音用 pinyin-pro（词组级多音字消歧：备份 beifen、
+// 迁移 qianyi、银行 yinhang；旧 tiny-pinyin 默认读音错误已弃用），
+// 与服务端 apps/server/src/search.ts 同源。jieba JS 实现 8.7–16MB
+// 过重，不引入；分词/拼音规则变更靠 INDEXER_VERSION 全量重建。
+import { pinyin } from "pinyin-pro";
 import type { PageMeta } from "@xingxing/core";
 
-export const INDEXER_VERSION = 1;
+// v2：拼音库 tiny-pinyin → pinyin-pro（多音字读音修正），触发全量重建。
+export const INDEXER_VERSION = 2;
 
 /** 单页索引记录：倒排 postings 之外，摘要与拼音扫描靠它。 */
 export interface PageIndexRecord {
@@ -72,16 +75,39 @@ export function segmentText(text: string): string {
   return parts.join(" ");
 }
 
-/** 汉字串 → 全拼连写 + 首字母连写（多音字取 tiny-pinyin 默认读音）。 */
+/** 汉字串 → 全拼连写 + 首字母连写（pinyin-pro 词组消歧，ü 写 v）。
+ * 与服务端 search.ts pinyinFields 同实现（含片段缓存）。 */
+const HAN_RUN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+/g;
+// 汉字片段 → 拼音缓存：正文句式大量重复，索引构建/重建时命中率很高。
+// 片段内词组消歧不受影响（词组不跨标点/拉丁边界）。
+const pinyinCache = new Map<string, { full: string; initials: string }>();
+function pinyinOfRun(run: string): { full: string; initials: string } {
+  const hit = pinyinCache.get(run);
+  if (hit) return hit;
+  // pinyin-pro type:"array" 与 [...run] 逐字对齐；ü 写 v（与输入 lvse 一致）
+  const arr = pinyin(run, { toneType: "none", type: "array" });
+  const chars = [...run];
+  let full = "";
+  let initials = "";
+  for (let i = 0; i < chars.length; i++) {
+    const py = (arr[i] ?? "").toLowerCase().replace(/ü/g, "v");
+    if (!/^[a-z]+$/.test(py)) continue;
+    full += py;
+    initials += py[0];
+  }
+  const out = { full, initials };
+  if (pinyinCache.size > 20000) pinyinCache.clear();
+  pinyinCache.set(run, out);
+  return out;
+}
+
 export function pinyinFields(text: string): { full: string; initials: string } {
   let full = "";
   let initials = "";
-  for (const tok of TinyPinyin.parse(text)) {
-    if (tok.type === 2) {
-      const py = tok.target.toLowerCase();
-      full += py;
-      initials += py[0] ?? "";
-    }
+  for (const m of text.matchAll(HAN_RUN_RE)) {
+    const r = pinyinOfRun(m[0]);
+    full += r.full;
+    initials += r.initials;
   }
   return { full, initials };
 }

@@ -323,13 +323,12 @@ export const SEARCH_QUERIES = {
     "主题", "性能", "存储", "索引", "权限", "备份", "迁移", "渲染",
     "缓存", "队列", "接口", "日志",
   ],
-  // 注：tiny-pinyin 多音字默认读音与正确拼音不符（备份→baofen、迁移→qieyi），
-  // 这里用索引里实际存在的读音保证有命中；正确拼音 beifen/qianyi 搜不到是
-  // 已记录的产品问题，见 docs/performance.md。
+  // 注：备份/迁移用正确拼音 beifen/qianyi（pinyin-pro 已修正多音字；
+  // 基线轮曾因 tiny-pinyin 错音被迫用 baofen/qieyi，见 docs/performance.md）。
   pinyin: [
     "chanpin", "sousuo", "tongbu", "bianjiqi", "bushu", "xiezuo",
     "daochu", "shujuku", "zhuti", "xingneng", "cunchu", "suoyin",
-    "quanxian", "baofen", "qieyi", "xuanran", "huancun", "duilie",
+    "quanxian", "beifen", "qianyi", "xuanran", "huancun", "duilie",
     "jiekou", "rizhi",
   ],
   initials: [

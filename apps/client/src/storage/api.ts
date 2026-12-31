@@ -289,11 +289,19 @@ export class ApiStorage implements Storage {
   }
 
   async listPages(workspaceId: string): Promise<PageMeta[]> {
-    const { pages } = await this.request<{ pages: PageMeta[] }>(
-      "GET",
-      `/api/workspaces/${workspaceId}/pages`,
-    );
-    return pages;
+    // 分页拉取（单响应有界）；旧服务端无 nextOffset 字段时一页即全量。
+    const all: PageMeta[] = [];
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const r: { pages: PageMeta[]; nextOffset?: number | null } =
+        await this.request(
+          "GET",
+          `/api/workspaces/${workspaceId}/pages?limit=1000&offset=${offset}`,
+        );
+      all.push(...r.pages);
+      offset = r.nextOffset ?? null;
+    }
+    return all;
   }
   async createPage(input: CreatePageInput): Promise<PageMeta> {
     const { page } = await this.request<{ page: PageMeta }>(
@@ -433,10 +441,22 @@ export class ApiStorage implements Storage {
     return backlinks;
   }
   async getDatabase(pageId: string): Promise<DatabaseData | null> {
-    const { database } = await this.request<{ database: DatabaseData | null }>(
-      "GET",
-      `/api/pages/${pageId}/database`,
-    );
+    // 分页拉行（def 只在第一页取）；旧服务端无 nextOffset 时一页即全量。
+    let database: DatabaseData | null = null;
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const r: {
+        database: DatabaseData | null;
+        nextOffset?: number | null;
+      } = await this.request(
+        "GET",
+        `/api/pages/${pageId}/database?limit=1000&offset=${offset}`,
+      );
+      if (!r.database) return null;
+      if (!database) database = r.database;
+      else database.rows.push(...r.database.rows);
+      offset = r.nextOffset ?? null;
+    }
     return database;
   }
   async saveDatabaseDef(def: DatabaseDef): Promise<void> {

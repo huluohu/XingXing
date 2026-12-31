@@ -51,6 +51,11 @@ const SEED = [
     doc: [blk("paragraph", t("山海经里招摇之山有白耳猿，能言，知往事。"))],
   },
   {
+    title: "数据备份与迁移",
+    icon: "💾",
+    doc: [blk("paragraph", t("银行账户也要定期备份，迁移前先验证恢复。"))],
+  },
+  {
     title: "旅行计划",
     icon: "🧭",
     doc: [blk("paragraph", t("京都五日行程：清水寺、岚山、伏见稻荷，行李清单另附。"))],
@@ -112,7 +117,7 @@ try {
 
   const stats = await page.evaluate(() => window.__xxSearchStats ?? null);
   console.log("index stats:", JSON.stringify(stats));
-  check("首次建索引（Worker）完成", !!stats && stats.indexedPages === 4, JSON.stringify(stats));
+  check("首次建索引（Worker）完成", !!stats && stats.indexedPages === 5, JSON.stringify(stats));
 
   const zh = await search("本地优先");
   check("中文词命中", zh.length > 0 && zh[0].title === "产品思考", zh.map((h) => h.title).join(","));
@@ -129,6 +134,16 @@ try {
 
   const initials = await search("cpsk");
   check("拼音首字母命中", initials.length > 0 && initials[0].title === "产品思考", initials.map((h) => h.title).join(","));
+
+  // 拼音多音字正确读音（pinyin-pro）：备份 beifen / 迁移 qianyi 命中，
+  // 旧 tiny-pinyin 错音 baofen 不命中
+  for (const q of ["beifen", "qianyi", "yh"]) {
+    const r = await search(q);
+    check(`正确拼音 ${q} 命中`, r.some((h) => h.title === "数据备份与迁移"),
+      r.map((h) => h.title).join(","));
+  }
+  const wrongPy = await search("baofen");
+  check("错音 baofen 不命中", !wrongPy.some((h) => h.title === "数据备份与迁移"));
 
   const prefix = await search("notio");
   check("英文前缀命中", prefix.length > 0 && prefix[0].title === "产品思考", prefix.map((h) => h.title).join(","));

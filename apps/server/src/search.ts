@@ -1,7 +1,13 @@
 // 服务端搜索与双链提取：与客户端同一规则（apps/client/src/search/core.ts、
-// links.ts）——汉字 unigram+bigram 预分词 + 拼音全拼/首字母，零词典。
-// 规则变更时两边同步改，索引靠保存时增量重建收敛。
-import TinyPinyin from "tiny-pinyin";
+// links.ts）——汉字 unigram+bigram 预分词 + 拼音全拼/首字母。
+// 拼音用 pinyin-pro（词组级多音字消歧：备份 beifen、迁移 qianyi、
+// 银行 yinhang；旧 tiny-pinyin 默认读音错误已弃用），两端同源。
+// 规则变更时两边同步改，并 bump SEARCH_INDEX_VERSION 触发服务端全量重建
+// （客户端 bump INDEXER_VERSION）。
+import { pinyin } from "pinyin-pro";
+
+/** 服务端搜索索引版本：变更分词/拼音规则时 +1，启动时自动全量重建。 */
+export const SEARCH_INDEX_VERSION = 2;
 
 const HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 const SEGMENT_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+|[a-z0-9]+/g;
@@ -35,15 +41,37 @@ export function termFrequencies(text: string): Map<string, number> {
   return tf;
 }
 
+const HAN_RUN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+/g;
+// 汉字片段 → 拼音缓存：正文句式大量重复，索引构建/重建时命中率很高。
+// 片段内词组消歧不受影响（词组不跨标点/拉丁边界）。
+const pinyinCache = new Map<string, { full: string; initials: string }>();
+function pinyinOfRun(run: string): { full: string; initials: string } {
+  const hit = pinyinCache.get(run);
+  if (hit) return hit;
+  // pinyin-pro type:"array" 与 [...run] 逐字对齐；ü 写 v（与输入 lvse 一致）
+  const arr = pinyin(run, { toneType: "none", type: "array" });
+  const chars = [...run];
+  let full = "";
+  let initials = "";
+  for (let i = 0; i < chars.length; i++) {
+    const py = (arr[i] ?? "").toLowerCase().replace(/ü/g, "v");
+    if (!/^[a-z]+$/.test(py)) continue;
+    full += py;
+    initials += py[0];
+  }
+  const out = { full, initials };
+  if (pinyinCache.size > 20000) pinyinCache.clear();
+  pinyinCache.set(run, out);
+  return out;
+}
+
 export function pinyinFields(text: string): { full: string; initials: string } {
   let full = "";
   let initials = "";
-  for (const tok of TinyPinyin.parse(text)) {
-    if (tok.type === 2) {
-      const py = tok.target.toLowerCase();
-      full += py;
-      initials += py[0] ?? "";
-    }
+  for (const m of text.matchAll(HAN_RUN_RE)) {
+    const r = pinyinOfRun(m[0]);
+    full += r.full;
+    initials += r.initials;
   }
   return { full, initials };
 }
@@ -182,8 +210,41 @@ export interface PageIndex {
   terms: Map<string, number>;
 }
 
-export function buildPageIndex(title: string, content: unknown): PageIndex {
-  const bodyText = extractText(content).split(LINK_PLACEHOLDER).join("");
+/**
+ * 拼音候选词条命名空间：\u0002 前缀与正常 term（汉字/拉丁/数字）不冲突。
+ * 标题全拼/标题首字母/正文首字母三字段的 bigram 并入同一命名空间，
+ * 分值取字段权重（50/45/6，与 bonusScore 一致）供候选预排序；
+ * 最终得分仍由 bonusScore 按记录字段精确计算。
+ */
+export const PINYIN_TERM_PREFIX = "\u0002P";
+export function pinyinQueryTerms(q: string): string[] {
+  const out = new Set<string>();
+  for (let i = 0; i + 1 < q.length; i++) {
+    out.add(PINYIN_TERM_PREFIX + q.slice(i, i + 2));
+  }
+  return [...out];
+}
+
+function addPinyinTerms(
+  terms: Map<string, number>,
+  field: string,
+  weight: number,
+): void {
+  for (let i = 0; i + 1 < field.length; i++) {
+    const t = PINYIN_TERM_PREFIX + field.slice(i, i + 2);
+    if ((terms.get(t) ?? 0) < weight) terms.set(t, weight);
+  }
+}
+
+/**
+ * 标题+正文纯文本 → 索引词条（含拼音 bigram 词条）与拼音字段。
+ * 增量重索引靠它从旧记录（title/body_text）重算旧词条做 diff，
+ * 全量重建靠它从 search_pages 重算——同一入口保证三处一致。
+ */
+export function indexTermsFor(
+  title: string,
+  bodyText: string,
+): Omit<PageIndex, "bodyText"> {
   const terms = new Map<string, number>();
   for (const [t, n] of termFrequencies(title)) {
     terms.set(t, (terms.get(t) ?? 0) + n * 10);
@@ -193,13 +254,78 @@ export function buildPageIndex(title: string, content: unknown): PageIndex {
   }
   const tp = pinyinFields(title);
   const bp = pinyinFields(bodyText);
+  addPinyinTerms(terms, tp.full, 50);
+  addPinyinTerms(terms, tp.initials, 45);
+  addPinyinTerms(terms, bp.initials, 6);
   return {
-    bodyText,
     titlePinyin: tp.full,
     titleInitials: tp.initials,
     bodyInitials: bp.initials,
     terms,
   };
+}
+
+export function buildPageIndex(title: string, content: unknown): PageIndex {
+  const bodyText = extractText(content).split(LINK_PLACEHOLDER).join("");
+  return { bodyText, ...indexTermsFor(title, bodyText) };
+}
+
+/* ---------- postings 打包（search_postings.postings BYTEA） ----------
+ * 一行 = 一个 (工作区, term, shard)，shard = pageSeq >> 10（1024 页/片）。
+ * blob 内按 seq 升序：varint(delta) + 1 字节分值（封顶 255）逐条排列，
+ * 首条 delta 为 seq 在 shard 内的偏移。常见 term 约 2B/posting，
+ * 旧 search_terms 一行一 posting 约 243B（含索引）——存储降两个量级。 */
+export const POSTING_SHARD_SHIFT = 10;
+export const postingShard = (seq: number): number => seq >> POSTING_SHARD_SHIFT;
+
+export function encodePostings(
+  shard: number,
+  entries: Iterable<readonly [number, number]>,
+): Buffer {
+  const sorted = [...entries].sort((a, b) => a[0] - b[0]);
+  const bytes: number[] = [];
+  let prev = shard << POSTING_SHARD_SHIFT;
+  for (const [seq, score] of sorted) {
+    let delta = seq - prev;
+    prev = seq;
+    for (;;) {
+      const b = delta & 0x7f;
+      delta >>= 7;
+      if (delta === 0) {
+        bytes.push(b);
+        break;
+      }
+      bytes.push(b | 0x80);
+    }
+    bytes.push(Math.min(255, Math.max(0, Math.round(score))));
+  }
+  return Buffer.from(bytes);
+}
+
+/** 解包为 [seq, score] 列表（seq 升序）。blob 损坏时抛错，不静默吞。 */
+export function decodePostings(
+  shard: number,
+  blob: Uint8Array,
+): [number, number][] {
+  const out: [number, number][] = [];
+  let seq = shard << POSTING_SHARD_SHIFT;
+  let i = 0;
+  while (i < blob.length) {
+    let delta = 0;
+    let shift = 0;
+    for (;;) {
+      if (i >= blob.length) throw new Error("postings blob 截断");
+      const b = blob[i++];
+      delta |= (b & 0x7f) << shift;
+      if ((b & 0x80) === 0) break;
+      shift += 7;
+      if (shift > 28) throw new Error("postings blob varint 过长");
+    }
+    if (i >= blob.length) throw new Error("postings blob 截断");
+    seq += delta;
+    out.push([seq, blob[i++]]);
+  }
+  return out;
 }
 
 export interface ParsedQuery {

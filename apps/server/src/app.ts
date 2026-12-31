@@ -47,12 +47,19 @@ import {
 import { EventsHub, createCollab } from "./collab.js";
 import {
   LINK_PLACEHOLDER,
+  POSTING_SHARD_SHIFT,
+  SEARCH_INDEX_VERSION,
   bonusScore,
   buildPageIndex,
   contentChars,
+  decodePostings,
+  encodePostings,
   extractLinks,
+  indexTermsFor,
   makeSnippet,
   parseQuery,
+  pinyinQueryTerms,
+  postingShard,
   titleHighlights,
   type SearchRecord,
 } from "./search.js";
@@ -851,11 +858,54 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    * 子页收紧生效，放宽不越父级。owner/admin 不绕过 private/restricted。 */
   type Access = "view" | "edit" | null;
   const ACCESS_RANK = { view: 1, edit: 2 } as const;
+  const ownAccess = (
+    p: Row,
+    userId: string,
+    role: Role | null,
+    grantLevel: string | undefined,
+  ): Access => {
+    const vis = (p.visibility as string) ?? "workspace";
+    if (vis === "private") return p.created_by === userId ? "edit" : null;
+    if (vis === "restricted") {
+      if (p.created_by === userId) return "edit";
+      return grantLevel === "edit" ? "edit" : grantLevel === "view" ? "view" : null;
+    }
+    if (!role) return null;
+    return role === "viewer" ? "view" : "edit";
+  };
+  /**
+   * 权限映射缓存：按 (工作区, 用户) 缓存整图，workspaces.access_version
+   * 做失效校验（页面/成员/授权变更时 bumpAccessVersion 同事务 +1）。
+   * 每请求只多一条 PK 查询读 version，跨实例也一致；
+   * 返回的 Map 为共享只读，调用方不得修改。
+   */
+  const accessCache = new Map<
+    string,
+    { version: number; map: Map<string, Access> }
+  >();
+  async function bumpAccessVersion(tx: Db, workspaceId: string): Promise<void> {
+    await tx.query(
+      "UPDATE workspaces SET access_version=access_version+1 WHERE id=$1",
+      [workspaceId],
+    );
+  }
   async function accessMap(
     userId: string,
     workspaceId: string,
   ): Promise<Map<string, Access>> {
-    const role = await roleOf(userId, workspaceId);
+    const head = await db.query<Row>(
+      `SELECT w.access_version AS v,
+         (SELECT role FROM workspace_members
+          WHERE workspace_id=w.id AND user_id=$2) AS role
+       FROM workspaces w WHERE w.id=$1`,
+      [workspaceId, userId],
+    );
+    if (!head[0]) return new Map();
+    const version = Number(head[0].v);
+    const cacheKey = workspaceId + "\u0000" + userId;
+    const hit = accessCache.get(cacheKey);
+    if (hit && hit.version === version) return hit.map;
+    const role = (head[0].role as Role | null) ?? null;
     const pages = await db.query<Row>(
       `SELECT id, parent_id, database_id, visibility, created_by
        FROM pages WHERE workspace_id=$1`,
@@ -870,23 +920,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const grantOf = new Map(grants.map((g) => [g.page_id as string, g.level as string]));
     const byId = new Map(pages.map((p) => [p.id as string, p]));
     const memo = new Map<string, Access>();
-    const own = (p: Row): Access => {
-      const vis = (p.visibility as string) ?? "workspace";
-      if (vis === "private") return p.created_by === userId ? "edit" : null;
-      if (vis === "restricted") {
-        if (p.created_by === userId) return "edit";
-        const g = grantOf.get(p.id as string);
-        return g === "edit" ? "edit" : g === "view" ? "view" : null;
-      }
-      if (!role) return null;
-      return role === "viewer" ? "view" : "edit";
-    };
     const resolve = (id: string, seen: Set<string>): Access => {
       if (memo.has(id)) return memo.get(id)!;
       const p = byId.get(id);
       if (!p || seen.has(id)) return null;
       seen.add(id);
-      let acc = own(p);
+      let acc = ownAccess(p, userId, role, grantOf.get(id));
       const parentId = (p.parent_id as string | null) ?? (p.database_id as string | null);
       if (acc && parentId && byId.has(parentId)) {
         const parentAcc = resolve(parentId, seen);
@@ -897,16 +936,48 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       return acc;
     };
     for (const p of pages) resolve(p.id as string, new Set());
+    if (accessCache.size > 256) accessCache.clear();
+    accessCache.set(cacheKey, { version, map: memo });
     return memo;
   }
+  /**
+   * 单页权限：只走祖先链（递归 CTE 一条查询），不扫全工作区。
+   * 与 accessMap 同语义：链上更严者胜，任一环无权即无权，环路判无权。
+   */
   async function pageAccessById(userId: string, pageId: string): Promise<Access> {
-    const rows = await db.query<Row>(
-      "SELECT workspace_id FROM pages WHERE id=$1",
+    const chain = await db.query<Row>(
+      `WITH RECURSIVE chain AS (
+         SELECT id, workspace_id, parent_id, database_id, visibility,
+                created_by, 0 AS depth
+         FROM pages WHERE id=$1
+         UNION ALL
+         SELECT p.id, p.workspace_id, p.parent_id, p.database_id,
+                p.visibility, p.created_by, c.depth + 1
+         FROM pages p
+         JOIN chain c ON p.id = COALESCE(c.parent_id, c.database_id)
+           AND p.workspace_id = c.workspace_id
+         WHERE c.depth < 100
+       )
+       SELECT * FROM chain ORDER BY depth`,
       [pageId],
     );
-    if (!rows[0]) return null;
-    const map = await accessMap(userId, rows[0].workspace_id as string);
-    return map.get(pageId) ?? null;
+    if (!chain[0]) return null;
+    if (new Set(chain.map((r) => r.id)).size !== chain.length) return null;
+    const workspaceId = chain[0].workspace_id as string;
+    const role = await roleOf(userId, workspaceId);
+    const grants = await db.query<Row>(
+      `SELECT page_id, level FROM page_permissions
+       WHERE user_id=$1 AND page_id = ANY($2)`,
+      [userId, chain.map((r) => r.id as string)],
+    );
+    const grantOf = new Map(grants.map((g) => [g.page_id as string, g.level as string]));
+    let acc: Access = "edit";
+    for (const p of chain) {
+      const own = ownAccess(p, userId, role, grantOf.get(p.id as string));
+      if (!own) return null;
+      if (ACCESS_RANK[own] < ACCESS_RANK[acc]) acc = own;
+    }
+    return acc;
   }
   async function getPageRow(pageId: string): Promise<Row> {
     const rows = await db.query<Row>("SELECT * FROM pages WHERE id=$1", [pageId]);
@@ -927,45 +998,346 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     return page;
   }
 
-  /* ---------- 索引 / 反链 / 快照维护 ---------- */
+  /* ---------- 索引 / 反链 / 快照维护 ----------
+   * 搜索索引 v2：search_postings 打包 postings（search.ts 编解码）。
+   * 写路径一律批量：旧词条从旧 search_pages 记录重算做 diff，
+   * 只触碰变化的 (term, shard) 行，一次 unnest 取回、一次 unnest 写回。 */
+  const wsSeqCache = new Map<string, number>();
+  async function workspaceSeq(tx: Db, workspaceId: string): Promise<number> {
+    const hit = wsSeqCache.get(workspaceId);
+    if (hit !== undefined) return hit;
+    const rows = await tx.query<Row>(
+      "SELECT seq FROM workspaces WHERE id=$1",
+      [workspaceId],
+    );
+    if (!rows[0]) throw notFound("工作区");
+    const seq = Number(rows[0].seq);
+    wsSeqCache.set(workspaceId, seq);
+    return seq;
+  }
+
+  interface PostingChange {
+    term: string;
+    shard: number;
+    seq: number;
+    /** null = 删除该 posting */
+    score: number | null;
+  }
+  async function applyPostingChanges(
+    tx: Db,
+    wsSeq: number,
+    changes: PostingChange[],
+  ): Promise<void> {
+    if (!changes.length) return;
+    const groups = new Map<
+      string,
+      { term: string; shard: number; edits: Map<number, number | null> }
+    >();
+    for (const c of changes) {
+      const key = c.shard + "\u0000" + c.term;
+      let g = groups.get(key);
+      if (!g) {
+        g = { term: c.term, shard: c.shard, edits: new Map() };
+        groups.set(key, g);
+      }
+      g.edits.set(c.seq, c.score);
+    }
+    const keys = [...groups.values()];
+    for (let s = 0; s < keys.length; s += 1000) {
+      const part = keys.slice(s, s + 1000);
+      const existing = await tx.query<Row>(
+        `SELECT term, shard, postings FROM search_postings
+         WHERE ws_seq=$1
+           AND (term, shard) IN (SELECT * FROM unnest($2::text[], $3::int[]))`,
+        [wsSeq, part.map((g) => g.term), part.map((g) => g.shard)],
+      );
+      const blobOf = new Map(
+        existing.map((r) => [
+          Number(r.shard) + "\u0000" + (r.term as string),
+          r.postings as Uint8Array,
+        ]),
+      );
+      const upTerm: string[] = [];
+      const upShard: number[] = [];
+      const upHex: string[] = [];
+      const delTerm: string[] = [];
+      const delShard: number[] = [];
+      for (const g of part) {
+        const blob = blobOf.get(g.shard + "\u0000" + g.term);
+        const entries = new Map<number, number>(
+          blob ? decodePostings(g.shard, blob) : [],
+        );
+        for (const [seq, score] of g.edits) {
+          if (score === null) entries.delete(seq);
+          else entries.set(seq, score);
+        }
+        if (entries.size === 0) {
+          if (blob) {
+            delTerm.push(g.term);
+            delShard.push(g.shard);
+          }
+        } else {
+          upTerm.push(g.term);
+          upShard.push(g.shard);
+          upHex.push(encodePostings(g.shard, entries).toString("hex"));
+        }
+      }
+      if (upTerm.length) {
+        await tx.query(
+          `INSERT INTO search_postings(ws_seq, term, shard, postings)
+           SELECT $1, t, s, decode(h, 'hex')
+           FROM unnest($2::text[], $3::int[], $4::text[]) AS u(t, s, h)
+           ON CONFLICT (ws_seq, term, shard)
+           DO UPDATE SET postings = EXCLUDED.postings`,
+          [wsSeq, upTerm, upShard, upHex],
+        );
+      }
+      if (delTerm.length) {
+        await tx.query(
+          `DELETE FROM search_postings
+           WHERE ws_seq=$1
+             AND (term, shard) IN (SELECT * FROM unnest($2::text[], $3::int[]))`,
+          [wsSeq, delTerm, delShard],
+        );
+      }
+    }
+  }
+
+  /** 批量重索引（同工作区）：import/单页保存共用，单页即批量大小 1。 */
+  async function reindexPagesBatch(
+    tx: Db,
+    items: { page: Row; content: unknown }[],
+  ): Promise<void> {
+    if (!items.length) return;
+    const workspaceId = items[0].page.workspace_id as string;
+    if (items.some((it) => it.page.workspace_id !== workspaceId)) {
+      throw new Error("reindexPagesBatch 只接受同一工作区的页面");
+    }
+    const wsSeq = await workspaceSeq(tx, workspaceId);
+    const ids = items.map((it) => it.page.id as string);
+    const oldRows = await tx.query<Row>(
+      `SELECT page_id, seq, title, body_text FROM search_pages
+       WHERE page_id = ANY($1)`,
+      [ids],
+    );
+    const oldById = new Map(oldRows.map((r) => [r.page_id as string, r]));
+
+    interface Prepared {
+      pageId: string;
+      title: string;
+      icon: string | null;
+      deleted: boolean;
+      oldTerms: Map<string, number> | null;
+      idx: ReturnType<typeof buildPageIndex> | null;
+    }
+    const prepared: Prepared[] = items.map(({ page, content }) => {
+      const pageId = page.id as string;
+      const old = oldById.get(pageId);
+      const oldTerms = old
+        ? indexTermsFor(old.title as string, old.body_text as string).terms
+        : null;
+      const deleted =
+        page.deleted_at !== null && page.deleted_at !== undefined;
+      return {
+        pageId,
+        title: page.title as string,
+        icon: (page.icon as string | null) ?? null,
+        deleted,
+        oldTerms,
+        idx: deleted ? null : buildPageIndex(page.title as string, content),
+      };
+    });
+
+    // 先落 search_pages 拿到 seq（新页由序列分配，旧页冲突保留原 seq）
+    const seqById = new Map<string, number>();
+    const alive = prepared.filter((p) => !p.deleted);
+    for (let s = 0; s < alive.length; s += 500) {
+      const part = alive.slice(s, s + 500);
+      const rows = await tx.query<Row>(
+        `INSERT INTO search_pages(page_id, workspace_id, title, icon,
+           body_text, title_pinyin, title_initials, body_initials, updated_at)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[],
+           $5::text[], $6::text[], $7::text[], $8::text[], $9::bigint[])
+         ON CONFLICT(page_id) DO UPDATE SET
+           workspace_id=EXCLUDED.workspace_id, title=EXCLUDED.title,
+           icon=EXCLUDED.icon, body_text=EXCLUDED.body_text,
+           title_pinyin=EXCLUDED.title_pinyin,
+           title_initials=EXCLUDED.title_initials,
+           body_initials=EXCLUDED.body_initials,
+           updated_at=EXCLUDED.updated_at
+         RETURNING page_id, seq`,
+        [
+          part.map((p) => p.pageId),
+          part.map(() => workspaceId),
+          part.map((p) => p.title),
+          part.map((p) => p.icon),
+          part.map((p) => p.idx!.bodyText),
+          part.map((p) => p.idx!.titlePinyin),
+          part.map((p) => p.idx!.titleInitials),
+          part.map((p) => p.idx!.bodyInitials),
+          part.map(() => now()),
+        ],
+      );
+      for (const r of rows) seqById.set(r.page_id as string, Number(r.seq));
+    }
+    const deletedIds = prepared
+      .filter((p) => p.deleted && oldById.has(p.pageId))
+      .map((p) => p.pageId);
+    if (deletedIds.length) {
+      await tx.query("DELETE FROM search_pages WHERE page_id = ANY($1)", [
+        deletedIds,
+      ]);
+    }
+
+    const changes: PostingChange[] = [];
+    for (const p of prepared) {
+      const old = oldById.get(p.pageId);
+      const seq = p.deleted
+        ? old
+          ? Number(old.seq)
+          : null
+        : seqById.get(p.pageId)!;
+      if (seq === null) continue;
+      const shard = postingShard(seq);
+      const newTerms = p.idx?.terms ?? null;
+      if (p.oldTerms) {
+        for (const [term, score] of p.oldTerms) {
+          const next = newTerms?.get(term);
+          if (next === undefined) {
+            changes.push({ term, shard, seq, score: null });
+          } else if (next !== score) {
+            changes.push({ term, shard, seq, score: next });
+          }
+        }
+      }
+      if (newTerms) {
+        for (const [term, score] of newTerms) {
+          if (!p.oldTerms?.has(term)) {
+            changes.push({ term, shard, seq, score });
+          }
+        }
+      }
+    }
+    await applyPostingChanges(tx, wsSeq, changes);
+  }
+
   async function reindexPage(
     tx: Db,
     page: Row,
     content: unknown,
   ): Promise<void> {
-    const pageId = page.id as string;
-    const workspaceId = page.workspace_id as string;
-    await tx.query("DELETE FROM search_terms WHERE page_id=$1", [pageId]);
-    if (page.deleted_at !== null && page.deleted_at !== undefined) {
-      await tx.query("DELETE FROM search_pages WHERE page_id=$1", [pageId]);
-      return;
-    }
-    const idx = buildPageIndex(page.title as string, content);
-    await tx.query(
-      `INSERT INTO search_pages(page_id,workspace_id,title,icon,body_text,
-         title_pinyin,title_initials,body_initials,updated_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-       ON CONFLICT(page_id) DO UPDATE SET title=EXCLUDED.title,
-         icon=EXCLUDED.icon, body_text=EXCLUDED.body_text,
-         title_pinyin=EXCLUDED.title_pinyin,
-         title_initials=EXCLUDED.title_initials,
-         body_initials=EXCLUDED.body_initials, updated_at=EXCLUDED.updated_at`,
-      [
-        pageId,
-        workspaceId,
-        page.title,
-        page.icon ?? null,
-        idx.bodyText,
-        idx.titlePinyin,
-        idx.titleInitials,
-        idx.bodyInitials,
-        now(),
-      ],
+    await reindexPagesBatch(tx, [{ page, content }]);
+  }
+
+  /**
+   * 启动时索引版本检查：版本不符（旧库升级/分词拼音规则变更）则从
+   * search_pages 全量重建 postings 并刷新拼音字段，完成后写 kv 标记。
+   * 重建在单事务内：中途崩溃回滚，下次启动重试，不留半成品。
+   */
+  async function ensureSearchIndex(): Promise<void> {
+    const rows = await db.query<Row>(
+      "SELECT value FROM kv WHERE key='search_index_version'",
     );
-    for (const [term, score] of idx.terms) {
+    if (rows[0]?.value === String(SEARCH_INDEX_VERSION)) return;
+    const t0 = Date.now();
+    let pageCount = 0;
+    let didRebuild = false;
+    await db.tx(async (tx) => {
+      // 多实例同时启动时串行化重建，拿到锁后复查标记（可能已被别的实例建好）
       await tx.query(
-        "INSERT INTO search_terms(workspace_id,term,page_id,score) VALUES($1,$2,$3,$4)",
-        [workspaceId, term, pageId, score],
+        "SELECT pg_advisory_xact_lock(hashtext('xingxing_search_index'))",
+      );
+      const again = await tx.query<Row>(
+        "SELECT value FROM kv WHERE key='search_index_version'",
+      );
+      if (again[0]?.value === String(SEARCH_INDEX_VERSION)) return;
+      didRebuild = true;
+      await tx.query("DELETE FROM search_postings");
+      const wss = await tx.query<Row>("SELECT id, seq FROM workspaces");
+      for (const ws of wss) {
+        const wsSeq = Number(ws.seq);
+        // 按 shard 整片处理：该片 postings 一次算完直插，不做读-改-写合并
+        const shardRows = await tx.query<Row>(
+          `SELECT DISTINCT (seq >> ${POSTING_SHARD_SHIFT}) AS shard FROM search_pages
+           WHERE workspace_id=$1 ORDER BY shard`,
+          [ws.id],
+        );
+        for (const sr of shardRows) {
+          const shard = Number(sr.shard);
+          const lo = shard << POSTING_SHARD_SHIFT;
+          const pages = await tx.query<Row>(
+            `SELECT page_id, seq, title, body_text FROM search_pages
+             WHERE workspace_id=$1 AND seq >= $2 AND seq < $3 ORDER BY seq`,
+            [ws.id, lo, lo + (1 << POSTING_SHARD_SHIFT)],
+          );
+          pageCount += pages.length;
+          const byTerm = new Map<string, [number, number][]>();
+          const pyIds: string[] = [];
+          const pyFull: string[] = [];
+          const pyInit: string[] = [];
+          const pyBody: string[] = [];
+          for (const pg of pages) {
+            const seq = Number(pg.seq);
+            const idx = indexTermsFor(
+              pg.title as string,
+              pg.body_text as string,
+            );
+            for (const [term, score] of idx.terms) {
+              let arr = byTerm.get(term);
+              if (!arr) byTerm.set(term, (arr = []));
+              arr.push([seq, score]);
+            }
+            pyIds.push(pg.page_id as string);
+            pyFull.push(idx.titlePinyin);
+            pyInit.push(idx.titleInitials);
+            pyBody.push(idx.bodyInitials);
+          }
+          const terms = [...byTerm.entries()];
+          for (let i = 0; i < terms.length; i += 1000) {
+            const part = terms.slice(i, i + 1000);
+            await tx.query(
+              `INSERT INTO search_postings(ws_seq, term, shard, postings)
+               SELECT $1, t, $2, decode(h, 'hex')
+               FROM unnest($3::text[], $4::text[]) AS u(t, h)`,
+              [
+                wsSeq,
+                shard,
+                part.map(([term]) => term),
+                part.map(([, entries]) =>
+                  encodePostings(shard, entries).toString("hex"),
+                ),
+              ],
+            );
+          }
+          for (let i = 0; i < pyIds.length; i += 500) {
+            await tx.query(
+              `UPDATE search_pages sp SET title_pinyin=u.f,
+                 title_initials=u.i, body_initials=u.b
+               FROM unnest($1::text[], $2::text[], $3::text[], $4::text[])
+                 AS u(id, f, i, b)
+               WHERE sp.page_id = u.id`,
+              [
+                pyIds.slice(i, i + 500),
+                pyFull.slice(i, i + 500),
+                pyInit.slice(i, i + 500),
+                pyBody.slice(i, i + 500),
+              ],
+            );
+          }
+        }
+      }
+      await tx.query(
+        `INSERT INTO kv(key, value) VALUES('search_index_version', $1)
+         ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,
+        [String(SEARCH_INDEX_VERSION)],
+      );
+    });
+    if (didRebuild) {
+      // 重建批量 UPDATE 拼音字段留下的死元组立即回收（事务外执行；
+      // FULL 会短暂锁表重写，仅索引版本升级时发生一次）
+      await db.exec("VACUUM FULL search_pages");
+      app.log.info(
+        `搜索索引已重建至 v${SEARCH_INDEX_VERSION}：${pageCount} 页，${Date.now() - t0}ms`,
       );
     }
   }
@@ -1195,7 +1567,17 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   app.delete("/api/workspaces/:id", async (req) => {
     const { id } = req.params as { id: string };
     await requireRole(req, id, "owner");
-    await db.query("DELETE FROM workspaces WHERE id=$1", [id]);
+    await db.tx(async (tx) => {
+      const seq = await workspaceSeq(tx, id).catch(() => null);
+      if (seq !== null) {
+        await tx.query("DELETE FROM search_postings WHERE ws_seq=$1", [seq]);
+      }
+      await tx.query("DELETE FROM workspaces WHERE id=$1", [id]);
+    });
+    for (const k of accessCache.keys()) {
+      if (k.startsWith(id + "\u0000")) accessCache.delete(k);
+    }
+    wsSeqCache.delete(id);
     return { ok: true };
   });
 
@@ -1239,6 +1621,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
        ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=EXCLUDED.role`,
       [id, users[0].id, role, now()],
     );
+    await bumpAccessVersion(db, id);
     return reply.code(201).send({ ok: true, userId: users[0].id, role });
   });
   async function guardLastOwner(workspaceId: string, userId: string) {
@@ -1262,6 +1645,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       [role, id, userId],
     );
     if (!rows[0]) throw notFound("成员");
+    await bumpAccessVersion(db, id);
     return { ok: true };
   });
   app.delete("/api/workspaces/:id/members/:userId", async (req) => {
@@ -1273,22 +1657,61 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       "DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
       [id, userId],
     );
+    await bumpAccessVersion(db, id);
     return { ok: true };
   });
 
   /* ---------- 页面 ---------- */
+  /**
+   * 分页参数解析：不带 limit = 全量（兼容旧客户端）；
+   * 带 limit 时 limit/offset 是 SQL 扫描窗口（权限过滤在窗口内做，
+   * 受限页会让本页返回数少于 limit），nextOffset 按窗口推进，
+   * 客户端循环到 nextOffset 为 null 即拿全。total 为窗口口径总数
+   * （含无权页，仅作分页终止判断，不泄露具体页面）。
+   */
+  const parsePageWindow = (
+    req: FastifyRequest,
+  ): { limit: number | null; offset: number } => {
+    const q = (req.query ?? {}) as Row;
+    if (q.limit === undefined) return { limit: null, offset: 0 };
+    const limit = Math.min(5000, Math.max(1, Math.floor(Number(q.limit)) || 0));
+    if (!limit) throw bad("limit 不合法");
+    const offset = Math.max(0, Math.floor(Number(q.offset ?? 0)) || 0);
+    return { limit, offset };
+  };
   app.get("/api/workspaces/:id/pages", async (req) => {
     const { id } = req.params as { id: string };
     await requireRole(req, id, "viewer");
-    const rows = await db.query<Row>(
-      "SELECT * FROM pages WHERE workspace_id=$1 ORDER BY sort_order, created_at",
+    const { limit, offset } = parsePageWindow(req);
+    const totalRows = await db.query<Row>(
+      "SELECT COUNT(*)::int AS n FROM pages WHERE workspace_id=$1",
       [id],
     );
+    const total = Number(totalRows[0].n);
+    const rows =
+      limit === null
+        ? await db.query<Row>(
+            "SELECT * FROM pages WHERE workspace_id=$1 ORDER BY sort_order, created_at, id",
+            [id],
+          )
+        : await db.query<Row>(
+            `SELECT * FROM pages WHERE workspace_id=$1
+             ORDER BY sort_order, created_at, id LIMIT $2 OFFSET $3`,
+            [id, limit, offset],
+          );
     const acc = await accessMap(me(req).id, id);
+    const nextOffset =
+      limit !== null && offset + rows.length < total
+        ? offset + rows.length
+        : null;
     return {
       pages: rows
         .filter((r) => acc.get(r.id as string))
         .map((r) => mapPage({ ...r, access: acc.get(r.id as string) })),
+      total,
+      limit,
+      offset,
+      nextOffset,
     };
   });
 
@@ -1362,6 +1785,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       );
     }
     await reindexPage(tx, page, []);
+    await bumpAccessVersion(tx, input.workspaceId);
     return mapPage(page);
   }
 
@@ -1477,6 +1901,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       updated = rows[0];
       // 标题/图标/删除状态变化同步搜索索引
       await reindexPage(tx, rows[0], await docContent(tx, id));
+      await bumpAccessVersion(tx, page.workspace_id as string);
     });
     emit(req, page.workspace_id as string, "page", id);
     // 软删（deletedAt 由空变时间戳）算 page.deleted；恢复/其余修改算 page.updated
@@ -1498,7 +1923,16 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   app.delete("/api/pages/:id", async (req) => {
     const { id } = req.params as { id: string };
     const page = await requirePageRole(req, id, "member");
-    await db.query("DELETE FROM pages WHERE id=$1", [id]);
+    await db.tx(async (tx) => {
+      // postings 无 FK 级联：硬删前按旧记录词条逐条摘除
+      await reindexPage(
+        tx,
+        { ...page, deleted_at: now() },
+        [],
+      );
+      await tx.query("DELETE FROM pages WHERE id=$1", [id]);
+      await bumpAccessVersion(tx, page.workspace_id as string);
+    });
     emit(req, page.workspace_id as string, "page", id);
     fireWebhook(page.workspace_id as string, "page.deleted", {
       pageId: id, title: page.title, kind: page.kind, actorId: me(req).id,
@@ -1598,7 +2032,15 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   });
 
   /* ---------- 搜索 ---------- */
-  /** 工作区搜索（REST 与 MCP 共用）：命中按页面级权限过滤。 */
+  /**
+   * 工作区搜索（REST 与 MCP 共用）：命中按页面级权限过滤。
+   * v2 路径：只取查询词条的打包 postings 解包聚合（拼音走 bigram
+   * 候选词条，不再全工作区扫描 search_pages）；候选按预分截断后
+   * 分两段取记录——先轻字段（标题/拼音）做权限过滤与标题加分，
+   * 再只给前列候选取 body_text 算正文加分与摘要。
+   * 候选截断上限见 CANDIDATE_CAP：短语命中页的 bigram 分本就靠前，
+   * 截断不影响正常 top-limit 结果；极端同分并列时与全量排序可能差序。
+   */
   async function searchWorkspace(
     userId: string,
     id: string,
@@ -1609,65 +2051,133 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (!q.trim() || (parsed.terms.length === 0 && !parsed.pinyin)) {
       return [];
     }
-    const scores = new Map<string, number>();
+    const wsSeq = await workspaceSeq(db, id);
+    const termScores = new Map<number, number>(); // seq → term 分（计入最终分）
+    const preScores = new Map<number, number>(); // seq → 预排序分（含拼音近似分）
+    const addPostings = (
+      rows: Row[],
+      into: Map<number, number>,
+      alsoPre: boolean,
+    ) => {
+      for (const r of rows) {
+        const shard = Number(r.shard);
+        for (const [seq, score] of decodePostings(shard, r.postings as Uint8Array)) {
+          into.set(seq, (into.get(seq) ?? 0) + score);
+          if (alsoPre) preScores.set(seq, (preScores.get(seq) ?? 0) + score);
+        }
+      }
+    };
     if (parsed.terms.length) {
       const rows = await db.query<Row>(
-        `SELECT page_id, SUM(score)::int AS s FROM search_terms
-         WHERE workspace_id=$1 AND term = ANY($2) GROUP BY page_id`,
-        [id, parsed.terms],
+        `SELECT shard, postings FROM search_postings
+         WHERE ws_seq=$1 AND term = ANY($2)`,
+        [wsSeq, parsed.terms],
       );
-      for (const r of rows) scores.set(r.page_id as string, Number(r.s));
+      addPostings(rows, termScores, true);
     }
     for (const prefix of parsed.prefixTerms) {
+      // LIKE 前缀走 text_pattern_ops 索引（与 collation 无关）；
+      // JS 侧再验 startsWith 保精确
       const like = prefix.replace(/[%_\\]/g, "\\$&") + "%";
       const rows = await db.query<Row>(
-        `SELECT page_id, SUM(score)::int AS s FROM search_terms
-         WHERE workspace_id=$1 AND term LIKE $2 ESCAPE '\\' AND term <> $3
-         GROUP BY page_id`,
-        [id, like, prefix],
+        `SELECT term, shard, postings FROM search_postings
+         WHERE ws_seq=$1 AND term LIKE $2 ESCAPE '\\' AND term <> $3`,
+        [wsSeq, like, prefix],
       );
-      for (const r of rows) {
-        scores.set(r.page_id as string, (scores.get(r.page_id as string) ?? 0) + Number(r.s));
+      addPostings(
+        rows.filter((r) => (r.term as string).startsWith(prefix)),
+        termScores,
+        true,
+      );
+    }
+    if (parsed.pinyin) {
+      const pyTerms = pinyinQueryTerms(parsed.pinyin);
+      if (pyTerms.length) {
+        const rows = await db.query<Row>(
+          `SELECT term, shard, postings FROM search_postings
+           WHERE ws_seq=$1 AND term = ANY($2)`,
+          [wsSeq, pyTerms],
+        );
+        // 子串命中要求查询全部 bigram 都在（字段并集索引，靠记录字段复核）
+        const matched = new Map<number, number>();
+        const approx = new Map<number, number>();
+        for (const r of rows) {
+          const shard = Number(r.shard);
+          for (const [seq, score] of decodePostings(shard, r.postings as Uint8Array)) {
+            matched.set(seq, (matched.get(seq) ?? 0) + 1);
+            approx.set(seq, Math.max(approx.get(seq) ?? 0, score));
+          }
+        }
+        for (const [seq, n] of matched) {
+          if (n >= pyTerms.length) {
+            preScores.set(seq, (preScores.get(seq) ?? 0) + (approx.get(seq) ?? 0));
+          }
+        }
       }
     }
-    // 候选记录：term 命中 + 拼音扫描（标题全拼/首字母、正文首字母）
-    const candidateIds = new Set(scores.keys());
-    let records: Row[] = [];
-    if (parsed.pinyin) {
-      records = await db.query<Row>(
-        "SELECT * FROM search_pages WHERE workspace_id=$1",
-        [id],
-      );
-    } else if (candidateIds.size) {
-      records = await db.query<Row>(
-        "SELECT * FROM search_pages WHERE workspace_id=$1 AND page_id = ANY($2)",
-        [id, [...candidateIds]],
-      );
-    }
+    if (!preScores.size) return [];
+
+    const CANDIDATE_CAP = Math.max(limit * 20, 400);
+    const candidateSeqs = [...preScores.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, CANDIDATE_CAP)
+      .map(([seq]) => seq);
+    const light = await db.query<Row>(
+      `SELECT seq, page_id, title, icon, title_pinyin, title_initials,
+              body_initials
+       FROM search_pages WHERE workspace_id=$1 AND seq = ANY($2)`,
+      [id, candidateSeqs],
+    );
     const acc = await accessMap(userId, id);
-    const hits: SearchHit[] = [];
-    for (const r of records) {
+    interface Cand {
+      seq: number;
+      rec: SearchRecord;
+      score: number; // term 分 + 标题/拼音加分（正文短语加分待第二段）
+    }
+    const cands: Cand[] = [];
+    for (const r of light) {
       if (!acc.get(r.page_id as string)) continue;
+      const seq = Number(r.seq);
       const rec: SearchRecord = {
         pageId: r.page_id as string,
         title: r.title as string,
         icon: (r.icon as string | null) ?? null,
-        bodyText: r.body_text as string,
+        bodyText: "",
         titlePinyin: r.title_pinyin as string,
         titleInitials: r.title_initials as string,
         bodyInitials: r.body_initials as string,
       };
-      const score = (scores.get(rec.pageId) ?? 0) + bonusScore(rec, parsed);
+      // bonusScore 在 bodyText 为空时只算标题短语 + 拼音部分
+      const score = (termScores.get(seq) ?? 0) + bonusScore(rec, parsed);
       if (score <= 0) continue;
-      const { snippet, highlights } = makeSnippet(rec.bodyText, parsed);
+      cands.push({ seq, rec, score });
+    }
+    cands.sort((a, b) => b.score - a.score);
+    const finalists = cands.slice(0, Math.max(limit * 4, 100));
+    if (!finalists.length) return [];
+    const bodies = await db.query<Row>(
+      `SELECT seq, body_text FROM search_pages
+       WHERE workspace_id=$1 AND seq = ANY($2)`,
+      [id, finalists.map((c) => c.seq)],
+    );
+    const bodyOf = new Map(
+      bodies.map((r) => [Number(r.seq), r.body_text as string]),
+    );
+    const hits: SearchHit[] = [];
+    for (const c of finalists) {
+      c.rec.bodyText = bodyOf.get(c.seq) ?? "";
+      // 正文短语加分（bonusScore 全量重算，避免与第一段重复计标题/拼音）
+      const score = (termScores.get(c.seq) ?? 0) + bonusScore(c.rec, parsed);
+      if (score <= 0) continue;
+      const { snippet, highlights } = makeSnippet(c.rec.bodyText, parsed);
       hits.push({
-        pageId: rec.pageId,
-        title: rec.title,
-        icon: rec.icon,
+        pageId: c.rec.pageId,
+        title: c.rec.title,
+        icon: c.rec.icon,
         score,
         snippet,
         highlights,
-        titleHighlights: titleHighlights(rec.title, parsed),
+        titleHighlights: titleHighlights(c.rec.title, parsed),
       });
     }
     hits.sort((a, b) => b.score - a.score);
@@ -1688,20 +2198,30 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   /* ---------- 数据库 ---------- */
   app.get("/api/pages/:id/database", async (req) => {
     const { id } = req.params as { id: string };
-    await requirePageRole(req, id, "viewer");
+    const dbPage = await requirePageRole(req, id, "viewer");
     const defs = await db.query<Row>("SELECT def FROM databases WHERE page_id=$1", [id]);
     if (!defs[0]) return { database: null as DatabaseData | null };
-    const rows = await db.query<Row>(
-      `SELECT p.*, rv.values AS row_values, rv.sort_order AS row_sort
-       FROM row_values rv JOIN pages p ON p.id = rv.row_page_id
-       WHERE rv.database_id=$1 AND p.deleted_at IS NULL
-       ORDER BY rv.sort_order, p.created_at`,
+    const { limit, offset } = parsePageWindow(req);
+    const totalRows = await db.query<Row>(
+      `SELECT COUNT(*)::int AS n FROM row_values rv
+       JOIN pages p ON p.id = rv.row_page_id
+       WHERE rv.database_id=$1 AND p.deleted_at IS NULL`,
       [id],
     );
-    const acc = await accessMap(
-      me(req).id,
-      (await getPageRow(id)).workspace_id as string,
-    );
+    const total = Number(totalRows[0].n);
+    const baseSql = `SELECT p.*, rv.values AS row_values, rv.sort_order AS row_sort
+       FROM row_values rv JOIN pages p ON p.id = rv.row_page_id
+       WHERE rv.database_id=$1 AND p.deleted_at IS NULL
+       ORDER BY rv.sort_order, p.created_at, p.id`;
+    const rows =
+      limit === null
+        ? await db.query<Row>(baseSql, [id])
+        : await db.query<Row>(baseSql + " LIMIT $2 OFFSET $3", [
+            id,
+            limit,
+            offset,
+          ]);
+    const acc = await accessMap(me(req).id, dbPage.workspace_id as string);
     const database: DatabaseData = {
       def: asJson<DatabaseDef>(defs[0].def, defaultDatabaseDef(id)),
       rows: rows.filter((r) => acc.get(r.id as string)).map((r) => ({
@@ -1710,7 +2230,11 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         sortOrder: Number(r.row_sort),
       })),
     };
-    return { database };
+    const nextOffset =
+      limit !== null && offset + rows.length < total
+        ? offset + rows.length
+        : null;
+    return { database, total, limit, offset, nextOffset };
   });
   app.put("/api/pages/:id/database", async (req) => {
     const { id } = req.params as { id: string };
@@ -2425,6 +2949,349 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       const remap = (v: unknown): string | null =>
         typeof v === "string" && v ? (idMap.get(v) ?? v) : null;
 
+      /* 批量导入（性能专项第2段A）：既有页/文档一次性预取，落库按
+       * 100 页一块单事务 + unnest 批量插入 + 批量重索引；
+       * 冲突/跳过语义与旧逐页版一致（同 id 相同跳过、不同生成冲突副本）。 */
+      const srcIds = [
+        ...new Set(
+          pagesIn
+            .map((e) => ((e.meta ?? {}) as Row).id as string)
+            .filter(Boolean),
+        ),
+      ];
+      const existingById = new Map<string, Row>();
+      for (let i = 0; i < srcIds.length; i += 1000) {
+        const rows = await db.query<Row>(
+          "SELECT id, workspace_id, title FROM pages WHERE id = ANY($1)",
+          [srcIds.slice(i, i + 1000)],
+        );
+        for (const r of rows) existingById.set(r.id as string, r);
+      }
+      // 内容相同判定用规范化 JSON（jsonb 往返会重排键序，
+      // 直接 JSON.stringify 比较会把相同内容误判为冲突）
+      const canonJson = (v: unknown): string => {
+        const canon = (x: unknown): unknown =>
+          Array.isArray(x)
+            ? x.map(canon)
+            : x && typeof x === "object"
+              ? Object.fromEntries(
+                  Object.keys(x as Row)
+                    .sort()
+                    .map((k) => [k, canon((x as Row)[k])]),
+                )
+              : x;
+        return JSON.stringify(canon(v));
+      };
+      const existingContentJson = new Map<string, string>();
+      const sameWsIds = srcIds.filter(
+        (id) => existingById.get(id)?.workspace_id === wsId,
+      );
+      for (let i = 0; i < sameWsIds.length; i += 500) {
+        const rows = await db.query<Row>(
+          "SELECT page_id, content FROM page_docs WHERE page_id = ANY($1)",
+          [sameWsIds.slice(i, i + 500)],
+        );
+        for (const r of rows) {
+          existingContentJson.set(
+            r.page_id as string,
+            canonJson(asJson(r.content, [])),
+          );
+        }
+      }
+      // 本次导入已落库的页 id（父页/数据库页存在性判断用；
+      // 存量页存在性按块查引用集，不全量加载工作区 id）
+      const importedIds = new Set<string>();
+      // 同一 payload 内重复 srcId：按旧逐页语义视为与先落库者冲突/相同
+      const seenInImport = new Map<
+        string,
+        { title: string; contentJson: string }
+      >();
+
+      interface PreparedImport {
+        entry: Row;
+        meta: Row;
+        targetId: string;
+        title: string;
+        content: unknown;
+        cover: string | null;
+        parentId: string | null;
+        databaseId: string | null;
+      }
+      let chunk: PreparedImport[] = [];
+      const flushChunk = async (): Promise<void> => {
+        if (!chunk.length) return;
+        const items = chunk;
+        chunk = [];
+        const t = now();
+        await db.tx(async (tx) => {
+          // 父页/数据库页必须已存在（客户端按父先子后排序发送），否则落根级
+          const refs = [
+            ...new Set(
+              items.flatMap((it) =>
+                [it.parentId, it.databaseId].filter(
+                  (v): v is string => !!v && !importedIds.has(v),
+                ),
+              ),
+            ),
+          ];
+          const existingRefs = new Set<string>(importedIds);
+          if (refs.length) {
+            const rows = await tx.query<Row>(
+              "SELECT id FROM pages WHERE workspace_id=$1 AND id = ANY($2)",
+              [wsId, refs],
+            );
+            for (const r of rows) existingRefs.add(r.id as string);
+          }
+          // 同块内父页在子页之前出现即视为存在（整块同一 INSERT 落库）
+          const parentOf: (string | null)[] = [];
+          const databaseOf: (string | null)[] = [];
+          const earlierInChunk = new Set<string>();
+          for (const it of items) {
+            parentOf.push(
+              it.parentId &&
+                (existingRefs.has(it.parentId) ||
+                  earlierInChunk.has(it.parentId))
+                ? it.parentId
+                : null,
+            );
+            databaseOf.push(
+              it.databaseId &&
+                (existingRefs.has(it.databaseId) ||
+                  earlierInChunk.has(it.databaseId))
+                ? it.databaseId
+                : null,
+            );
+            earlierInChunk.add(it.targetId);
+          }
+          const pageRows = await tx.query<Row>(
+            `INSERT INTO pages(id,workspace_id,parent_id,kind,database_id,
+               title,icon,cover,tags,sort_order,created_at,updated_at,
+               deleted_at,created_by,source_url,snapshot_attachment_id)
+             SELECT id,$1,parent_id,kind,database_id,title,icon,cover,
+               tags::jsonb,sort_order,created_at,updated_at,deleted_at,
+               $2,source_url,snapshot_attachment_id
+             FROM unnest($3::text[],$4::text[],$5::text[],$6::text[],
+               $7::text[],$8::text[],$9::text[],$10::text[],
+               $11::double precision[],$12::bigint[],$13::bigint[],
+               $14::bigint[],$15::text[],$16::text[])
+               AS u(id,parent_id,kind,database_id,title,icon,cover,tags,
+                 sort_order,created_at,updated_at,deleted_at,source_url,
+                 snapshot_attachment_id)
+             RETURNING *`,
+            [
+              wsId,
+              me(req).id,
+              items.map((it) => it.targetId),
+              parentOf,
+              items.map((it) => (it.meta.kind as string) ?? "page"),
+              databaseOf,
+              items.map((it) => it.title),
+              items.map((it) => (it.meta.icon as string | null) ?? null),
+              items.map((it) => it.cover),
+              items.map((it) =>
+                JSON.stringify(
+                  Array.isArray(it.meta.tags) ? it.meta.tags : [],
+                ),
+              ),
+              items.map((it) => Number(it.meta.sortOrder ?? 0)),
+              items.map((it) => Number(it.meta.createdAt ?? t)),
+              items.map((it) => Number(it.meta.updatedAt ?? t)),
+              items.map((it) =>
+                it.meta.deletedAt ? Number(it.meta.deletedAt) : null,
+              ),
+              items.map(
+                (it) => (it.meta.sourceUrl as string | null) ?? null,
+              ),
+              items.map(
+                (it) =>
+                  (it.meta.snapshotAttachmentId as string | null) ?? null,
+              ),
+            ],
+          );
+          const pageRowById = new Map(
+            pageRows.map((r) => [r.id as string, r]),
+          );
+          for (const it of items) importedIds.add(it.targetId);
+          await tx.query(
+            `INSERT INTO page_docs(page_id,content,yjs_state,updated_at)
+             SELECT p, c::jsonb, decode(h, 'hex'), $4
+             FROM unnest($1::text[],$2::text[],$3::text[]) AS u(p,c,h)
+             ON CONFLICT(page_id) DO UPDATE SET content=EXCLUDED.content,
+               yjs_state=COALESCE(EXCLUDED.yjs_state, page_docs.yjs_state),
+               updated_at=EXCLUDED.updated_at`,
+            [
+              items.map((it) => it.targetId),
+              items.map((it) => JSON.stringify(it.content ?? [])),
+              items.map((it) =>
+                typeof it.entry.yjsState === "string" && it.entry.yjsState
+                  ? Buffer.from(it.entry.yjsState, "base64").toString("hex")
+                  : null,
+              ),
+              t,
+            ],
+          );
+          const dbDefs = items.filter(
+            (it) => (it.entry.database as Row | null)?.def,
+          );
+          if (dbDefs.length) {
+            await tx.query(
+              `INSERT INTO databases(page_id,def,updated_at)
+               SELECT p, d::jsonb, $3
+               FROM unnest($1::text[],$2::text[]) AS u(p,d)
+               ON CONFLICT(page_id) DO UPDATE SET def=EXCLUDED.def,
+                 updated_at=EXCLUDED.updated_at`,
+              [
+                dbDefs.map((it) => it.targetId),
+                dbDefs.map((it) =>
+                  JSON.stringify({
+                    ...((it.entry.database as Row).def as Row),
+                    pageId: it.targetId,
+                  }),
+                ),
+                t,
+              ],
+            );
+          }
+          const rowItems = items
+            .map((it, i) => ({ it, databaseId: databaseOf[i] }))
+            .filter(({ it, databaseId }) => it.meta.kind === "row" && databaseId);
+          if (rowItems.length) {
+            await tx.query(
+              `INSERT INTO row_values(row_page_id,database_id,values,
+                 sort_order,updated_at)
+               SELECT p, d, v::jsonb, s, $5
+               FROM unnest($1::text[],$2::text[],$3::text[],
+                 $4::double precision[]) AS u(p,d,v,s)
+               ON CONFLICT(row_page_id) DO UPDATE SET
+                 values=EXCLUDED.values, sort_order=EXCLUDED.sort_order,
+                 updated_at=EXCLUDED.updated_at`,
+              [
+                rowItems.map(({ it }) => it.targetId),
+                rowItems.map(({ databaseId }) => databaseId),
+                rowItems.map(({ it }) =>
+                  JSON.stringify(it.entry.rowValues ?? {}),
+                ),
+                rowItems.map(({ it }) =>
+                  Number(it.entry.rowSortOrder ?? it.meta.sortOrder ?? 0),
+                ),
+                t,
+              ],
+            );
+          }
+          const versionRows: [string, string, string, number, string, number][] = [];
+          const boardRows: [string, string, string, number, number, number, number, number, string, number, number][] = [];
+          const linkRows: [string, string, string][] = [];
+          for (const it of items) {
+            const versions = Array.isArray(it.entry.versions)
+              ? (it.entry.versions as Row[])
+              : [];
+            for (const v of versions) {
+              versionRows.push([
+                (v.id as string) ?? randomUUID(),
+                it.targetId,
+                (v.title as string) ?? it.title,
+                Number(v.chars ?? 0),
+                JSON.stringify(v.content ?? []),
+                Number(v.createdAt ?? t),
+              ]);
+            }
+            const boardEls = Array.isArray(it.entry.boardElements)
+              ? (it.entry.boardElements as Row[])
+              : [];
+            for (const e of boardEls.slice(0, 5000)) {
+              if (typeof e.id !== "string" || typeof e.type !== "string") continue;
+              const props: Record<string, unknown> = {};
+              for (const k of ["text","pageRefId","fromId","toId","color","fill","src"]) {
+                if (typeof e[k] === "string") props[k] = e[k];
+              }
+              if (Array.isArray(e.points)) props.points = e.points;
+              boardRows.push([
+                e.id, it.targetId, e.type, Number(e.x)||0, Number(e.y)||0,
+                Number(e.w)||0, Number(e.h)||0, Number(e.z)||0,
+                JSON.stringify(props), Number(e.createdAt)||t,
+                Number(e.updatedAt)||t,
+              ]);
+            }
+            for (const link of extractLinks(it.content)) {
+              linkRows.push([it.targetId, link.targetId, link.context]);
+            }
+          }
+          if (versionRows.length) {
+            await tx.query(
+              `INSERT INTO page_versions(id,page_id,title,chars,content,created_at)
+               SELECT i,p,ti,ch,c::jsonb,ca
+               FROM unnest($1::text[],$2::text[],$3::text[],$4::int[],
+                 $5::text[],$6::bigint[]) AS u(i,p,ti,ch,c,ca)
+               ON CONFLICT(id) DO NOTHING`,
+              [
+                versionRows.map((r) => r[0]),
+                versionRows.map((r) => r[1]),
+                versionRows.map((r) => r[2]),
+                versionRows.map((r) => r[3]),
+                versionRows.map((r) => r[4]),
+                versionRows.map((r) => r[5]),
+              ],
+            );
+          }
+          if (boardRows.length) {
+            await tx.query(
+              `INSERT INTO board_elements(id,page_id,type,x,y,w,h,z,props,
+                 created_at,updated_at)
+               SELECT i,p,ty,x,y,w,h,z,pr::jsonb,ca,ua
+               FROM unnest($1::text[],$2::text[],$3::text[],
+                 $4::double precision[],$5::double precision[],
+                 $6::double precision[],$7::double precision[],
+                 $8::double precision[],$9::text[],$10::bigint[],
+                 $11::bigint[]) AS u(i,p,ty,x,y,w,h,z,pr,ca,ua)
+               ON CONFLICT(id) DO NOTHING`,
+              [
+                boardRows.map((r) => r[0]),
+                boardRows.map((r) => r[1]),
+                boardRows.map((r) => r[2]),
+                boardRows.map((r) => r[3]),
+                boardRows.map((r) => r[4]),
+                boardRows.map((r) => r[5]),
+                boardRows.map((r) => r[6]),
+                boardRows.map((r) => r[7]),
+                boardRows.map((r) => r[8]),
+                boardRows.map((r) => r[9]),
+                boardRows.map((r) => r[10]),
+              ],
+            );
+          }
+          await tx.query(
+            "DELETE FROM page_links WHERE source_page_id = ANY($1)",
+            [items.map((it) => it.targetId)],
+          );
+          if (linkRows.length) {
+            await tx.query(
+              `INSERT INTO page_links(source_page_id,target_page_id,context)
+               SELECT * FROM unnest($1::text[],$2::text[],$3::text[])
+               ON CONFLICT DO NOTHING`,
+              [
+                linkRows.map((r) => r[0]),
+                linkRows.map((r) => r[1]),
+                linkRows.map((r) => r[2]),
+              ],
+            );
+          }
+          await reindexPagesBatch(
+            tx,
+            items.map((it) => ({
+              page: pageRowById.get(it.targetId)!,
+              content: it.content,
+            })),
+          );
+          await bumpAccessVersion(tx, wsId);
+        });
+        report.created += items.length;
+        for (const it of items) {
+          report.commentsCreated += await importPageComments(
+            wsId, it.targetId, it.entry.comments, me(req).id,
+          );
+        }
+      };
+
       for (const entry of pagesIn) {
         const meta = (entry.meta ?? {}) as Row;
         const srcId = meta.id as string;
@@ -2435,27 +3302,19 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           me(req).id,
           (meta.cover as string | null) ?? null,
         );
-        const existing = await db.query<Row>(
-          "SELECT * FROM pages WHERE id=$1",
-          [srcId],
-        );
+        const contentJson = canonJson(content);
+        const existing = existingById.get(srcId);
+        const seen = seenInImport.get(srcId);
         let targetId = srcId;
         let title = (meta.title as string) ?? "";
-        if (existing[0]) {
-          const sameWs = existing[0].workspace_id === wsId;
-          let identical = false;
-          if (sameWs) {
-            const docRows = await db.query<Row>(
-              "SELECT content FROM page_docs WHERE page_id=$1",
-              [srcId],
-            );
-            const existingContent = docRows[0]
-              ? asJson(docRows[0].content, [])
-              : [];
-            identical =
-              (existing[0].title as string) === title &&
-              JSON.stringify(existingContent) === JSON.stringify(content);
-          }
+        if (existing || seen) {
+          // 与旧逐页语义一致：DB 有既有页时只与它比；
+          // 无既有页时与本 payload 先落库的同 id 条目比。
+          const identical = existing
+            ? existing.workspace_id === wsId &&
+              (existing.title as string) === title &&
+              (existingContentJson.get(srcId) ?? "[]") === contentJson
+            : seen!.title === title && seen!.contentJson === contentJson;
           if (identical) {
             idMap.set(srcId, srcId);
             report.skipped++;
@@ -2469,115 +3328,20 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           report.conflicts.push({ id: srcId, title: (meta.title as string) ?? "", copyId: targetId });
         }
         idMap.set(srcId, targetId);
-        const parentId = remap(meta.parentId);
-        const databaseId = remap(meta.databaseId);
-        const t = now();
-        await db.tx(async (tx) => {
-          // 父页/数据库页必须已存在（客户端按父先子后排序发送），否则落根级
-          const parentOk =
-            parentId &&
-            (await tx.query<Row>("SELECT id FROM pages WHERE id=$1 AND workspace_id=$2", [parentId, wsId]))[0];
-          const dbOk =
-            databaseId &&
-            (await tx.query<Row>("SELECT id FROM pages WHERE id=$1 AND workspace_id=$2", [databaseId, wsId]))[0];
-          const pageRows = await tx.query<Row>(
-            `INSERT INTO pages(id,workspace_id,parent_id,kind,database_id,title,
-               icon,cover,tags,sort_order,created_at,updated_at,deleted_at,created_by,
-               source_url,snapshot_attachment_id)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
-            [
-              targetId,
-              wsId,
-              parentOk ? parentId : null,
-              (meta.kind as string) ?? "page",
-              dbOk ? databaseId : null,
-              title,
-              (meta.icon as string | null) ?? null,
-              cover,
-              JSON.stringify(Array.isArray(meta.tags) ? meta.tags : []),
-              Number(meta.sortOrder ?? 0),
-              Number(meta.createdAt ?? t),
-              Number(meta.updatedAt ?? t),
-              meta.deletedAt ? Number(meta.deletedAt) : null,
-              me(req).id,
-              (meta.sourceUrl as string | null) ?? null,
-              (meta.snapshotAttachmentId as string | null) ?? null,
-            ],
-          );
-          const yjsState =
-            typeof entry.yjsState === "string" && entry.yjsState
-              ? Buffer.from(entry.yjsState, "base64")
-              : null;
-          await tx.query(
-            `INSERT INTO page_docs(page_id,content,yjs_state,updated_at)
-             VALUES($1,$2::jsonb,$3,$4)
-             ON CONFLICT(page_id) DO UPDATE SET content=EXCLUDED.content,
-               yjs_state=COALESCE(EXCLUDED.yjs_state, page_docs.yjs_state),
-               updated_at=EXCLUDED.updated_at`,
-            [targetId, JSON.stringify(content ?? []), yjsState, t],
-          );
-          const database = entry.database as Row | null;
-          if (database?.def) {
-            await tx.query(
-              `INSERT INTO databases(page_id,def,updated_at) VALUES($1,$2::jsonb,$3)
-               ON CONFLICT(page_id) DO UPDATE SET def=EXCLUDED.def, updated_at=EXCLUDED.updated_at`,
-              [targetId, JSON.stringify({ ...(database.def as Row), pageId: targetId }), t],
-            );
-          }
-          if (meta.kind === "row" && dbOk) {
-            await tx.query(
-              `INSERT INTO row_values(row_page_id,database_id,values,sort_order,updated_at)
-               VALUES($1,$2,$3::jsonb,$4,$5)
-               ON CONFLICT(row_page_id) DO UPDATE SET values=EXCLUDED.values,
-                 sort_order=EXCLUDED.sort_order, updated_at=EXCLUDED.updated_at`,
-              [
-                targetId,
-                databaseId,
-                JSON.stringify(entry.rowValues ?? {}),
-                Number(entry.rowSortOrder ?? meta.sortOrder ?? 0),
-                t,
-              ],
-            );
-          }
-          const versions = Array.isArray(entry.versions) ? (entry.versions as Row[]) : [];
-          for (const v of versions) {
-            await tx.query(
-              `INSERT INTO page_versions(id,page_id,title,chars,content,created_at)
-               VALUES($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT(id) DO NOTHING`,
-              [
-                (v.id as string) ?? randomUUID(),
-                targetId,
-                (v.title as string) ?? title,
-                Number(v.chars ?? 0),
-                JSON.stringify(v.content ?? []),
-                Number(v.createdAt ?? t),
-              ],
-            );
-          }
-          const boardEls = Array.isArray(entry.boardElements) ? (entry.boardElements as Row[]) : [];
-          for (const e of boardEls.slice(0, 5000)) {
-            if (typeof e.id !== "string" || typeof e.type !== "string") continue;
-            const props: Record<string, unknown> = {};
-            for (const k of ["text","pageRefId","fromId","toId","color","fill","src"]) {
-              if (typeof e[k] === "string") props[k] = e[k];
-            }
-            if (Array.isArray(e.points)) props.points = e.points;
-            await tx.query(
-              `INSERT INTO board_elements(id,page_id,type,x,y,w,h,z,props,created_at,updated_at)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11) ON CONFLICT(id) DO NOTHING`,
-              [e.id, targetId, e.type, Number(e.x)||0, Number(e.y)||0, Number(e.w)||0,
-               Number(e.h)||0, Number(e.z)||0, JSON.stringify(props),
-               Number(e.createdAt)||t, Number(e.updatedAt)||t],
-            );
-          }
-          await refreshLinks(tx, targetId, content);
-          await reindexPage(tx, pageRows[0], content);
+        seenInImport.set(srcId, { title, contentJson });
+        chunk.push({
+          entry,
+          meta,
+          targetId,
+          title,
+          content,
+          cover,
+          parentId: remap(meta.parentId),
+          databaseId: remap(meta.databaseId),
         });
-        report.created++;
-        report.commentsCreated += await importPageComments(
-          wsId, targetId, entry.comments, me(req).id,
-        );
+        if (chunk.length >= 100) await flushChunk();
       }
+      await flushChunk();
 
       for (const tpl of templatesIn) {
         const tplId = (tpl.id as string) ?? randomUUID();
@@ -2732,6 +3496,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           "UPDATE workspace_invites SET uses=uses+1 WHERE id=$1",
           [inv.id],
         );
+        await bumpAccessVersion(tx, wsId);
       });
     }
     return wsId;
@@ -2835,6 +3600,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           [id, userId, level, now()],
         );
       }
+      await bumpAccessVersion(tx, page.workspace_id as string);
     });
     emit(req, page.workspace_id as string, "page", id);
     return { ok: true, visibility };
@@ -4214,6 +4980,9 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
       reply.code(404).send({ error: { code: "not_found", message: "资源不存在" } }),
     );
   }
+
+  // 搜索索引版本检查/全量重建（旧库升级在此完成，监听前同步做完）
+  await ensureSearchIndex();
 
   return app;
 }

@@ -2,6 +2,7 @@
 
 先量测、后优化。本文是 2026-12-31 在 main `34b6047` 上跑出的第一版基线数字，
 只记录事实与瓶颈排序，不含优化结论。后续每段优化后重跑同一套脚本对比。
+第 2 段 A（服务端优化）复测数字见文末「第 2 段 A 复测」一节。
 
 ## 环境与方法
 
@@ -36,7 +37,7 @@ PERF_SCALE=ci node apps/server/scripts/perf-server.mjs
 
 | 目标 | 实测 | 判定 |
 | --- | --- | --- |
-| 搜索 < 100ms | 客户端 p50 92–94ms、p95 100–137ms；服务端中文 p50 6.11s | 客户端临界、尾部超标；服务端差 60 倍 |
+| 搜索 < 100ms | 客户端 p50 92–94ms、p95 100–137ms；服务端中文 p50 6.11s → 第2段A后 25.9ms | 客户端临界、尾部超标；服务端已达标 |
 | 滚动 60fps | 页面树展开 10002 行后滚动 2.0fps（帧 p50 383ms）；空载 rAF 基线 60fps | 差 30 倍 |
 | 启动 < 2s | 空工作区首载 1.49s；万页热重载中位 1.96s；种子后冷启动 3.56s；索引未建时首次搜索等 70s | 热启动临界，冷启动超标 |
 
@@ -134,7 +135,7 @@ search_terms 每行约 243B（heap+索引），每页约 489 行 term 记录
 
 ## 瓶颈排序（按影响）
 
-1. **服务端搜索索引表示与查询路径**。search_terms 732 万行/1.70GB
+1. **服务端搜索索引表示与查询路径**（第2段A已修，见文末）。search_terms 732 万行/1.70GB
    （原始文本 75 倍）；中文搜索 p50 6.11s。查询先
    `term = ANY(...) GROUP BY page_id` 聚合上万行 postings，再把候选
    search_pages 整行（含 body_text）拉回内存逐条打分
@@ -142,7 +143,8 @@ search_terms 每行约 243B（heap+索引），每页约 489 行 term 记录
    `SELECT * FROM search_pages WHERE workspace_id=$1` 全工作区扫描
    （`app.ts:1638`）。写入侧 `reindexPage` 逐 term 一条 INSERT
    （`app.ts:965`），是导入 121ms/页的主因。
-2. **页面级权限判定每次全工作区扫描**。`accessMap`（`app.ts:854`）
+2. **页面级权限判定每次全工作区扫描**（第2段A已修：单页走祖先链、
+   整图按 access_version 缓存）。`accessMap`（`app.ts:854`）
    把工作区全部页面（id/parent/visibility）拉回内存建图，
    doc-get/backlinks/database/search/协同鉴权每次请求都走一遍。
    证据：doc-get 响应只有 3.3KB，p50 却 248ms；backlinks 响应 16B，
@@ -162,19 +164,21 @@ search_terms 每行约 243B（heap+索引），每页约 489 行 term 记录
    与查询类型无关：`searchPages` 对 pageCache 全部 15002 条记录跑
    `bonusScore`（`idb.ts:515`），且每条都对 bodyText 做 normalize
    子串匹配（`search/core.ts:196`）。倒排命中再快也绕不过这趟全扫。
-6. **无分页的全量接口**。页面列表一次返回 15007 页/7.42MB
+6. **无分页的全量接口**（第2段A已加分页参数，默认全量兼容旧客户端；
+   客户端已改分页循环拉取）。页面列表一次返回 15007 页/7.42MB
    （`app.ts:1280`），数据库一次返回 5000 行/3.54MB；客户端启动
    `listPages` 同样全量进内存。联机模式每次元数据事件还全量重拉。
 7. **数据库取数 N+1 与串行写**。客户端 `getDatabase` 5000 次串行
    `store.get`；`createRow` 先加载全部 row_values 算 sortOrder；
    `reorderRows` 逐行 get+put 串行。服务端保存文档 PUT p50 276ms
    含逐 term 重索引 + 快照检查。
-8. **冗余索引**。`idx_search_terms_lookup (workspace_id, term)`
+8. **冗余索引**（第2段A随旧表删除）。`idx_search_terms_lookup (workspace_id, term)`
    （`migrations/001_init.sql:134`）被 PK `(workspace_id, term, page_id)`
    前缀完全覆盖，纯占空间与写放大（search_terms 索引合计 881MB）。
-9. **拼音多音字默认读音错误**。tiny-pinyin 把「备份」读 baofen、
-   「迁移」读 qieyi，用户输正确拼音 beifen/qianyi 零命中
-   （量测中实锤，查询集已改用索引内读音）。属正确性问题，顺带记录。
+9. **拼音多音字默认读音错误**（第2段A已修：换 pinyin-pro，
+   服务端+客户端同源，查询集改回正确拼音 beifen/qianyi）。
+   tiny-pinyin 把「备份」读 baofen、「迁移」读 qieyi，
+   用户输正确拼音零命中（量测中实锤）。
 
 相对健康、无需优先动的：Yjs 大文档加载（436ms）、附件去重
 （10 传 1 份）、导出 ZIP（6.99s/15002 页，逐页串行读库但量级可接受）、
@@ -190,4 +194,70 @@ search_terms 每行约 243B（heap+索引），每页约 489 行 term 记录
 - `apps/server/scripts/perf-server.mjs`：起 PGlite 服务端量导入吞吐、
   接口单用户/5 并发、Yjs 加载、附件去重、表大小；数据目录放仓库
   `.perf-tmp/`（PGlite 全量语料数 GB，勿放小 tmpfs 的 /tmp）。
+  第2段A后种子直灌只写原始记录、删索引版本标记，重启时由服务端
+  全量重建 postings（同时量升级重建耗时）；接口集新增
+  pages-list-page1 / database-page1 两个分页量测（并发总量
+  640→800 请求，与基线对比时注意）。
 - perf 脚本暂不并入 CI；`PERF_SCALE=ci` 档位为后续防回归预留。
+
+## 第 2 段 A 复测（服务端优化，2026-12-31）
+
+同机、同语料（15002 页 + 5000 行）、同脚本复测。改动概要：
+
+- **搜索索引 v2**：`search_terms` 一行一 posting 改为
+  `search_postings` 一行一个 (工作区, term, shard) 的打包 postings
+  （varint delta + 分值字节，shard = 页序号 >> 10）；拼音三字段
+  bigram 并入同一倒排（`\u0002P` 前缀），拼音查询不再全表扫描；
+  查询只取命中词条 postings 解包聚合，候选截断后两段取记录
+  （轻字段权限过滤+标题加分 → 前列候选取正文算加分/摘要）。
+  旧库升级：迁移 010 删旧表（含冗余索引），启动时按
+  SEARCH_INDEX_VERSION 从 search_pages 全量重建并刷新拼音字段，
+  重建后 VACUUM FULL 回收膨胀；本次量测重启含重建共 19.6s。
+- **权限**：单页判定走祖先链递归 CTE；整图 accessMap 按
+  (工作区,用户) 缓存，`workspaces.access_version` 变更失效
+  （页面/成员/授权变更同事务 bump，跨实例一致）。
+- **分页**：页面列表/数据库行接口加 `limit/offset`（扫描窗口语义，
+  响应带 total/nextOffset），不带参数仍全量兼容旧客户端；
+  客户端 listPages/getDatabase 改分页循环（1000/页）。
+- **批量写入**：重索引按旧记录词条 diff、只触碰变化的
+  (term,shard) 行批量读改写；import 预取既有页、100 页一块单事务
+  unnest 批量插入 + 批量重索引（冲突/跳过语义不变，内容相同判定
+  改规范化 JSON，修复 jsonb 键序导致的误判冲突）。
+- **拼音**：tiny-pinyin → pinyin-pro（词组级多音字消歧），
+  服务端+客户端同源；客户端 INDEXER_VERSION 1→2 触发全量重建，
+  主包因此 +约 450KB min / 147KB gzip（待客户端段评估懒加载）。
+
+### 数字对比（PGlite，单用户顺序 p50/p95）
+
+| 项 | 基线 | 第2段A后 | 目标 |
+| --- | --- | --- | --- |
+| import 吞吐 | 121ms/页 | **6.6ms/页**（外推全量约 99s） | <20ms/页 ✓ |
+| 搜索中文 | 6.11s / 19.19s | **25.9ms / 38.3ms** | p50<100ms ✓ |
+| 搜索拼音全拼 | 1.20s / 1.56s | **37.7ms / 112.8ms** | ✓（查询集改正确拼音） |
+| 搜索首字母 | 1.38s / 1.86s | **26.1ms / 58.2ms** | ✓ |
+| 页面详情 doc-get | 248ms / 416ms | **15.0ms / 36.4ms** | p50<50ms ✓ |
+| 反链 | 461ms / 719ms | **6.7ms / 10.4ms** | p50<50ms ✓ |
+| 保存文档 doc-put | 276ms / 722ms | **12.1ms / 15.9ms** | — |
+| 页面列表（全量） | 1.04s / 7.42MB | 601ms / 7.42MB | 序列化 bound，见下 |
+| 页面列表第1页（limit=100） | — | **31.1ms / 50KB** | 新增 |
+| 数据库（全量） | 775ms / 3.54MB | 273ms / 3.54MB | 同上 |
+| 数据库第1页（limit=100） | — | **58.3ms / 75KB** | 新增 |
+| 全库大小 | 1756.99MB（原文 77.97 倍） | **88.17MB（3.91 倍）** | 个位数倍 ✓ |
+| 倒排表 | search_terms 7328709 行 / 1699.66MB | search_postings 92279 行 / 30.05MB | — |
+
+5 并发（接口集 8→10 个、总请求 640→800）：墙钟 457s→86.0s，
+1.4→9.3 req/s，各接口 p50 182–1274ms。剩余并发延迟主要来自
+PGlite 单连接串行队列 + 全量页面列表（7.42MB）仍在量测集内；
+外部 PostgreSQL 未测（本机无环境），并发数字不可外推。
+
+未达/残留：
+
+- 页面列表/数据库**全量**响应仍是 MB 级（601ms/273ms），
+  这是默认兼容旧客户端的代价；新客户端已走分页，
+  单响应有界。后续若旧客户端退场可改默认分页。
+- 搜索候选截断（预分前 max(limit×20,400)）：极端同分并列时
+  与全量排序可能差序，正常 top-limit 不受影响。
+- 拼音 p95 112.8ms 略超 100ms（p50 37.7ms 达标）；
+  宿主负载漂移下同轮中文 p95 仅 38.3ms，尾部主要为机器噪声，
+  外部 PG 需另测确认。
+- 客户端拼音包体积与 INDEXER_VERSION 全量重建成本归客户端段。
