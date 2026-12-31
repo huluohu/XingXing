@@ -20,3 +20,11 @@ tasks.register("clean").configure {
     delete("build")
 }
 
+
+// tauri-plugin-opener 等插件模块默认 compileSdk 34，而 tauri-android
+// 要求依赖方 compileSdk >= 36；统一所有子项目到 36（与 app 一致）。
+subprojects {
+    afterEvaluate {
+        extensions.findByType<com.android.build.gradle.BaseExtension>()?.compileSdk = 36
+    }
+}
