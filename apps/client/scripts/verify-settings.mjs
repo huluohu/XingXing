@@ -17,7 +17,7 @@ mkdirSync(shots, { recursive: true });
 const results = [];
 const check = (n, ok, d = "") => { results.push(ok); console.log(`${ok ? "PASS" : "FAIL"} ${n}${d ? " — " + d : ""}`); };
 
-const server = spawn("npx", ["vite", "preview", "--port", String(PORT), "--strictPort"], {
+const server = spawn("npx", ["vite", "preview", "--port", String(PORT), "--strictPort", "--bypass-lock"], {
   cwd: path.join(root, "apps/client"), stdio: "ignore", detached: true,
 });
 const waitUp = async () => { for (let i = 0; i < 60; i++) { try { const r = await fetch(BASE); if (r.ok) return; } catch {} await new Promise((r) => setTimeout(r, 500)); } throw new Error("preview not up"); };
