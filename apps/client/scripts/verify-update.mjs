@@ -1,8 +1,9 @@
-// 版本更新检查验收：mock GitHub Releases API + UA/UA-CH 平台模拟。
+// 版本更新检查验收：mock latest.json 清单（Web 走同源 /api/update/latest）
+// + UA/UA-CH 平台模拟。照 Ottr 路数：静态清单，不走 GitHub API 无限流。
 // 用法：先 npm run build，再 node apps/client/scripts/verify-update.mjs
 // 覆盖：有新版提示/说明纯文本/跳过持久化、已最新、旧版不提示、
-// 关闭自动检查不发请求、限流静默+手动人话报错、各平台资产选择、
-// 下载打开直链、自动开关持久化；最后真实 API 可达则验一次（不可达明示不判失败）。
+// 关闭自动检查不发请求、失败静默+手动人话报错、各平台资产选择、
+// 下载打开直链、自动开关持久化；最后真实清单可达则验一次（不可达明示不判失败）。
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -32,13 +33,13 @@ const check = (name, ok, detail = "") => {
 function mockRelease(version) {
   const asset = (name, size = 10_000_000) => ({
     name,
-    browser_download_url: `https://github.com/huluohu/XingXing/releases/download/v${version}/${name}`,
+    url: `https://github.com/huluohu/XingXing/releases/download/v${version}/${name}`,
     size,
   });
   return {
-    tag_name: `v${version}`,
-    name: `狌狌 Xingxing v${version}`,
-    body: [
+    version,
+    tag: `v${version}`,
+    notes: [
       `## 更新内容`,
       ``,
       `- **公式**编辑更快，见 [说明](https://example.com/doc)`,
@@ -46,8 +47,7 @@ function mockRelease(version) {
       ``,
       `![截图](https://example.com/a.png)`,
     ].join("\n"),
-    html_url: `https://github.com/huluohu/XingXing/releases/tag/v${version}`,
-    published_at: "2027-01-01T00:00:00Z",
+    pub_date: "2027-01-01T00:00:00Z",
     assets: [
       asset(`xingxing_${version}_x64-setup.exe`, 5_000_000),
       asset(`xingxing_${version}_x64_zh-CN.msi`, 6_000_000),
@@ -91,16 +91,16 @@ async function waitServer() {
   throw new Error("preview server not up");
 }
 
-/** 开一页：mock API 响应（release 对象 / {status} / "abort"），可预置 localStorage 与 UA-CH 架构。 */
+/** 开一页：mock 清单响应（manifest 对象 / {status} / "abort"），可预置 localStorage 与 UA-CH 架构。 */
 async function openPage(browser, { ua = UA.linux, mock, preset = {}, arch = null }) {
   const ctx = await browser.newContext({ userAgent: ua, viewport: { width: 1280, height: 800 } });
   const page = await ctx.newPage();
   let apiHits = 0;
-  await ctx.route("https://api.github.com/**", async (route) => {
+  await ctx.route("**/api/update/latest", async (route) => {
     apiHits++;
     if (mock === "abort") return route.abort();
     if (mock && mock.status)
-      return route.fulfill({ status: mock.status, headers: mock.headers ?? {}, body: "rate limited" });
+      return route.fulfill({ status: mock.status, headers: mock.headers ?? {}, body: "upstream error" });
     return route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -250,17 +250,17 @@ try {
     await ctx.close();
   }
 
-  // 5) 限流/失败：自动静默，手动才人话提示
+  // 5) 失败：自动静默，手动才人话提示（静态清单无限流，不再有 403 限流分支）
   {
-    const { ctx, page } = await openPage(browser, { mock: { status: 403, headers: { "x-ratelimit-remaining": "0", "access-control-expose-headers": "x-ratelimit-remaining" } } });
+    const { ctx, page } = await openPage(browser, { mock: { status: 404 } });
     await sleep(AUTO_WAIT);
-    check("限流自动检查静默无提示", (await page.$("[data-testid='update-hint']")) === null);
+    check("清单404自动检查静默无提示", (await page.$("[data-testid='update-hint']")) === null);
     await openSettings(page);
-    check("限流静默时关于页无报错", (await page.$("[data-testid='update-error']")) === null);
+    check("清单404静默时关于页无报错", (await page.$("[data-testid='update-error']")) === null);
     await page.click("[data-testid='update-check']");
     await page.waitForSelector("[data-testid='update-error']", { timeout: 6000 });
     const err = await page.$eval("[data-testid='update-error']", (e) => e.textContent);
-    check("手动检查限流人话提示", err.includes("限流"), err.trim());
+    check("手动检查404人话提示", err.includes("还没找到正式发布版"), err.trim());
     await ctx.close();
   }
   {
@@ -275,14 +275,25 @@ try {
     await ctx.close();
   }
   {
-    // 403 但非限流（如缺 UA 被拒）不许误报限流
-    const { ctx, page } = await openPage(browser, { mock: { status: 403 } });
+    const { ctx, page } = await openPage(browser, { mock: { status: 502 } });
     await sleep(AUTO_WAIT);
     await openSettings(page);
     await page.click("[data-testid='update-check']");
     await page.waitForSelector("[data-testid='update-error']", { timeout: 6000 });
     const err = await page.$eval("[data-testid='update-error']", (e) => e.textContent);
-    check("403非限流不误报", err.includes("403") && !err.includes("限流"), err.trim());
+    check("502报真实状态码不误报限流", err.includes("502") && !err.includes("限流"), err.trim());
+    await ctx.close();
+  }
+  {
+    // 清单缺资产 → 按命名规则拼链接照常给下载
+    const bare = mockRelease(NEXT);
+    delete bare.assets;
+    const { ctx, page } = await openPage(browser, { mock: bare });
+    await page.waitForSelector("[data-testid='update-hint']", { timeout: 9000 });
+    await page.click("[data-testid='update-hint']");
+    await page.waitForSelector("[data-testid='update-download']", { timeout: 6000 });
+    const asset = await page.$eval("[data-testid='update-download']", (e) => e.dataset.asset);
+    check("清单缺资产按命名规则拼", asset === `xingxing_${NEXT}_amd64.AppImage`, asset);
     await ctx.close();
   }
 
@@ -314,23 +325,26 @@ try {
     await ctx.close();
   }
 
-  // 7) 真实 GitHub API（可达才验，不可达明示）
+  // 7) 真实 latest.json 清单（可达才验，不可达明示）
   try {
-    const r = await fetch("https://api.github.com/repos/huluohu/XingXing/releases/latest", {
-      headers: { Accept: "application/vnd.github+json" },
-    });
+    const r = await fetch(
+      "https://github.com/huluohu/XingXing/releases/latest/download/latest.json",
+      { headers: { "User-Agent": "Xingxing-verify" }, redirect: "follow" },
+    );
     if (r.ok) {
       const d = await r.json();
       check(
-        "真实 API 最新版可解析",
-        /^v\d+\.\d+\.\d+$/.test(d.tag_name) && Array.isArray(d.assets),
-        `${d.tag_name} assets=${d.assets.map((a) => a.name).join(",")}`,
+        "真实清单最新版可解析",
+        /^\d+\.\d+\.\d+$/.test(d.version) && Array.isArray(d.assets) && d.assets.length >= 10,
+        `${d.tag} assets=${d.assets.map((a) => a.name).join(",")}`,
       );
+      const head = await fetch(d.assets[0].url, { method: "HEAD", redirect: "follow" });
+      check("真实清单资产链接可达", head.ok, `${d.assets[0].name} -> ${head.status}`);
     } else {
-      console.log(`NOTE 真实 API 返回 ${r.status}（限流等），未验真实响应`);
+      console.log(`NOTE 真实清单返回 ${r.status}，未验真实响应`);
     }
   } catch (e) {
-    console.log(`NOTE 真实 API 不可达（${e.message}），未验真实响应`);
+    console.log(`NOTE 真实清单不可达（${e.message}），未验真实响应`);
   }
 } finally {
   if (browser) await browser.close();

@@ -1,14 +1,17 @@
-// 版本更新检查与下载：启动后静默查 GitHub Releases 最新版，有新版在
-// 侧栏底部克制提示 + 设置「关于」页展示说明与下载入口。
-// 路线：检查 + 浏览器下载安装包（Tauri 桌面经 opener 插件打开系统浏览器），
+// 版本更新检查与下载：启动后静默查最新版，有新版在侧栏底部克制提示 +
+// 设置「关于」页展示说明与下载入口。
+// 路线（照 Ottr）：拉 Release 静态资产 latest.json 清单
+// （releases/latest/download/latest.json，发版流水线生成），不走
+// GitHub API 未认证接口——那有 60 次/小时/IP 限流，代理共享出口必爆。
+// 检查 + 浏览器下载安装包（Tauri 桌面经 opener 插件打开系统浏览器），
 // 不做应用内静默安装；Tauri updater 插件路线评估见 docs/updater.md。
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Copy, Download, ExternalLink, RefreshCw } from "lucide-react";
 import { APP_VERSION } from "../version";
 import { isTauri } from "../storage/tauri";
 
-export const RELEASES_API =
-  "https://api.github.com/repos/huluohu/XingXing/releases/latest";
+export const RELEASES_MANIFEST =
+  "https://github.com/huluohu/XingXing/releases/latest/download/latest.json";
 export const RELEASES_PAGE =
   "https://github.com/huluohu/XingXing/releases/latest";
 
@@ -155,7 +158,7 @@ export function pickAssets(
 
 export class UpdateCheckError extends Error {
   constructor(
-    public kind: "rate-limit" | "network" | "not-found" | "http" | "bad-data",
+    public kind: "network" | "not-found" | "http" | "bad-data",
     message: string,
   ) {
     super(message);
@@ -164,32 +167,40 @@ export class UpdateCheckError extends Error {
 
 type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
-/** 查 GitHub 最新 Release；失败抛 UpdateCheckError（人话 message）。 */
+/** 清单缺资产时按发版命名规则拼下载链接（大小未知，界面不显示）。 */
+export function synthesizeAssets(version: string, tag: string): ReleaseAsset[] {
+  const names = [
+    `xingxing_${version}_x64-setup.exe`,
+    `xingxing_${version}_x64_zh-CN.msi`,
+    `xingxing_${version}_universal.dmg`,
+    `xingxing_${version}_aarch64.dmg`,
+    `xingxing_${version}_x64.dmg`,
+    `xingxing_${version}_amd64.AppImage`,
+    `xingxing_${version}_amd64.deb`,
+    `xingxing_${version}_arm64-v8a.apk`,
+    `xingxing_${version}_x86_64.apk`,
+    `xingxing-web-v${version}.tar.gz`,
+  ];
+  return names.map((name) => ({
+    name,
+    url: `https://github.com/huluohu/XingXing/releases/download/${tag}/${name}`,
+    size: 0,
+  }));
+}
+
+/** 查最新版清单 latest.json；失败抛 UpdateCheckError（人话 message）。 */
 export async function fetchLatestRelease(
   fetchFn: FetchFn,
+  url: string = RELEASES_MANIFEST,
 ): Promise<ReleaseInfo> {
   let resp: Response;
   try {
-    resp = await fetchFn(RELEASES_API, {
-      headers: { Accept: "application/vnd.github+json" },
-    });
+    resp = await fetchFn(url, { headers: { Accept: "application/json" } });
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     throw new UpdateCheckError(
       "network",
       `连不上 GitHub（${detail.slice(0, 120)}），检查网络或代理后再试。`,
-    );
-  }
-  if (resp.status === 429 || (resp.status === 403 && resp.headers.get("x-ratelimit-remaining") === "0")) {
-    throw new UpdateCheckError(
-      "rate-limit",
-      "检查太频繁，GitHub 暂时限流，过一会儿再试。",
-    );
-  }
-  if (resp.status === 403) {
-    throw new UpdateCheckError(
-      "http",
-      "GitHub 拒绝了这次检查（403），稍后再试。",
     );
   }
   if (resp.status === 404) {
@@ -202,29 +213,34 @@ export async function fetchLatestRelease(
     );
   }
   const data = (await resp.json().catch(() => null)) as {
-    tag_name?: string;
-    name?: string;
-    body?: string;
-    html_url?: string;
-    published_at?: string;
-    assets?: { name: string; browser_download_url: string; size: number }[];
+    version?: string;
+    tag?: string;
+    notes?: string;
+    pub_date?: string;
+    assets?: { name: string; url?: string; size?: number }[];
   } | null;
-  const tag = data?.tag_name ?? "";
-  if (!data || !parseSemver(tag)) {
+  const version = (data?.version ?? "").replace(/^v/i, "");
+  if (!data || !parseSemver(version)) {
     throw new UpdateCheckError("bad-data", "发布信息读不懂，稍后再试。");
   }
-  return {
-    version: tag.replace(/^v/i, ""),
-    tag,
-    name: data.name || tag,
-    notes: markdownToPlainText(data.body ?? ""),
-    htmlUrl: data.html_url || RELEASES_PAGE,
-    publishedAt: data.published_at ?? "",
-    assets: (data.assets ?? []).map((a) => ({
+  const tag = data.tag || `v${version}`;
+  const assets = (data.assets ?? [])
+    .filter((a) => a.name && a.name !== "latest.json")
+    .map((a) => ({
       name: a.name,
-      url: a.browser_download_url,
-      size: a.size,
-    })),
+      url:
+        a.url ||
+        `https://github.com/huluohu/XingXing/releases/download/${tag}/${a.name}`,
+      size: a.size ?? 0,
+    }));
+  return {
+    version,
+    tag,
+    name: `狌狌 Xingxing ${tag}`,
+    notes: markdownToPlainText(data.notes ?? ""),
+    htmlUrl: `https://github.com/huluohu/XingXing/releases/tag/${tag}`,
+    publishedAt: data.pub_date ?? "",
+    assets: assets.length ? assets : synthesizeAssets(version, tag),
   };
 }
 
@@ -305,25 +321,38 @@ export function useUpdateState(): UpdateState {
   return useSyncExternalStore(subscribe, getState, getState);
 }
 
-async function defaultFetch(url: string, init?: RequestInit): Promise<Response> {
-  // 主走 WebView fetch：api.github.com 返回 Access-Control-Allow-Origin: *，
-  // CSP connect-src 已放行 https:；且 WebView 带浏览器 UA 并走系统代理。
-  // 桌面 http 插件（reqwest）不读 macOS 系统代理、无 UA 时 GitHub 回 403，
-  // 曾致真机「连不上 GitHub」——只作 WebView 失败时的兜底，并显式带 UA。
+/**
+ * 清单拉取通道：
+ * - Tauri 桌面/移动：http 插件直连 github.com（无 CORS 问题；带 UA +
+ *   代理设置，跟随系统/手动/直连）。WebView fetch 拉 github.com 会被
+ *   CORS 拦（无 Access-Control-Allow-Origin），只作插件失败兜底。
+ * - Web（Docker 服务端托管）：同源 /api/update/latest，由服务端代拉清单
+ *   （浏览器直连 github.com 同样被 CORS 拦）。
+ */
+async function fetchManifest(): Promise<ReleaseInfo> {
+  if (!isTauri()) {
+    return fetchLatestRelease((url, init) => fetch(url, init), "/api/update/latest");
+  }
   try {
-    return await fetch(url, init);
-  } catch (webErr) {
-    if (!isTauri()) throw webErr;
     const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
     const { tauriProxyOption } = await import("../net/proxy");
-    return tauriFetch(url, {
-      ...init,
-      proxy: await tauriProxyOption(),
-      headers: {
-        ...(init?.headers as Record<string, string> | undefined),
-        "User-Agent": `Xingxing/${APP_VERSION}`,
-      },
-    });
+    return await fetchLatestRelease(async (url, init) =>
+      tauriFetch(url, {
+        ...init,
+        proxy: await tauriProxyOption(),
+        headers: {
+          ...(init?.headers as Record<string, string> | undefined),
+          "User-Agent": `Xingxing/${APP_VERSION}`,
+        },
+      }),
+    );
+  } catch (pluginErr) {
+    // 插件通道失败（代理配置错等）再试 WebView 通道，仍失败报插件的真实原因
+    try {
+      return await fetchLatestRelease((url, init) => fetch(url, init));
+    } catch {
+      throw pluginErr;
+    }
   }
 }
 
@@ -333,7 +362,7 @@ export async function runUpdateCheck(manual: boolean): Promise<void> {
   state = { ...state, phase: "checking", manualError: null };
   emit();
   try {
-    const release = await fetchLatestRelease(defaultFetch);
+    const release = await fetchManifest();
     state = {
       phase: "done",
       release,
