@@ -172,8 +172,8 @@ try {
   await page2.waitForTimeout(400);
   const linkedText = await page2.textContent("[data-testid='storage-pane']");
   check("联机存储面板渲染（服务端盘点）",
-    linkedText.includes("总占用") && linkedText.includes("服务端逻辑字节")
-      && linkedText.includes("全库物理大小"),
+    linkedText.includes("总占用") && linkedText.includes("服务端")
+      && linkedText.includes("页面正文"),
     linkedText.slice(0, 100));
   await page2.screenshot({ path: path.join(shots, "storage-linked.png") });
   await ctx2.close();
