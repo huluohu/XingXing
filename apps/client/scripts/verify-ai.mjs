@@ -150,7 +150,7 @@ try {
   const ollamaHint = await page.textContent("[data-testid='ai-settings']");
   check(
     "Ollama 本地配置形态",
-    (ollamaHint?.includes("OpenAI 兼容端点") ?? false) &&
+    (ollamaHint?.includes("Ollama 地址") ?? false) &&
       (await page.inputValue("[data-testid='ai-ollama-url']")) ===
         "http://localhost:11434",
   );
@@ -182,7 +182,7 @@ try {
   check(
     "首次使用隐私说明（发往地址明示）",
     (consentText?.includes("127.0.0.1:8791") ?? false) &&
-      (consentText?.includes("直连本机地址") ?? false),
+      (consentText?.includes("内容将发往") ?? false),
   );
   await page.click("[data-testid='ai-consent-accept']");
   // 流式：结果文本应逐步增长
