@@ -9,7 +9,7 @@ import { readFileSync, mkdirSync } from "node:fs";
 const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/workspace/verify-lab/anchor.js");
 const { chromium } = require("playwright");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const PORT = Number(process.env.PREVIEW_PORT || 4183);
+const PORT = Number(process.env.PREVIEW_PORT || 4197);
 const BASE = `http://127.0.0.1:${PORT}`;
 const VERSION = readFileSync(path.join(root, "apps/client/src/version.ts"), "utf8").match(/APP_VERSION = "([^"]+)"/)[1];
 const shots = path.join(root, "docs/m0-screenshots");
@@ -18,7 +18,7 @@ const results = [];
 const check = (n, ok, d = "") => { results.push(ok); console.log(`${ok ? "PASS" : "FAIL"} ${n}${d ? " — " + d : ""}`); };
 
 const server = spawn("npx", ["vite", "preview", "--port", String(PORT), "--strictPort"], {
-  cwd: path.join(root, "apps/client"), stdio: "ignore",
+  cwd: path.join(root, "apps/client"), stdio: "ignore", detached: true,
 });
 const waitUp = async () => { for (let i = 0; i < 60; i++) { try { const r = await fetch(BASE); if (r.ok) return; } catch {} await new Promise((r) => setTimeout(r, 500)); } throw new Error("preview not up"); };
 
@@ -109,7 +109,7 @@ try {
   await p3.screenshot({ path: path.join(shots, "50-settings-mobile-390.png") });
   await browser.close();
 } finally {
-  server.kill();
+  try { process.kill(-server.pid); } catch { server.kill(); }
 }
 const failed = results.filter((r) => !r).length;
 console.log(`verify-settings: ${results.length - failed}/${results.length} passed`);
