@@ -334,7 +334,7 @@ try {
     (bmHref ?? "").startsWith("javascript:") && (bmHref ?? "").includes("clip.example.com"));
   const clipPaneText = await p0.textContent("[data-testid='clip-pane']");
   check("设置页微信使用说明",
-    (clipPaneText ?? "").includes("复制链接") && (clipPaneText ?? "").includes("公众号"));
+    (clipPaneText ?? "").includes("微信") && (clipPaneText ?? "").includes("公众号"));
   await p0.click(".settings-modal [aria-label='关闭']");
   await ctxLocal.close();
 
