@@ -6,16 +6,16 @@ import { createRequire } from "node:module";
 const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/workspace/verify-lab/anchor.js");
 const { chromium } = require("playwright");
 import { spawn } from "node:child_process";
-const port = 5199;
+const port = Number(process.env.PREVIEW_PORT || 4199);
 const server = spawn("npx", ["vite", "preview", "--port", String(port), "--strictPort"], { cwd: new URL("..", import.meta.url).pathname, stdio: "ignore", detached: true });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let pass = 0, fail = 0;
 const ok = (name, cond) => { cond ? pass++ : fail++; console.log(`${cond ? "✓" : "✗"} ${name}`); };
 try {
-  for (let i = 0; i < 40; i++) { try { if ((await fetch(`http://localhost:${port}`)).ok) break; } catch {} await wait(500); }
+  for (let i = 0; i < 90; i++) { try { if ((await fetch(`http://127.0.0.1:${port}`)).ok) break; } catch {} await wait(500); }
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(`http://localhost:${port}`, { waitUntil: "networkidle" });
+  await page.goto(`http://127.0.0.1:${port}`, { waitUntil: "networkidle" });
   await page.click("text=新建第一页");
   await page.waitForTimeout(800);
   await page.click("button:has-text('设置')");
