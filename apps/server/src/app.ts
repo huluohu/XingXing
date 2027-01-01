@@ -480,6 +480,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   const publicPaths = new Set([
     "/api/health",
     "/api/openapi.json",
+    "/api/update/latest",
     "/api/auth/register",
     "/api/auth/login",
     "/api/auth/refresh",
@@ -2128,6 +2129,33 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
 
   /* ---------- 健康 / 账号 ---------- */
   app.get("/api/health", async () => ({ ok: true, db: db.kind, version: SERVER_VERSION }));
+  // 更新检查清单代拉（Web 客户端用）：浏览器直连 github.com 被 CORS 拦，
+  // 服务端拉 Release 静态资产 latest.json（照 Ottr，不走 GitHub API 无限流），
+  // 内存缓存 10 分钟。UPDATE_MANIFEST_URL 可覆盖（自建镜像/测试）。
+  let updateCache: { at: number; body: unknown } | null = null;
+  app.get("/api/update/latest", async (_req, reply) => {
+    if (updateCache && Date.now() - updateCache.at < 10 * 60_000) {
+      return updateCache.body;
+    }
+    const url =
+      process.env.UPDATE_MANIFEST_URL ||
+      "https://github.com/huluohu/XingXing/releases/latest/download/latest.json";
+    try {
+      const r = await fetch(url, {
+        headers: { "User-Agent": `Xingxing-Server/${SERVER_VERSION}` },
+        signal: AbortSignal.timeout(10_000),
+        redirect: "follow",
+      });
+      if (!r.ok) throw new Error(`upstream ${r.status}`);
+      const body: unknown = await r.json();
+      updateCache = { at: Date.now(), body };
+      return body;
+    } catch {
+      // 有旧缓存先给旧的（版本号旧一点也比检查全挂好），没有才报错
+      if (updateCache) return updateCache.body;
+      return reply.code(502).send({ error: "连不上 GitHub，稍后再试" });
+    }
+  });
   // OpenAPI 文档随服务端发布（公开只读，不含任何用户数据）
   app.get("/api/openapi.json", async () => buildOpenApiSpec(SERVER_VERSION));
 

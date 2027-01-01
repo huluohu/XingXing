@@ -2,18 +2,28 @@
 
 ## 现行路线（已实现）
 
-启动后静默检查 GitHub Releases 最新版，有新版在侧栏底部小提示、
+启动后静默检查最新版，有新版在侧栏底部小提示、
 设置「关于」页展示更新说明摘要与对应平台安装包下载；用户点下载后
 用系统浏览器打开直链（Tauri 桌面/移动经 `tauri-plugin-opener`，
 capability 只放行 `https://github.com/huluohu/XingXing/*`），
 下载完手动打开安装包升级，应用内不静默安装。可关闭自动检查、
 可跳过某个版本、也可手动「检查更新」；自动检查失败静默
-（限流/断网不打扰），手动检查才提示人话原因。
+（断网不打扰），手动检查才提示人话原因。
+
+检查通道照 Ottr 路数：发版流水线生成更新清单 `latest.json`
+（version/tag/notes/pub_date/assets，`scripts/gen-latest-json.py`）
+作为 Release 静态资产，客户端拉
+`https://github.com/huluohu/XingXing/releases/latest/download/latest.json`。
+不走 GitHub API 未认证接口（60 次/小时/IP，代理共享出口必触发限流，
+2027-01-01 真机实锤）。桌面/移动经 Tauri http 插件直连（带 UA +
+代理设置，无 CORS 问题）；Web 版浏览器直连 github.com 被 CORS 拦，
+走同源服务端代拉 `GET /api/update/latest`（服务端内存缓存 10 分钟）。
+清单缺资产时客户端按发版命名规则拼下载链接。
 Web/Docker 版不自动拉取，关于页给出
 `docker compose pull && docker compose up -d` 命令供复制执行。
 
 实现：`apps/client/src/components/UpdateCheck.tsx`（逻辑 + UI），
-验收：`apps/client/scripts/verify-update.mjs`（mock API + 平台模拟）。
+验收：`apps/client/scripts/verify-update.mjs`（mock 清单 + 平台模拟 + 真实清单可达验）。
 
 资产选择按 `release.yml` 实际命名：
 
