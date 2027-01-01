@@ -280,7 +280,7 @@ try {
   await page.waitForSelector("[data-testid='ai-settings']");
   const presetText = await page.locator("[data-testid='ai-settings']").innerText();
   check("智谱 Coding 预设", presetText.includes("智谱 Coding"));
-  check("数据去向明示代理路径", presetText.includes("代理转发") && presetText.includes("不落库"));
+  check("数据去向明示代理路径", presetText.includes("转发到"));
   await page.click("button:has-text('智谱 Coding')");
   await page.waitForTimeout(300);
   const baseUrlVal = await page.evaluate(() => {

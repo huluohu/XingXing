@@ -443,7 +443,7 @@ export default function PdfViewer({
                     </button>
                   ))
                 ) : (
-                  <p className="pdf-side-empty">这份 PDF 没有目录大纲，可用页码跳转或全文搜索。</p>
+                  <p className="pdf-side-empty">这份 PDF 没有目录。</p>
                 )}
               </>
             ) : (

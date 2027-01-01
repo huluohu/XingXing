@@ -35,8 +35,7 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
           <span className="share-label">本地数据位置</span>
         </div>
         <p className="share-hint">
-          移动端数据存放在系统应用沙盒中（{loc.currentDir}），不能更改目录；
-          换设备请用导出工作区或连接服务端同步。
+          移动端数据在系统沙盒，不能更改。
         </p>
       </div>
     );
@@ -166,13 +165,11 @@ export function FirstRunDataLocationDialog(props: {
           <span><HardDrive size={16} strokeWidth={1.9} /> 数据存放在哪里？</span>
         </div>
         <p className="share-hint">
-          狌狌的页面、数据库和附件都存在本机一个目录里，不注册、不联网也能完整使用。
           默认位置：
         </p>
         <p className="share-hint data-location-path">{props.location.defaultDir}</p>
         <p className="share-hint">
-          想放同步盘、移动硬盘或自己管理的文件夹，可以现在选；之后也能在
-          设置 → 存储里迁移。
+          之后也能在设置 → 存储里迁移。
         </p>
         {error && <p className="clip-error" role="alert">{error}</p>}
         <div className="modal-actions">

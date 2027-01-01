@@ -84,7 +84,7 @@ export function ClipDialog(props: {
               粘贴文章链接，正文、图片会提取成一页存进知识库；
               公众号文章链接也可以（微信里复制链接粘过来）。
               {props.initialUrl
-                ? "下面链接已预填，确认无误后点「剪藏」才会抓取。"
+                ? "点「剪藏」抓取。"
                 : ""}
             </p>
             <input
@@ -103,7 +103,7 @@ export function ClipDialog(props: {
             <label className="clip-snapshot-row">
               <span>
                 保存原文快照
-                <small>原文失效后仍可查看（清洗脚本后存附件）</small>
+                <small>原文失效也能看</small>
               </span>
               <button
                 type="button"

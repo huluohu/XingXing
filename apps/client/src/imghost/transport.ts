@@ -67,7 +67,7 @@ export function picgoAvailability(env: {
     return {
       available: false,
       reason:
-        "PicGo/PicList 是电脑上的本地服务，移动端连不上；请在桌面端使用，或改用 S3/兰空/自定义图床。",
+        "PicGo 只能在桌面端用。",
     };
   }
   if (env.tauri || LOOPBACK_HOSTS.has(env.hostname.toLowerCase())) {
@@ -76,7 +76,7 @@ export function picgoAvailability(env: {
   return {
     available: false,
     reason:
-      "Web 联机形态用不了 PicGo：PicGo 跑在你自己的电脑上（127.0.0.1），远程网页受浏览器混合内容与私有网络访问限制，访问不了你电脑的 localhost。请用桌面端，或改用 S3/兰空/自定义图床。",
+      "Web 版用不了 PicGo，用桌面端或换 S3/兰空。",
   };
 }
 

@@ -698,7 +698,7 @@ function MainApp() {
         effectiveVisibility(pageId),
       );
       if (result.pending) {
-        showToast("图床上传失败，图片已存本地待同步（设置→图床可重试）");
+        showToast("图床上传失败，图片已存本地");
       } else if (result.diverted) {
         showToast("私有/受限页（或非图片）不走外链，已分流本地/S3");
       }
@@ -2877,7 +2877,7 @@ function MainApp() {
                   {inboxEntries.length === 0 ? (
                     <p className="inbox-empty">
                       还没有速记。按 Ctrl/Cmd+Alt+N，或点侧栏「速记」，
-                      想到什么先记下来，整理时再转独立页。
+                      想到什么先记下来。
                     </p>
                   ) : (
                     inboxEntries.map((entry) => (
@@ -3112,7 +3112,7 @@ function MainApp() {
                   <div className="tile">
                     <History size={20} strokeWidth={1.7} />
                   </div>
-                  <p>还没有版本。编辑并保存后会自动打版，之后每次大改或间隔五分钟再留一版。</p>
+                  <p>还没有版本。</p>
                 </div>
               ) : (
                 <div className="version-list">
@@ -3150,7 +3150,7 @@ function MainApp() {
                   <div className="tile">
                     <ListTree size={20} strokeWidth={1.7} />
                   </div>
-                  <p>本页还没有标题块，写下第一个标题后这里会生成大纲，并随阅读位置高亮当前章节。</p>
+                  <p>还没有标题。</p>
                   <span className="hint">输入 / 插入标题</span>
                 </div>
               ) : (
@@ -3188,7 +3188,7 @@ function MainApp() {
                 <div className="tile">
                   <Link2 size={20} strokeWidth={1.7} />
                 </div>
-                <p>还没有页面引用本页。在其他页面里链接到本页后，这里会列出来源页面与引用上下文。</p>
+                <p>还没有页面引用本页。</p>
                 <div className="panel-steps">
                   <div className="steps-title">如何引用本页</div>
                   <ol>
@@ -3831,7 +3831,7 @@ function MainApp() {
         <div className="modal-backdrop" onClick={() => setImportOpen(false)}>
           <div className="modal import-modal" onClick={(e) => e.stopPropagation()}>
             <h3>导入</h3>
-            <p>把已有笔记带进来。导入后会给一份对账报告，成功、失败、跳过逐项列明。</p>
+            <p>把已有笔记带进来。</p>
             <div className="import-options">
               <button onClick={() => importMdRef.current?.click()}>
                 <FileText size={18} strokeWidth={1.8} />
@@ -3975,7 +3975,7 @@ function MainApp() {
         <div className="modal-backdrop" onClick={() => setTemplatesOpen(false)}>
           <div className="modal templates-modal" onClick={(e) => e.stopPropagation()}>
             <h3>模板</h3>
-            <p>选一个模板新建页面，内容已备好结构，改成你的就行。</p>
+            <p>选模板新建页面。</p>
             <div className="template-grid">
               {BUILTIN_TEMPLATES.map((tpl) => (
                 <button
@@ -4032,7 +4032,7 @@ function MainApp() {
         <div className="modal-backdrop" onClick={() => setSaveTplName(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>存为模板</h3>
-            <p>当前页内容存入模板库，之后从「模板」一键新建同结构页面。</p>
+            <p>当前页存入模板库。</p>
             <input
               className="tpl-name-input"
               aria-label="模板名称"

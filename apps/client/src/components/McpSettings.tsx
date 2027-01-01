@@ -98,9 +98,7 @@ export default function McpSettings(props: { toast: (msg: string) => void }) {
         <span className="share-label">外部 MCP Server（内置 AI 调用外部工具）</span>
       </div>
       <p className="share-hint">
-        添加联网搜索、GitHub、数据库等外部 MCP Server 后，AI 问答与斜杠
-        AI 写作可以调用它们的工具。配置与请求头（含外部服务 Key）只存本机，
-        工具参数直接发往该 Server，不经狌狌服务端。集成全档开放，不锁付费墙。
+        添加外部 MCP Server 后，AI 可调用它们的工具。配置只存本机。
       </p>
 
       <div className="share-label-row">
@@ -125,8 +123,7 @@ export default function McpSettings(props: { toast: (msg: string) => void }) {
         </span>
       </div>
       <p className="share-hint">
-        每次询问（默认）：调用前弹卡片展示工具名与参数，你点头才执行；
-        总是允许：AI 直接调用，适合完全信任的本地工具。
+        每次询问：调用前确认；总是允许：直接调用。
       </p>
 
       {servers.map((server) => (
@@ -231,15 +228,13 @@ export default function McpSettings(props: { toast: (msg: string) => void }) {
                   }
                 />
                 <span className="ai-field-hint">
-                  每次调用时启动该进程、逐行 JSON-RPC 通信，结束后自动退出。
-                  只添加你信任的命令——它以你的系统权限运行。
+                  只添加信任的命令，它以你的系统权限运行。
                 </span>
               </label>
             </div>
           ) : (
             <p className="share-hint" data-testid="mcp-stdio-disabled-note">
-              stdio 类型需要在桌面端使用：浏览器无法启动本地进程。
-              Web 端请用 HTTP 类型的外部 MCP Server，或在桌面 App 里添加这个 Server。
+              stdio 类型只能在桌面端用。
             </p>
           )}
 
@@ -294,7 +289,7 @@ export default function McpSettings(props: { toast: (msg: string) => void }) {
       </button>
       {!desktop && (
         <p className="share-hint">
-          stdio 类型（本地命令）仅桌面端可用，Web 端已禁用该选项。
+          stdio 类型仅桌面端可用。
         </p>
       )}
     </div>

@@ -430,7 +430,7 @@ export default function CommentsPanel(props: {
           <div className="tile">
             <MessageSquare size={20} strokeWidth={1.7} />
           </div>
-          <p>还没有评论。在上方写第一条，或把鼠标停在正文块上点评论图标对那一块留言。</p>
+          <p>还没有评论。</p>
         </div>
       ) : (
         <>

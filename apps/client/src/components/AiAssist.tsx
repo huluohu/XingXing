@@ -411,9 +411,7 @@ export function AiAssistPanel(props: {
       {phase === "setup" && (
         <div className="ai-panel-body">
           <p className="ai-panel-text">
-            还没有配置 AI 接口。填上你自己的 API Key（OpenAI 兼容，
-            通吃 DeepSeek / 通义 / Kimi 等），或连本地 Ollama，
-            就能在这里润色、扩写、翻译、续写。
+            还没有配置 AI 接口。
           </p>
           <p className="ai-panel-text ai-panel-muted">
             Key 只存在这台设备。{aiTransportDescription(props.cfg)}
@@ -442,14 +440,13 @@ export function AiAssistPanel(props: {
           <p className="ai-panel-text ai-consent-text">
             <ShieldCheck size={16} strokeWidth={1.8} />
             <span>
-              使用 AI 时，你选中的内容（或输入的指令）将发往
-              你配置的接口地址 <strong>{endpoint.host}</strong>。
+              内容将发往 <strong>{endpoint.host}</strong>。
               {aiTransportDescription(props.cfg)}
               API Key 只存在本机。
             </span>
           </p>
           <p className="ai-panel-text ai-panel-muted">
-            确认后不再提醒；随时可在设置里关闭 AI，入口会全部隐藏。
+            确认后不再提醒。
           </p>
           <div className="ai-panel-actions">
             <button type="button" className="ghost-btn small" onClick={close}>

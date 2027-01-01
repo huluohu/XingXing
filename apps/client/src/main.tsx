@@ -38,7 +38,7 @@ class ErrorBoundary extends React.Component<
       >
         <h2 style={{ margin: 0 }}>界面出了点问题</h2>
         <p style={{ margin: 0, opacity: 0.65, maxWidth: 420 }}>
-          你的数据都在本地/服务端，不会因为这次崩溃丢失。重新加载即可恢复。
+          重新加载即可恢复。
         </p>
         <button
           onClick={() => window.location.reload()}

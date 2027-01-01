@@ -20,14 +20,14 @@ export type ErrorKind =
   | "unknown";
 
 const KIND_TEXT: Record<ErrorKind, string> = {
-  network: "网络连不上，检查网络或服务端地址后重试",
-  auth: "登录状态已失效，请重新连接服务端",
+  network: "网络连不上",
+  auth: "登录已失效，重新连接服务端",
   forbidden: "没有权限做这个操作",
-  notFound: "要找的内容不存在，可能已被删除",
-  conflict: "内容已被别处改动，刷新后再试",
-  validation: "填写的内容有问题，检查后重试",
-  server: "服务端出错了，稍后再试",
-  unknown: "操作失败，稍后再试",
+  notFound: "内容不存在",
+  conflict: "内容已被别处改动，刷新再试",
+  validation: "填写有误",
+  server: "服务端出错",
+  unknown: "操作失败",
 };
 
 interface ErrorLike {

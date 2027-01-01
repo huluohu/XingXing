@@ -307,9 +307,8 @@ export default function SettingsPanel(props: {
                 onChange={(e) => localStorage.setItem("xx-author-name", e.target.value)}
               />
             </label>
-            <p className="share-hint">只影响这台设备上单机评论的显示名，联机评论用账号名。</p>
             <div className="share-label-row"><span className="share-label">快速记录</span></div>
-            <p className="share-hint">快捷键 Ctrl/Cmd + Alt + N（或侧栏「速记」、移动端长按底部「新建」）：回车即存入「收件箱」。</p>
+            <p className="share-hint">Ctrl/Cmd + Alt + N 打开，回车存入收件箱。</p>
             <div className="share-label-row"><span className="share-label">网络代理（桌面直连）</span></div>
             {isTauri() ? (
               <>
@@ -330,10 +329,10 @@ export default function SettingsPanel(props: {
                       onChange={(e) => { const v = { ...proxy, url: e.target.value }; setProxy(v); saveProxySettings(v); }} />
                   </label>
                 )}
-                <p className="share-hint">AI 接口、图床等桌面直连请求经此代理；本机地址（Ollama/PicGo）始终直连。跟随系统读取系统代理设置。</p>
+                <p className="share-hint">AI、图床等直连请求走此代理；本机地址始终直连。</p>
               </>
             ) : (
-              <p className="share-hint">Web 形态走浏览器自身的代理设置，无需在此配置。</p>
+              <p className="share-hint">Web 版走浏览器代理。</p>
             )}
 
           </div>
@@ -342,7 +341,6 @@ export default function SettingsPanel(props: {
         {tab === "general" && (
           <div data-testid="appearance-pane">
             <div className="share-label-row"><span className="share-label">外观 · 主题</span></div>
-                        <p className="share-hint">立即生效并记住选择；跟随系统随系统深浅色自动切换。</p>
             <div className="theme-option-row">
               {[
                 ["system", "跟随系统"], ["light", "浅色"], ["dark", "深色"], ["warm", "暖纸"], ["eye", "护眼"],
@@ -366,7 +364,7 @@ export default function SettingsPanel(props: {
             <div className="about-name">{APP_NAME}</div>
             <div className="about-version">版本 {APP_VERSION} · {api ? "联机（已连接服务端）" : "单机（数据只在这台设备）"}</div>
             <p className="share-hint about-tagline">
-              本地优先知识库：不注册、不联网功能完整；绑定服务端即可多端同步，同一个工作区不用迁移。
+本地优先知识库。
             </p>
             <UpdateSettingsPane toast={props.toast} serverConnected={!!api} />
             <dl className="about-facts" data-testid="about-facts">
@@ -395,9 +393,6 @@ export default function SettingsPanel(props: {
                 <Download size={15} /> 安装到桌面
               </button>
             )}
-            {!isTauri() && isStandalone() && (
-              <p className="share-hint">已作为应用安装，离线可打开。</p>
-            )}
             <div className="about-links">
               <a href="https://github.com/huluohu/XingXing" target="_blank" rel="noreferrer">
                 <ExternalLink size={13} /> 项目仓库
@@ -414,16 +409,13 @@ export default function SettingsPanel(props: {
         {tab === "clip" && (
           <div data-testid="clip-pane">
             <p className="share-hint">
-              把网页和公众号文章剪进知识库：正文提取成页、图片转附件、
-              原文快照防链接失效。抓取在你的服务端完成（浏览器直抓会被
-              跨域拦截），单机模式需先连接服务端。
+              把网页和公众号文章剪进知识库。抓取在服务端完成，单机模式需先连接服务端。
             </p>
             <div className="share-label-row">
               <span className="share-label">书签栏小书签</span>
             </div>
             <p className="share-hint">
-              把下面这个链接拖到浏览器书签栏，之后在任何文章页点它，
-              就会把当前页发到你的服务端剪藏。
+              拖到浏览器书签栏，在文章页点它即可剪藏。
             </p>
             <div className="link-row">
               <input
@@ -470,25 +462,19 @@ export default function SettingsPanel(props: {
               </button>
             </div>
             <p className="share-hint">
-              默认开：原文清洗脚本后存为附件，链接失效也能回看；
-              每篇快照通常几十 KB 到几 MB，介意体积可关。
+              原文存为附件，链接失效也能回看。
             </p>
             <div className="share-label-row">
               <span className="share-label">微信公众号文章</span>
             </div>
             <p className="share-hint">
-              在微信里打开文章，点右上角「···」复制链接，回到狌狌点
-              「剪藏」粘贴即可，正文、作者、公众号名和图片都会提取。
-              微信内直接转发到狌狌需要服务号/小程序资质，自托管场景
-              暂不支持，复制链接是现在可用的路（详见 docs/clipper-wechat.md）。
+              微信里复制文章链接，回到狌狌点「剪藏」粘贴。
             </p>
             <div className="share-label-row">
               <span className="share-label">快速记录</span>
             </div>
             <p className="share-hint">
-              快捷键 Ctrl/Cmd + Alt + N（或侧栏「速记」、移动端长按
-              底部「新建」）：回车即存入「收件箱」，之后在收件箱里
-              一键转独立页或删除。单机、联机都能用。
+              Ctrl/Cmd + Alt + N 打开，回车存入收件箱。
             </p>
           </div>
         )}
@@ -496,13 +482,7 @@ export default function SettingsPanel(props: {
         {tab === "integration" && (
           <div data-testid="mcp-pane">
             <p className="share-hint">
-              让外部 AI（Claude Code、Cursor、Muse 等）通过 MCP
-              搜索、读取和写入你的知识库。工具：search_pages、get_page、
-              create_page、update_page、append_blocks、update_block、
-              create_database_row、list_pages、get_backlinks、query_database。
-              每次调用记审计日志，实例管理员在「管理员」页签可见。
-              所有写入进版本历史，改坏了能回滚；权限与页面级权限一致，
-              私有页对无权 Key 不可见。集成全档开放，不锁付费墙。
+              让外部 AI（Claude Code、Cursor 等）通过 MCP 读写知识库。写入进版本历史，权限与页面权限一致。
             </p>
             <div className="share-label-row">
               <span className="share-label">远程 MCP（服务端）</span>
@@ -516,12 +496,11 @@ export default function SettingsPanel(props: {
                   </button>
                 </div>
                 <p className="share-hint">
-                  鉴权用 API Key（Bearer）：只读 Key 只能查，读写 Key 才能建页/改页，
-                  可限定单个工作区。
+                  鉴权用 API Key（Bearer）。
                   <button className="text-btn" onClick={() => document.getElementById("settings-api-keys")?.scrollIntoView({ behavior: "smooth" })}>
                     在下方「API Key」生成
                   </button>
-                  ，把下面的配置粘到客户端的 MCP 配置里并换上你的 Key：
+                  ，把配置粘到客户端并换上 Key：
                 </p>
                 <div className="mcp-snippet-wrap">
                   <pre className="mcp-snippet">{remoteSnippet}</pre>
@@ -532,16 +511,14 @@ export default function SettingsPanel(props: {
               </>
             ) : (
               <p className="share-hint">
-                当前是单机模式。绑定服务端后，这里会显示远程 MCP 地址，
-                用 API Key 鉴权供外部 AI 连接联机工作区。
+                绑定服务端后显示远程 MCP 地址。
               </p>
             )}
             <div className="share-label-row">
               <span className="share-label">本地 MCP（桌面端，单机可用）</span>
             </div>
             <p className="share-hint">
-              桌面端内置 stdio MCP：命令 <code>xingxing mcp</code> 直连本地工作区，
-              不注册、不联网也能用，只通过本机标准输入输出通信。客户端配置：
+              命令 <code>xingxing mcp</code> 直连本地工作区。客户端配置：
             </p>
             <div className="mcp-snippet-wrap">
               <pre className="mcp-snippet">{localSnippet}</pre>
@@ -550,8 +527,7 @@ export default function SettingsPanel(props: {
               </button>
             </div>
             <p className="share-hint">
-              官方 Skill 包（教 Agent 搜索礼仪与写入规范）在仓库 skills/xingxing/，
-              装到支持 Agent Skills 的客户端即可。
+              Skill 包在仓库 skills/xingxing/。
             </p>
             <McpSettings toast={props.toast} />
           </div>
@@ -568,8 +544,7 @@ export default function SettingsPanel(props: {
         {tab === "account" && api && (
           <div data-testid="account-pane">
             <p className="share-hint">
-              修改登录密码：需校验当前密码；改后其他设备的登录会话会被
-              吊销（需用新密码重新登录），当前会话与 API Key 不受影响。
+              改后其他设备需重新登录。
             </p>
             <label className="settings-author">
               当前密码
@@ -613,7 +588,7 @@ export default function SettingsPanel(props: {
           {!api && (
             <div data-testid="trash-retention">
               <label className="settings-author">
-                回收站保留天数（单机，0 = 不自动清理）
+                回收站保留天数（单机）
                 <input
                   aria-label="回收站保留天数"
                   type="number" min={0} max={3650} value={trashDays}
@@ -624,7 +599,7 @@ export default function SettingsPanel(props: {
                   }}
                 />
               </label>
-              <p className="share-hint">打开应用时，删除超过保留天数的页面会被彻底清理；联机工作区由服务端管理员设置。</p>
+              <p className="share-hint">超期的回收站页面打开应用时彻底删除。0 = 不清理。</p>
             </div>
           )}
           <StoragePane
@@ -641,7 +616,7 @@ export default function SettingsPanel(props: {
           <div id="settings-api-keys">
             <div className="share-label-row"><span className="share-label">API Key</span></div>
             <p className="share-hint">
-              用 Bearer Key 调用开放接口（页面读写/搜索），scope 分只读/读写，可限定工作区。明文只显示一次。
+              调用开放接口用。明文只显示一次。
               {api && (
                 <>
                   {" "}接口文档（OpenAPI）：
@@ -653,7 +628,7 @@ export default function SettingsPanel(props: {
                   >
                     /api/openapi.json
                   </a>
-                  ，可导入 Postman / Apifox 等工具。
+
                 </>
               )}
             </p>
@@ -716,9 +691,7 @@ export default function SettingsPanel(props: {
               ><span /></button>
             </div>
             <p className="share-hint">
-              默认首个用户注册后自动关闭开放注册；打开后任何人可注册，
-              关闭时邀请链接仍可注册。此开关优先于服务端
-              ALLOW_REGISTRATION 环境变量。
+              打开后任何人可注册；关闭时邀请链接仍可注册。
             </p>
             <div className="share-label-row">
               <span className="share-label">回收站保留天数（服务端）</span>
@@ -748,7 +721,7 @@ export default function SettingsPanel(props: {
               </span>
             </div>
             <p className="share-hint">
-              服务端启动时与每 6 小时清理删除超期的页面；0 = 关闭自动清理。注意：点「保存」会立即清理已超期的页面。
+              超期页面自动彻底删除，保存时立即清一轮。0 = 不清理。
             </p>
             <div className="member-list">
               {users.map((u) => (
@@ -775,8 +748,7 @@ export default function SettingsPanel(props: {
               <span className="share-label">MCP 审计日志</span>
             </div>
             <p className="share-hint">
-              远程 MCP 每次工具调用记一行（调用者 / API Key / 工具 / 结果 / 时间），
-              只记元数据不记正文。最近 50 条：
+              最近 50 条：
             </p>
             <div className="member-list" data-testid="mcp-audit-list">
               {mcpAudit.map((e) => (

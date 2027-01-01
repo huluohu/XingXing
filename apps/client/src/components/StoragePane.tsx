@@ -77,7 +77,7 @@ export default function StoragePane(props: {
       const status = (e as { status?: number }).status;
       setError(status === 403
         ? "需要工作区管理员权限才能查看与清理存储。"
-        : `盘点失败：${(e as Error).message}。数据不受影响，可重试。`);
+        : `盘点失败：${(e as Error).message}`);
     } finally {
       clearInterval(ticker);
     }
@@ -277,7 +277,7 @@ export default function StoragePane(props: {
         {!api && <DataLocationSection toast={props.toast} />}
         <p className="share-hint" data-testid="storage-loading">
           正在盘点存储占用…{loadSeconds > 0 ? `（已等待 ${loadSeconds} 秒）` : ""}
-          {loadSeconds >= 8 ? " 数据量大时需要更久，超过 35 秒会自动报错可重试。" : ""}
+
         </p>
       </div>
     );
@@ -292,14 +292,14 @@ export default function StoragePane(props: {
         <span>总占用 {formatBytes(stats.totalBytes)}</span>
         <span className="storage-mode-note">
           {stats.mode === "linked"
-            ? "服务端逻辑字节（内容大小，不含数据库索引与空闲页）"
-            : "单机估算（本机数据库内容估算）"}
+            ? "服务端"
+            : "单机估算"}
         </span>
       </div>
       {stats.statsAt != null && (
         <p className="share-hint" data-testid="storage-stats-at">
           盘点于 {new Date(stats.statsAt).toLocaleString()}
-          {stats.statsStale ? "（后台刷新中，孤儿数可能滞后）" : ""}
+          {stats.statsStale ? "（刷新中）" : ""}
         </p>
       )}
       {stats.mode === "local" && stats.estimateUsage != null && (
@@ -308,17 +308,16 @@ export default function StoragePane(props: {
           {stats.estimateQuota
             ? ` / 配额 ${formatBytes(stats.estimateQuota)}（${Math.min(100, (stats.estimateUsage / stats.estimateQuota) * 100).toFixed(1)}%）`
             : ""}
-          （含索引与浏览器内部开销，与上方分类估算口径不同）
           {stats.estimateQuota && stats.estimateUsage / stats.estimateQuota > 0.8
-            ? "。配额接近上限：建议导出备份、转桌面版或绑定服务端。"
+            ? "。配额快满了，导出备份或绑定服务端。"
             : ""}
         </p>
       )}
       {stats.mode === "local" && stats.persisted != null && (
         <p className="share-hint" data-testid="storage-persist">
           {stats.persisted
-            ? "持久化存储已授权：浏览器不会自动回收本机数据。"
-            : "持久化存储未授权：浏览器在空间紧张时可能回收本机数据。"}
+            ? "持久化存储已授权。"
+            : "持久化存储未授权，浏览器可能回收本机数据。"}
           {!stats.persisted && (
             <button
               className="ghost-btn small"
@@ -326,7 +325,7 @@ export default function StoragePane(props: {
               onClick={async () => {
                 const ok = await navigator.storage?.persist?.().catch(() => false);
                 setPersistNote(
-                  ok ? "已授权持久化存储。" : "浏览器未批准持久化（可能需要先收藏/安装本站或多使用一段时间），数据仍在本机，建议定期导出备份。",
+                  ok ? "已授权。" : "浏览器未批准，建议定期导出备份。",
                 );
                 if (ok) void load(true);
               }}
@@ -358,8 +357,7 @@ export default function StoragePane(props: {
       </div>
       {stats.tables && stats.dbTotalBytes != null && (
         <p className="share-hint">
-          服务端全库物理大小 {formatBytes(stats.dbTotalBytes)}（所有工作区合计，
-          含索引）；最大表：
+          服务端全库 {formatBytes(stats.dbTotalBytes)}；最大表：
           {stats.tables.slice(0, 3)
             .map((t) => `${t.name} ${formatBytes(t.totalBytes)}`)
             .join("、")}
@@ -373,8 +371,8 @@ export default function StoragePane(props: {
           </div>
           <p className="share-hint" data-testid="storage-attachment-backends">
             {stats.attachmentBackends.s3Configured
-              ? `S3 兼容对象存储已启用${stats.attachmentBackends.s3PublicUrl ? "（公开直链，知道链接的人都能看）" : "（私有桶，读取现签短时链接）"}，新附件进桶。`
-              : "附件存服务端本地目录（默认）。在服务端环境变量配置 S3_BUCKET/S3_ACCESS_KEY/S3_SECRET_KEY 后启用 S3 兼容后端。"}
+              ? `S3 已启用${stats.attachmentBackends.s3PublicUrl ? "（公开直链）" : "（私有桶）"}。`
+              : "附件存服务端本地。配 S3_BUCKET 等环境变量启用 S3。"}
             {" "}本地 {stats.attachmentBackends.backends.local.count} 个（
             {formatBytes(stats.attachmentBackends.backends.local.bytes)}）、
             S3 {stats.attachmentBackends.backends.s3.count} 个（
@@ -386,9 +384,8 @@ export default function StoragePane(props: {
           </p>
           {stats.attachmentBackends.pending.count > 0 && (
             <p className="share-hint">
-              有 {stats.attachmentBackends.pending.count} 个附件上传 S3 失败已回退本地待同步（
-              {formatBytes(stats.attachmentBackends.pending.bytes)}），
-              服务端会定期重试，也可点下方「迁移到 S3」立即补传。
+              {stats.attachmentBackends.pending.count} 个附件待补传 S3（
+              {formatBytes(stats.attachmentBackends.pending.bytes)}）。
             </p>
           )}
           {stats.attachmentBackends.s3Configured && (
@@ -417,7 +414,7 @@ export default function StoragePane(props: {
               {migration.status === "running"
                 ? `进行中 ${migration.processed}/${migration.total}`
                 : `迁移 ${migration.migrated} 个、跳过 ${migration.skipped} 个、失败 ${migration.failed.length} 个`}
-              。迁移逐个校验哈希后切换，不先删源副本。
+。
             </p>
           )}
         </>
@@ -457,8 +454,7 @@ export default function StoragePane(props: {
         </label>
       </div>
       <p className="share-hint">
-        孤儿附件 = 没有任何页面/正文/版本引用的附件；回收站页面引用的附件
-        不算孤儿，清空回收站后同轮回收。清理不可恢复。
+        清理不可恢复。
       </p>
       {confirmButton("cleanup", "一键清理", () => void runCleanup(), "storage-cleanup-btn")}
 
@@ -493,9 +489,6 @@ export default function StoragePane(props: {
           }))}
         ><span /></button>
       </div>
-      <p className="share-hint">
-        快照保留默认关：开启后{api ? "服务端每日自动执行，开启当下先清一轮" : "每次打开应用时执行"}。
-      </p>
       <button
         className="ghost-btn small" data-testid="storage-settings-save"
         disabled={Boolean(busy)} onClick={() => void saveSettings()}
@@ -518,8 +511,7 @@ export default function StoragePane(props: {
           () => void rebuildVectors(), "storage-rebuild-vectors")}
       </div>
       <p className="share-hint">
-        搜索索引重建从正文全量重算，不丢数据。向量重建需嵌入模型配置：
-        这里先清空旧向量，再到 AI 问答面板点重建重新嵌入。
+        向量重建：先清空，再到 AI 问答面板重建。
       </p>
       <button className="ghost-btn small" onClick={() => void load(true)} disabled={Boolean(busy)}>
         <RefreshCw size={14} /> 刷新盘点

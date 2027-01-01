@@ -21,7 +21,7 @@ try {
   await page.click("button:has-text('设置')");
   await page.waitForTimeout(600);
   ok("通用页有网络代理区", await page.getByText("网络代理（桌面直连）").count() > 0);
-  ok("Web 形态明示走浏览器代理", await page.getByText(/Web 形态走浏览器/).count() > 0);
+  ok("Web 形态明示走浏览器代理", await page.getByText(/Web 版走浏览器/).count() > 0);
   // 设置搜索能找到代理
   const search = page.locator("[aria-label='搜索设置']");
   if (await search.count()) {

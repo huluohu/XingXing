@@ -199,7 +199,7 @@ export default function ServerConnect({
                   .map((c) => c.title || "无标题")
                   .join("、")}），服务端原页未被覆盖。`}
             </p>
-            <p>之后本地与服务端实时同步；解绑后本地完整保留，照常单机使用。</p>
+            <p>绑定后实时同步；解绑本地照常使用。</p>
             <div className="modal-actions">
               <button className="primary-btn" onClick={() => location.reload()}>
                 进入同步工作区
@@ -211,7 +211,7 @@ export default function ServerConnect({
             <p>
               {session.bound
                 ? `本地工作区已绑定 ${session.baseUrl}（${session.email}），改动实时同步，离线改动重连自动合并。解绑后本地数据完整保留，服务端数据不删。`
-                : `已连接 ${session.baseUrl}（${session.email}），当前打开的是服务端工作区。断开后回到这台设备上的本地工作区，本地数据不受影响。`}
+                : `已连接 ${session.baseUrl}（${session.email}）。`}
             </p>
             <div className="modal-actions">
               <button className="ghost-btn" onClick={onClose}>
@@ -263,7 +263,7 @@ export default function ServerConnect({
                 </div>
               ))}
               {pending.workspaces.length === 0 && (
-                <p className="connect-empty">这个账号还没有工作区，注册时会自动创建一个。</p>
+                <p className="connect-empty">还没有工作区。</p>
               )}
             </div>
             {error && <div className="connect-error">{error}</div>}

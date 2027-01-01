@@ -204,7 +204,7 @@ const picgoBase = (profile: HostProfile) =>
   profile.picgoUrl.trim().replace(/\/+$/, "");
 
 const PICGO_DOWN_HINT =
-  "连不上 PicGo 本地服务：请确认 PicGo/PicList 已启动、已开启本地服务（PicGo-Server，默认 127.0.0.1:36677），且地址/端口与设置一致";
+  "连不上 PicGo（默认 127.0.0.1:36677），先启动它并开启本地服务";
 
 /**
  * PicGo/PicList 本地服务上传（三期，官方接口）：
@@ -355,7 +355,7 @@ export async function testProfileConnection(
           return {
             ok: false,
             detail:
-              "S3 写入正常，但公开直链加载失败：检查桶是否公开、自定义域名与防盗链（Referer）规则。",
+              "S3 写入正常，公开直链加载失败：查桶权限与防盗链。",
             testUrl: url,
           };
         }
@@ -366,8 +366,8 @@ export async function testProfileConnection(
     return {
       ok: true,
       detail: target.publicUrl
-        ? "S3 上传/核对/删除与公开直链加载都正常。"
-        : "S3 上传/核对/删除正常，读取将走预签名短时链接。",
+        ? "S3 正常，公开直链可达。"
+        : "S3 正常。",
     };
   }
   if (profile.kind === "picgo") {

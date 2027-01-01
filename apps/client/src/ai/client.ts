@@ -136,7 +136,7 @@ export function aiTransportDescription(cfg: AiConfig): string {
   const ep = resolveAiEndpoint(cfg);
   const transport = aiTransportFor(ep.url);
   if (transport === "tauri") {
-    return `本机直连 ${ep.host}，不经任何中转。`;
+    return `直连 ${ep.host}。`;
   }
   if (transport === "proxy") {
     const session = loadServerSession();
@@ -144,11 +144,10 @@ export function aiTransportDescription(cfg: AiConfig): string {
       ? new URL(session.baseUrl).host
       : window.location.host;
     return (
-      `经你的狌狌服务端（${serverHost}）代理转发到 ${ep.host}：` +
-      `供应商未开放浏览器跨域，Web 端直连会被拦。API Key 只随请求经手服务端，不落库、不记日志。`
+      `经服务端（${serverHost}）转发到 ${ep.host}。`
     );
   }
-  return `浏览器直连本机地址 ${ep.host}，内容不出本机；连不上时检查 Ollama 是否启动并允许跨域来源（OLLAMA_ORIGINS）。`;
+  return `直连本机 ${ep.host}。`;
 }
 
 export type AiErrorKind = "cors" | "auth" | "notfound" | "timeout" | "http" | "network";
@@ -164,16 +163,16 @@ export class AiRequestError extends Error {
 function httpErrorMessage(status: number, detail: string, host: string): string {
   const suffix = detail ? `（${detail}）` : "";
   if (status === 401 || status === 403) {
-    return `API Key 无效或无权限（HTTP ${status}）${suffix}，请检查设置里的 Key。`;
+    return `API Key 无效（HTTP ${status}）${suffix}`;
   }
   if (status === 404) {
-    return `接口或模型不存在（HTTP 404）${suffix}，请检查接口地址与模型名。`;
+    return `接口或模型不存在（404）${suffix}`;
   }
   if (status === 429) {
-    return `请求被限流或额度不足（HTTP 429）${suffix}，稍后再试或检查账户额度。`;
+    return `被限流或额度不足（429）${suffix}`;
   }
   if (status >= 500) {
-    return `${host} 服务端出错（HTTP ${status}）${suffix}，稍后再试。`;
+    return `${host} 出错（HTTP ${status}）${suffix}`;
   }
   return `请求失败（HTTP ${status}）${suffix}`;
 }
@@ -206,13 +205,12 @@ async function readErrorDetail(resp: Response): Promise<string> {
 function networkError(host: string, transport: AiTransport): AiRequestError {
   if (transport === "direct" && !isTauri()) {
     return new AiRequestError(
-      `连接失败：浏览器无法访问本机地址 ${host}。检查本地模型服务（Ollama / LM Studio）是否启动，` +
-        `并允许跨域来源（Ollama 需 OLLAMA_ORIGINS=* 后重启；LM Studio 在设置里开启 CORS）。`,
+      `连不上本机 ${host}：本地模型服务没启动，或没开跨域（Ollama 设 OLLAMA_ORIGINS=*；LM Studio 开 CORS）。`,
       "cors",
     );
   }
   return new AiRequestError(
-    `连接失败：无法访问 ${host}。请检查接口地址与网络。${transport === "tauri" ? proxyHint() : ""}`,
+    `连不上 ${host}。${transport === "tauri" ? proxyHint() : ""}`,
     "network",
   );
 }
