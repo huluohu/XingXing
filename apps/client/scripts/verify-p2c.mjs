@@ -390,7 +390,7 @@ try {
   };
 
   /* MCP 设置：外部 Server 列表 + stdio Web 禁用 + 连接测试工具列表 */
-  await openSettings2("settings-tab-mcp");
+  await openSettings2("settings-tab-integration");
   await page2.waitForSelector("[data-testid='mcp-server-card']", { timeout: 5000 });
   check("外部 MCP Server 已列出",
     (await page2.inputValue("[data-testid='mcp-server-url']")) === `${BASE}/mcp`);
