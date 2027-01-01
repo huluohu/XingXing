@@ -1,7 +1,7 @@
 // 图床请求传输层：桌面/移动走 Tauri HTTP（绕 CORS），浏览器走 fetch
 // （S3 桶/图床需配 CORS，设置页明示）。统一超时，错误摘要不带凭据。
 import { isTauri } from "../storage/tauri";
-import { tauriProxyOption, proxyHint } from "../net/proxy";
+import { tauriFetchSmart, proxyHint } from "../net/proxy";
 
 export async function hostFetch(
   url: string,
@@ -12,8 +12,7 @@ export async function hostFetch(
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     if (isTauri()) {
-      const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-      return await tauriFetch(url, { ...init, signal: controller.signal, proxy: await tauriProxyOption() });
+      return await tauriFetchSmart(url, { ...init, signal: controller.signal } as RequestInit & { headers?: Record<string, string> });
     }
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {

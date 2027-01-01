@@ -1,6 +1,6 @@
 // AI 写作辅助客户端：OpenAI 兼容端点（SSE 流式）。
 // 传输按形态：桌面/移动插件直连，Docker 版 Web 经服务端代理（见 aiFetch）。
-import { tauriProxyOption, proxyHint } from "../net/proxy";
+import { tauriFetchSmart, lastTauriFetchPath, proxyHint } from "../net/proxy";
 import { humanizeError } from "../errors";
 import { resolveAiEndpoint, type AiConfig, type AiFeature } from "./config";
 import { loadServerSession } from "../storage/api";
@@ -203,7 +203,7 @@ async function readErrorDetail(resp: Response): Promise<string> {
   }
 }
 
-function networkError(host: string, transport: AiTransport): AiRequestError {
+function networkError(host: string, transport: AiTransport, cause?: unknown): AiRequestError {
   if (transport === "direct" && !isTauri()) {
     return new AiRequestError(
       `连接失败：浏览器无法访问本机地址 ${host}。检查本地模型服务（Ollama / LM Studio）是否启动，` +
@@ -211,8 +211,9 @@ function networkError(host: string, transport: AiTransport): AiRequestError {
       "cors",
     );
   }
+  const raw = cause ? `原始错误：${((cause as Error)?.message ?? String(cause)).slice(0, 300)}。` : "";
   return new AiRequestError(
-    `连接失败：无法访问 ${host}。请检查接口地址与网络。${transport === "tauri" ? proxyHint() : ""}`,
+    `连接失败：无法访问 ${host}。${raw}请检查接口地址与网络。${transport === "tauri" ? proxyHint() : ""}`,
     "network",
   );
 }
@@ -238,9 +239,7 @@ export async function aiFetch(
   let resp: Response;
   try {
     if (transport === "tauri") {
-      const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-      resp = await tauriFetch(url, {
-        proxy: await tauriProxyOption(),
+      resp = await tauriFetchSmart(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -289,7 +288,7 @@ export async function aiFetch(
   } catch (e) {
     if (e instanceof AiRequestError) throw e;
     if ((e as Error)?.name === "AbortError") throw e;
-    throw networkError(host, transport);
+    throw networkError(host, transport, e);
   }
   if (!resp.ok) {
     throw new AiRequestError(
@@ -424,7 +423,11 @@ export async function testAiConnection(cfg: AiConfig): Promise<string> {
         `${ep.host} 有响应，但不是 OpenAI 兼容格式，请检查接口地址。`,
       );
     }
-    return json.model || ep.model;
+    const lp = isTauri() ? lastTauriFetchPath() : null;
+    const pathNote = lp
+      ? `（${lp.path === "proxy" ? "经代理" : "直连"}${lp.fellBack ? "，首选路径失败后自动切换" : ""}）`
+      : "";
+    return `${json.model || ep.model}${pathNote}`;
   } catch (e) {
     if ((e as Error)?.name === "AbortError") {
       throw new AiRequestError(`连接超时：20 秒内 ${ep.host} 没有响应。`, "timeout");

@@ -334,12 +334,10 @@ async function fetchManifest(): Promise<ReleaseInfo> {
     return fetchLatestRelease((url, init) => fetch(url, init), "/api/update/latest");
   }
   try {
-    const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-    const { tauriProxyOption } = await import("../net/proxy");
+    const { tauriFetchSmart } = await import("../net/proxy");
     return await fetchLatestRelease(async (url, init) =>
-      tauriFetch(url, {
+      tauriFetchSmart(url, {
         ...init,
-        proxy: await tauriProxyOption(),
         headers: {
           ...(init?.headers as Record<string, string> | undefined),
           "User-Agent": `Xingxing/${APP_VERSION}`,

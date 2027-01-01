@@ -15,14 +15,32 @@ use tauri::Manager;
 
 /// 本地 MCP stdio 服务（`xingxing mcp`），直连本地 SQLite，不起 GUI。
 
-/// 读系统代理：环境变量优先；macOS 再查系统偏好（scutil --proxy）。
-/// Tauri http 插件的 reqwest 不读系统代理，前端据此显式传 proxy 选项。
+/// 系统代理 + 绕过列表。绕过列表必须随代理一起读：只读代理地址会把
+/// 本应直连的域名（系统 ExceptionsList 命中项）强制塞进代理，代理
+/// 出口到不了即整条失败（v0.1.4 智谱测试连接真机实锤）。
+#[derive(serde::Serialize)]
+struct SystemProxy {
+    url: String,
+    #[serde(rename = "noProxy")]
+    no_proxy: String,
+}
+
+/// 读系统代理：环境变量优先；macOS 再查系统偏好（scutil --proxy，
+/// 含 ExceptionsList 绕过列表）。Tauri http 插件的 reqwest 不读系统
+/// 代理，前端据此显式传 proxy 选项并做绕过判定/失败换路。
 #[tauri::command]
-fn get_system_proxy() -> Option<String> {
+fn get_system_proxy() -> Option<SystemProxy> {
+    let env_no_proxy = ["NO_PROXY", "no_proxy"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok())
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default();
     for k in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"] {
         if let Ok(v) = std::env::var(k) {
             let v = v.trim().to_string();
-            if !v.is_empty() { return Some(v); }
+            if !v.is_empty() {
+                return Some(SystemProxy { url: v, no_proxy: env_no_proxy });
+            }
         }
     }
     #[cfg(target_os = "macos")]
@@ -35,6 +53,22 @@ fn get_system_proxy() -> Option<String> {
                     if k.trim() == key { Some(v.trim().to_string()) } else { None }
                 })
             };
+            // ExceptionsList : <array> { 0 : *.local  1 : 169.254/16 ... }
+            let mut exceptions: Vec<String> = Vec::new();
+            let mut in_list = false;
+            for line in text.lines() {
+                let t = line.trim();
+                if t.starts_with("ExceptionsList") { in_list = true; continue; }
+                if in_list {
+                    if t.starts_with('}') { break; }
+                    if let Some((_, v)) = t.split_once(':') {
+                        let v = v.trim();
+                        if !v.is_empty() { exceptions.push(v.to_string()); }
+                    }
+                }
+            }
+            let no_proxy = [env_no_proxy.as_str(), &exceptions.join(",")]
+                .iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(",");
             for (enable, host, port) in [
                 ("HTTPSEnable", "HTTPSProxy", "HTTPSPort"),
                 ("HTTPEnable", "HTTPProxy", "HTTPPort"),
@@ -43,7 +77,10 @@ fn get_system_proxy() -> Option<String> {
                 if get(enable).as_deref() == Some("1") {
                     if let (Some(h), Some(p)) = (get(host), get(port)) {
                         let scheme = if enable.starts_with("SOCKS") { "socks5" } else { "http" };
-                        return Some(format!("{scheme}://{h}:{p}"));
+                        return Some(SystemProxy {
+                            url: format!("{scheme}://{h}:{p}"),
+                            no_proxy,
+                        });
                     }
                 }
             }
