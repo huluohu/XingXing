@@ -226,7 +226,7 @@ try {
   check("设置 AI 页嵌入模型字段",
     (await page.inputValue("[data-testid='ai-embedding-model']")) === "mock-embed");
   check("设置页明示问答索引数据去向",
-    ((await page.textContent("[data-testid='ai-settings']")) ?? "").includes("页面文本发往"));
+    ((await page.textContent("[data-testid='ai-settings']")) ?? "").includes("内容发往"));
   await closeSettings();
 
   /* 建索引 + 向量问答带引用 */

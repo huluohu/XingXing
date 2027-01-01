@@ -142,7 +142,7 @@ export default function SharePanel(props: {
         allowComments: on,
       });
       setAllowComments(on);
-      props.toast(on ? "公开页评论已开启，访客可匿名评论" : "公开页评论已关闭");
+      props.toast(on ? "公开页评论已开启" : "公开页评论已关闭");
     } catch (e) { props.toast(humanizeError(e)); } finally { setBusy(false); }
   };
 
@@ -230,7 +230,7 @@ export default function SharePanel(props: {
         {shareOn && (
           <>
             <div className="link-row">
-              <input readOnly value={shareUrl || "链接已生成（重新生成可再看）"} />
+              <input readOnly value={shareUrl || "链接已生成"} />
               {shareUrl ? (
                 <button className="ghost-btn small" onClick={() => void copy(shareUrl, "share")}>
                   {copied === "share" ? <Check size={14} /> : <Copy size={14} />} 复制

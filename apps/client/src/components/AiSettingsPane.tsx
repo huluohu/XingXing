@@ -87,7 +87,7 @@ export default function AiSettingsPane(props: {
         <span className="ai-enable-text">
           <span className="share-label">启用 AI 写作辅助</span>
           <span className="ai-field-hint">
-            关闭后，编辑器 AI 入口与侧栏「AI 问答」全部隐藏，写作功能不受影响。
+            关闭后隐藏全部 AI 入口。
           </span>
         </span>
         <button
@@ -108,8 +108,8 @@ export default function AiSettingsPane(props: {
 
       <div className={cfg.enabled ? "" : "ai-settings-disabled"}>
         <div className="ai-provider-row">
-          {providerBtn("openai", "OpenAI 兼容接口", "自带 Key，通吃各家供应商")}
-          {providerBtn("ollama", "Ollama 本地模型", "跑在本机，内容不出设备")}
+          {providerBtn("openai", "OpenAI 兼容接口", "自带 Key")}
+          {providerBtn("ollama", "Ollama 本地模型", "跑在本机")}
         </div>
 
         {cfg.provider === "openai" ? (
@@ -184,7 +184,7 @@ export default function AiSettingsPane(props: {
                 )}
               </span>
               <span className="ai-field-hint">
-                只存在这台设备；Docker 版 Web 请求时随请求经你的服务端转发，不落库、不记日志。
+                只存这台设备。
               </span>
             </label>
             <label className="ai-field">
@@ -216,10 +216,6 @@ export default function AiSettingsPane(props: {
                 spellCheck={false}
                 onChange={(e) => update({ qaModel: e.target.value })}
               />
-              <span className="ai-field-hint">
-                每个功能可单独选模型：写作辅助用写作模型，知识库问答用问答模型，
-                嵌入用下面的嵌入模型；留空都跟随主模型。
-              </span>
             </label>
             <label className="ai-field">
               <span className="ai-field-label">嵌入模型（知识库问答，可空）</span>
@@ -231,9 +227,7 @@ export default function AiSettingsPane(props: {
                 onChange={(e) => update({ embeddingModel: e.target.value })}
               />
               <span className="ai-field-hint">
-                填了开启语义向量检索：建索引时页面文本发往同一接口的
-                /embeddings；联机时向量与块文本存你的服务端，单机只存本机。
-                留空则问答用关键词检索降级，不生成向量。
+                填了开启语义检索；留空用关键词检索。
               </span>
             </label>
           </div>
@@ -249,8 +243,7 @@ export default function AiSettingsPane(props: {
                 onChange={(e) => update({ ollamaUrl: e.target.value })}
               />
               <span className="ai-field-hint">
-                走 Ollama 的 OpenAI 兼容端点（/v1）。若浏览器拦截跨域，
-                启动 Ollama 时设置 OLLAMA_ORIGINS=* 后重启。
+                浏览器连不上时，Ollama 设 OLLAMA_ORIGINS=* 后重启。
               </span>
             </label>
             <label className="ai-field">
@@ -262,9 +255,6 @@ export default function AiSettingsPane(props: {
                 spellCheck={false}
                 onChange={(e) => update({ ollamaModel: e.target.value })}
               />
-              <span className="ai-field-hint">
-                先在本机 ollama pull 拉好模型，再填这里。
-              </span>
             </label>
             <label className="ai-field">
               <span className="ai-field-label">写作模型（可空，跟随主模型）</span>
@@ -298,9 +288,7 @@ export default function AiSettingsPane(props: {
                 }
               />
               <span className="ai-field-hint">
-                先 ollama pull 拉好嵌入模型。建索引时页面文本只发往上面的
-                Ollama 地址（/v1/embeddings）；联机时向量与块文本存你的服务端。
-                留空则问答用关键词检索降级。
+                填了开启语义检索；留空用关键词检索。
               </span>
             </label>
           </div>
@@ -324,13 +312,13 @@ export default function AiSettingsPane(props: {
           {!configured && (
             <span className="ai-field-hint">
               {cfg.provider === "openai"
-                ? "填齐接口地址、API Key 与模型名后可测试。"
-                : "填齐 Ollama 地址与模型名后可测试。"}
+                ? "填齐地址、Key 与模型名。"
+                : "填齐地址与模型名。"}
             </span>
           )}
           {testResult?.ok && (
             <span className="ai-test-ok" data-testid="ai-test-ok">
-              <Check size={14} /> 连接正常，模型 {testResult.model} 有响应。
+              <Check size={14} /> 连接正常（{testResult.model}）。
             </span>
           )}
           {testResult && !testResult.ok && (
@@ -343,8 +331,7 @@ export default function AiSettingsPane(props: {
         <div className="ai-privacy-box">
           <ShieldCheck size={16} strokeWidth={1.8} />
           <span>
-            <strong>数据去向：</strong>
-            使用 AI 时，选中内容或指令发往你配置的接口
+            内容发往你配置的接口
             {configured ? (
               <>
                 {" "}（当前为 <strong>{endpoint.host}</strong>）
@@ -352,14 +339,7 @@ export default function AiSettingsPane(props: {
             ) : (
               ""
             )}
-            。{aiTransportDescription(cfg)}
-            API Key 只存本机。
-            {cfg.provider === "ollama"
-              ? ""
-              : "供应商如何处理数据，以其隐私政策为准。"}
-            知识库问答同理：问题与引用片段发往同一接口；配置嵌入模型后，
-            建索引时页面文本发往你配置的嵌入接口，联机时向量与块文本存你的
-            服务端，单机只存本机。改动即保存到本机。
+。{aiTransportDescription(cfg)} Key 只存本机。
           </span>
         </div>
       </div>

@@ -200,7 +200,7 @@ export async function fetchLatestRelease(
     const detail = e instanceof Error ? e.message : String(e);
     throw new UpdateCheckError(
       "network",
-      `连不上 GitHub（${detail.slice(0, 120)}），检查网络或代理后再试。`,
+      `连不上 GitHub：${detail.slice(0, 120)}`,
     );
   }
   if (resp.status === 404) {
@@ -209,7 +209,7 @@ export async function fetchLatestRelease(
   if (!resp.ok) {
     throw new UpdateCheckError(
       "http",
-      `检查失败（GitHub 返回 ${resp.status}），稍后再试。`,
+      `检查失败（HTTP ${resp.status}）。`,
     );
   }
   const data = (await resp.json().catch(() => null)) as {
@@ -375,7 +375,7 @@ export async function runUpdateCheck(manual: boolean): Promise<void> {
       manualError: manual
         ? e instanceof UpdateCheckError
           ? e.message
-          : "检查失败，稍后再试。"
+          : "检查失败。"
         : null,
       lastCheckedAt: Date.now(),
     };
@@ -636,8 +636,8 @@ export function UpdateSettingsPane(props: {
             <p className="share-hint" style={{ marginTop: 8 }}>
               {picked.primary.name}
               {platform?.tauri
-                ? "，点下载会在系统浏览器里打开，下载完打开安装包即可升级，数据不受影响。"
-                : "，下载完打开安装包即可升级，数据不受影响。"}
+                ? "，点下载在浏览器打开安装包。"
+                : "，下载后打开安装包升级。"}
             </p>
           )}
           {picked.alternatives.length > 0 && (
@@ -679,7 +679,7 @@ export function UpdateSettingsPane(props: {
       {showDocker && (
         <div style={{ marginBottom: 10 }}>
           <p className="share-hint" style={{ marginBottom: 6 }}>
-            服务端 / Docker 部署在服务器上执行下面命令更新（不会自动拉取）：
+            Docker 部署在服务器执行：
           </p>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <code
@@ -731,7 +731,7 @@ export function UpdateSettingsPane(props: {
             setAutoCheckEnabled(next);
           }}
         />
-        启动时自动检查更新（只查版本号，不自动下载）
+        启动时自动检查更新
       </label>
     </div>
   );

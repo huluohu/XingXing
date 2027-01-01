@@ -200,7 +200,7 @@ export default function RagPanel(props: {
         try {
           hits = await vectorSearch(cfg, question, target, pagesById, 6);
         } catch (e) {
-          note = `向量检索失败（${humanizeError(e)}），本次已降级为关键词检索。`;
+          note = `向量检索失败（${humanizeError(e)}），改用关键词检索。`;
           hits = await keywordSearch(props.storage, question, pagesById, 6);
         }
       } else {
@@ -310,7 +310,7 @@ export default function RagPanel(props: {
               : "未配置嵌入模型，使用全文关键词检索；在设置 AI 页填嵌入模型可开启语义检索"
           }
         >
-          {vectorMode ? "向量检索" : "关键词检索 · 降级"}
+          {vectorMode ? "向量检索" : "关键词检索"}
         </span>
         <button
           type="button"
@@ -412,8 +412,7 @@ export default function RagPanel(props: {
         {!aiReady && (
           <div className="rag-setup" data-testid="rag-setup">
             <p>
-              还没有配置 AI 接口。填上你自己的 API Key（OpenAI 兼容）或连本地
-              Ollama，就能对整个知识库提问，回答带引用出处。
+              还没有配置 AI 接口。
             </p>
             <p className="rag-hint">
               Key 只存在这台设备。{aiTransportDescription(cfg)}
@@ -433,10 +432,10 @@ export default function RagPanel(props: {
             <Sparkles size={22} strokeWidth={1.6} />
             <p>问问你的知识库</p>
             <span>
-              回答只依据检索到的页面片段，并附引用来源，点开跳原文。
+              回答带引用来源。
               {vectorMode
-                ? "保存页面后索引自动增量更新。"
-                : "当前为关键词检索降级模式。"}
+                ? ""
+                : "当前为关键词检索。"}
             </span>
           </div>
         )}

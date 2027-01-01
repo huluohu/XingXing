@@ -271,7 +271,7 @@ try {
     await page.click("[data-testid='update-check']");
     await page.waitForSelector("[data-testid='update-error']", { timeout: 6000 });
     const err = await page.$eval("[data-testid='update-error']", (e) => e.textContent);
-    check("手动检查网络失败带原因", err.includes("连不上 GitHub") && err.includes("代理"), err.trim());
+    check("手动检查网络失败带原因", err.includes("连不上 GitHub"), err.trim());
     await ctx.close();
   }
   {

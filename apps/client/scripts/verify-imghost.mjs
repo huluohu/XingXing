@@ -650,7 +650,7 @@ try {
     availability.desktop.available &&
       availability.loopback.available &&
       !availability.webLinked.available &&
-      availability.webLinked.reason.includes("localhost") &&
+      availability.webLinked.reason.includes("PicGo") &&
       !availability.mobile.available,
     availability.webLinked.reason.slice(0, 40),
   );

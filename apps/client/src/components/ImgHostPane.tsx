@@ -316,23 +316,16 @@ export default function ImgHostPane(props: {
   return (
     <div data-testid="imghost-pane" className="imghost-pane">
       <p className="share-hint">
-        单机模式的图片/附件可以存到你自己的 S3 兼容对象存储（R2、OSS、
-        COS、MinIO）、图床外链（兰空、自定义接口），或经本机 PicGo/
-        PicList 转传到它已配置的图床（凭据由 PicGo 自管，这里零保管）。
-        正文永远只写附件引用，
-        换图床、迁回本地都不用改文。出厂默认存本地，不配置行为不变。
+        单机图片可存到自己的 S3、图床外链或 PicGo。默认存本地。
       </p>
       <p className="share-hint imghost-cred-note">
         <ShieldCheck size={14} />
-        密钥与 Token 只存这台设备，永不上传服务端，绑定服务端也不会随同步带走。
-        建议用只能写指定桶/前缀的受限子账号。PicGo 配置只存本地服务地址，
-        不保管任何图床凭据。
+        密钥只存这台设备。建议用受限子账号。
       </p>
       {props.linked && (
         <p className="share-hint imghost-warn">
           <AlertTriangle size={14} />
-          当前已连接服务端：附件走服务端存储后端（管理员在服务端环境变量
-          配置 S3），这里的本机图床配置不生效、也不会上传。解绑回单机后恢复。
+          已连接服务端：附件走服务端存储，这里的配置不生效。
         </p>
       )}
 
@@ -371,24 +364,20 @@ export default function ImgHostPane(props: {
       {currentDefault && currentDefault.kind !== "s3" && (
         <p className="share-hint imghost-warn" data-testid="imghost-external-warn">
           <AlertTriangle size={14} />
-          外链模式下图片是公开链接：知道链接的人都能看，私有/受限页面
-          的图片会自动分流本地或 S3，不走外链。纯外链（关双写）离线无图。
+          外链图片是公开链接；私有页图片不走外链。
         </p>
       )}
       {currentDefault?.kind === "s3" && currentDefault.publicUrl && (
         <p className="share-hint imghost-warn">
           <AlertTriangle size={14} />
-          已填公开直链：知道链接的人都能看。私有桶请清空公开直链，
-          读取会走预签名短时链接。
+          公开直链：知道链接的人都能看。
         </p>
       )}
       {ackFor && (
         <div className="imghost-ack" data-testid="imghost-ack">
           <p>
             <AlertTriangle size={15} />
-            外链图床的图片是<strong>公开链接</strong>：任何拿到链接的人都能
-            查看，图床停运或改规则图片也会失效。双写留底默认开，本地始终
-            留一份，失效可切回。私有/受限页面的图片不会走外链。
+            外链图片是<strong>公开链接</strong>，拿到链接的人都能看。私有页图片不走外链。
           </p>
           <div className="imghost-actions">
             <button
@@ -399,7 +388,7 @@ export default function ImgHostPane(props: {
                 if (profile) setDefault(profile);
               }}
             >
-              我知道图片会公开，启用外链
+              启用外链
             </button>
             <button className="ghost-btn small" onClick={() => setAckFor(null)}>
               取消
@@ -424,8 +413,7 @@ export default function ImgHostPane(props: {
         </button>
       </div>
       <p className="share-hint">
-        默认开：上传图床后本机仍留一份，离线可看、外链失效可切回。
-        关掉则纯外置省空间，离线看不到图（缓存可随时在下方清理）。
+        本机留一份，离线可看。
       </p>
       <div className="share-label-row">
         <span className="share-label">导出 ZIP 保留外链不打包</span>
@@ -446,8 +434,7 @@ export default function ImgHostPane(props: {
         </button>
       </div>
       <p className="share-hint">
-        默认关：导出时把外置附件下载打包进 assets/，失败逐项附报告。
-        打开后 Markdown 里保留外链/公开直链，不下载图片。
+        打开后导出不打包图片，保留外链。
       </p>
 
       {/* 配置列表 */}
@@ -479,8 +466,7 @@ export default function ImgHostPane(props: {
       </div>
       {settings.profiles.length === 0 && !draft && (
         <p className="share-hint">
-          还没有图床配置。添加一套后设为本工作区默认，新图片就会存过去；
-          存量图片可用下方迁移批量搬。
+          还没有图床配置。
         </p>
       )}
       <div className="imghost-cards">
@@ -639,7 +625,7 @@ export default function ImgHostPane(props: {
                   (v) => patchDraft({ publicUrl: v }),
                   {
                     placeholder: "https://img.example.com",
-                    hint: "填了读取走直链，知道链接的人都能看；私有桶不要填。",
+                    hint: "填了走公开直链；私有桶留空。",
                     testId: "imghost-field-public",
                   },
                 )}
@@ -702,7 +688,7 @@ export default function ImgHostPane(props: {
                   (v) => patchDraft({ picgoUrl: v }),
                   {
                     placeholder: "http://127.0.0.1:36677",
-                    hint: "PicGo/PicList 默认 127.0.0.1:36677，在 PicGo 设置里改过端口/地址才需要改这里。上传走 POST /upload（multipart），用 PicGo 当前默认图床，凭据由 PicGo 自管。",
+                    hint: "默认 127.0.0.1:36677。",
                     testId: "imghost-field-picgourl",
                   },
                 )}
@@ -775,7 +761,7 @@ export default function ImgHostPane(props: {
               <AlertTriangle size={14} />
               外链图床的图片是公开链接。测试连接会
               {draft.kind === "picgo"
-                ? "先探活 PicGo 本地服务，再真上传一张小图"
+                ? "上传一张小图实测"
                 : "真上传一张小图"}
               ，测试图会留在图床上（无标准删除接口）。
             </p>

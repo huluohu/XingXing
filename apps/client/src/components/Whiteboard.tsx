@@ -965,7 +965,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
 
       {!loaded && <div className="wb-loading">正在载入白板…</div>}
       {loaded && elements.length === 0 && (
-        <div className="wb-empty">空白白板：用上方工具加文本卡、页面卡、形状，或把图片拖进来</div>
+        <div className="wb-empty">用上方工具添加，或把图片拖进来</div>
       )}
       <div className="wb-status" data-testid="wb-status">
         共 {elements.length} 个元素

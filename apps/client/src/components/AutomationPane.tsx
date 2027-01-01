@@ -224,12 +224,7 @@ export default function AutomationPane(props: {
     return (
       <div data-testid="automation-pane">
         <p className="share-hint">
-          Webhook 与自动化规则在服务端派发、触发，单机模式不可用。
-          连接或绑定你的服务端后，这里可以配置：页面/评论/数据库变更时
-          推送到 n8n 等外部系统，或让数据库行状态变化自动评论、改属性、发通知。
-        </p>
-        <p className="share-hint">
-          单机功能不受影响；集成全档开放，连接自己的服务端即可用，不锁付费墙。
+          Webhook 与自动化规则需要连接服务端。
         </p>
       </div>
     );
@@ -382,11 +377,7 @@ export default function AutomationPane(props: {
     <div data-testid="automation-pane">
       <div className="automation-head">
         <p className="share-hint">
-          页面、评论、数据库变更推送到外部系统（n8n / Zapier / 自建服务），
-          请求带 HMAC-SHA256 签名头 X-Xingxing-Signature 可验真；
-          数据库行状态变化可自动评论、改属性、发通知。
-          出于安全，接收地址默认不能指向内网/本机；自托管同局域网服务
-          （如内网 n8n）需在服务端设置 ALLOW_PRIVATE_WEBHOOKS=1。
+          变更推送到外部系统，带签名头验真。内网地址需服务端设 ALLOW_PRIVATE_WEBHOOKS=1。
         </p>
         <button
           type="button"
@@ -458,7 +449,7 @@ export default function AutomationPane(props: {
           {createdSecret && (
             <div className="automation-secret" data-testid="webhook-secret">
               <p>
-                签名密钥（只显示这一次，存到接收端验签）：
+                签名密钥（只显示一次）：
               </p>
               <div className="link-row">
                 <input readOnly value={createdSecret.secret} aria-label="Webhook 签名密钥" />
@@ -471,8 +462,7 @@ export default function AutomationPane(props: {
                 </button>
               </div>
               <p className="share-hint">
-                验签：HMAC-SHA256(密钥, 原始请求体) 的十六进制，
-                与请求头 X-Xingxing-Signature 的 sha256= 后缀比对。
+                验签：HMAC-SHA256(密钥, 请求体)，比对 X-Xingxing-Signature。
               </p>
             </div>
           )}
@@ -561,8 +551,7 @@ export default function AutomationPane(props: {
         </span>
       </div>
       <p className="share-hint">
-        数据库行的单选属性变为目标值时触发。发 Webhook 动作经工作区
-        Webhook 派发 automation.triggered 事件（在上方订阅）。
+        数据库行单选属性变为目标值时触发。
       </p>
       <div className="automation-form" data-testid="rule-form">
         <input

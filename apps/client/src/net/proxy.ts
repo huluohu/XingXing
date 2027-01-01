@@ -181,6 +181,6 @@ export function proxyHint(): string {
   if (!isTauri()) return "";
   const s = loadProxySettings();
   return s.mode === "direct"
-    ? "当前为直连模式，如需经代理访问请在设置→通用里改代理选项。"
-    : "已自动在代理与直连之间重试仍失败，可在设置→通用里检查代理选项。";
+    ? "当前直连，代理见设置→通用。"
+    : "已自动换路重试。代理见设置→通用。";
 }

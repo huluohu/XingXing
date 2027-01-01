@@ -1621,7 +1621,7 @@ function SegmentedEditor(props: Props) {
       if (!crossSegmentSelection()) return;
       e.preventDefault();
       setNotice(
-        "大页模式下选择以段为界，跨段复制已拦下（段外未挂载，复制会缺内容）。请在段内选择复制，或用搜索定位后分段处理。",
+        "大页跨段复制会缺内容，已拦下。段内复制。",
       );
     };
     const onDragStart = (e: DragEvent) => {
@@ -1635,7 +1635,7 @@ function SegmentedEditor(props: Props) {
         e.preventDefault();
         e.stopPropagation();
         setNotice(
-          "大页模式下拖拽以段为界，跨段拖放已拦下，块仍在原段。用剪切/粘贴在段内搬运，或先把目标段滚到相邻再处理。",
+          "大页跨段拖放已拦下，段内搬运。",
         );
       }
     };
@@ -1754,8 +1754,7 @@ function SegmentedEditor(props: Props) {
       {!bannerDismissed && (
         <div className="xx-large-banner" data-testid="large-page-banner">
           <span>
-            大页模式：正文分段挂载以保持流畅，选择、拖拽、撤销以段为界；
-            页内查找请用搜索定位，内容保存不受影响。
+            大页模式：选择、拖拽、撤销以段为界。
           </span>
           <button
             type="button"
@@ -1835,8 +1834,7 @@ export default function EditorPane(props: Props) {
           {large && props.collab && (
             <div className="xx-large-banner" data-testid="large-page-collab-banner">
               <span>
-                联机大页暂不分段挂载（协作同步以整页为单位），打开与滚动
-                可能较慢；内容与同步不受影响，单机打开同一页会进入大页模式。
+                联机大页打开与滚动可能较慢。
               </span>
             </div>
           )}
