@@ -47,6 +47,14 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
   const [pageQuery, setPageQuery] = useState("");
   const [cursors, setCursors] = useState<{ name: string; color: string; x: number; y: number }[]>([]);
   const [loaded, setLoaded] = useState(false);
+  // 深色主题：默认深描边/白卡在深底上不可读，渲染时映射（存量数据不动）
+  const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
+  useEffect(() => {
+    const mo = new MutationObserver(() =>
+      setDark(document.documentElement.dataset.theme === "dark"));
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => mo.disconnect();
+  }, []);
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -586,7 +594,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
     canvas.width = Math.round(bounds.w * 2);
     canvas.height = Math.round(bounds.h * 2);
     const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = dark ? "#191919" : "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     canvas.toBlob((blob) => {
@@ -620,7 +628,11 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
   const center = (e: BoardElement) => ({ x: e.x + e.w / 2, y: e.y + e.h / 2 });
   const renderElement = (e: BoardElement) => {
     const sel = selected.has(e.id);
-    const stroke = sel ? "#d63a2a" : e.color ?? "#37352f";
+    const rawStroke = e.color ?? "#37352f";
+    const stroke = sel ? "#d63a2a" : dark && rawStroke === "#37352f" ? "#d8d5cf" : rawStroke;
+    const rawFill = e.fill ?? "#ffffff";
+    const fill = dark && (rawFill === "#ffffff" || rawFill === "#fff") ? "#2b2b2b" : rawFill;
+    const textColor = dark && fill === "#2b2b2b" ? "#e8e6e1" : "#37352f";
     const common = { "data-testid": `wb-el-${e.id}`, "data-type": e.type } as Record<string, string>;
     if (e.type === "connector") {
       const a = byId.get(e.fromId ?? ""), b = byId.get(e.toId ?? "");
@@ -649,7 +661,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
         <g key={e.id} {...common}>
           {href
             ? <image href={href} x={e.x} y={e.y} width={e.w} height={e.h} preserveAspectRatio="xMidYMid slice" />
-            : <rect x={e.x} y={e.y} width={e.w} height={e.h} fill="#f1f0ec" />}
+            : <rect x={e.x} y={e.y} width={e.w} height={e.h} fill={dark ? "#2b2b2b" : "#f1f0ec"} />}
           {sel && <rect x={e.x} y={e.y} width={e.w} height={e.h} fill="none" stroke="#d63a2a" strokeWidth={1.5 / view.k} />}
         </g>
       );
@@ -657,15 +669,15 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
     const label = e.type === "page" ? pageTitle(e.pageRefId) : e.text ?? "";
     const shape =
       e.type === "ellipse" ? (
-        <ellipse cx={e.x + e.w / 2} cy={e.y + e.h / 2} rx={e.w / 2} ry={e.h / 2} fill={e.fill ?? "#fff"} stroke={stroke} strokeWidth={sel ? 2 : 1.5} />
+        <ellipse cx={e.x + e.w / 2} cy={e.y + e.h / 2} rx={e.w / 2} ry={e.h / 2} fill={fill} stroke={stroke} strokeWidth={sel ? 2 : 1.5} />
       ) : e.type === "diamond" ? (
         <polygon
           points={`${e.x + e.w / 2},${e.y} ${e.x + e.w},${e.y + e.h / 2} ${e.x + e.w / 2},${e.y + e.h} ${e.x},${e.y + e.h / 2}`}
-          fill={e.fill ?? "#fff"} stroke={stroke} strokeWidth={sel ? 2 : 1.5}
+          fill={fill} stroke={stroke} strokeWidth={sel ? 2 : 1.5}
         />
       ) : (
         <rect x={e.x} y={e.y} width={e.w} height={e.h} rx={e.type === "page" ? 10 : 8}
-          fill={e.fill ?? "#fff"} stroke={stroke} strokeWidth={sel ? 2 : 1.5}
+          fill={fill} stroke={stroke} strokeWidth={sel ? 2 : 1.5}
           style={{ filter: "drop-shadow(0 1px 3px rgba(0,0,0,.12))" }} />
       );
     return (
@@ -679,7 +691,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
             // @ts-expect-error xmlns for export serialization
             xmlns="http://www.w3.org/1999/xhtml"
             style={{
-              fontSize: e.type === "page" ? 15 : 14, lineHeight: 1.5, color: "#37352f",
+              fontSize: e.type === "page" ? 15 : 14, lineHeight: 1.5, color: textColor,
               fontWeight: e.type === "page" ? 600 : 400, whiteSpace: "pre-wrap",
               wordBreak: "break-word", overflow: "hidden", height: "100%",
               fontFamily: "inherit",

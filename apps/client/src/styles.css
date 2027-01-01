@@ -7,6 +7,9 @@
   --xx-cinnabar: #d63a2a;
   --xx-cinnabar-hover: #c0321f;
   --xx-cinnabar-active: #a92b1a;
+  --xx-cinnabar-btn: #d63a2a;
+  --xx-cinnabar-btn-hover: #c0321f;
+  --xx-success: #2e7d4f;
 
   /* 表面：编辑区纯白 / 侧栏中性浅灰 / 面板与浮起面纯白 */
   --xx-bg-editor: #ffffff;
@@ -20,9 +23,9 @@
 
   /* 文字三档（Notion alpha 体系） */
   --xx-ink: #37352f;
-  --xx-ink-soft: rgba(55, 53, 47, 0.65);
-  --xx-ink-faint: rgba(55, 53, 47, 0.45);
-  --xx-ink-ghost: rgba(55, 53, 47, 0.35);
+  --xx-ink-soft: rgba(55, 53, 47, 0.72);
+  --xx-ink-faint: rgba(55, 53, 47, 0.62);
+  --xx-ink-ghost: rgba(55, 53, 47, 0.5);
 
   /* 线与状态底 */
   --xx-border: rgba(55, 53, 47, 0.09);
@@ -64,6 +67,9 @@
   --xx-cinnabar: #e8553f;
   --xx-cinnabar-hover: #f06a52;
   --xx-cinnabar-active: #d64a34;
+  --xx-cinnabar-btn: #c93a26;
+  --xx-cinnabar-btn-hover: #d63a2a;
+  --xx-success: #7fd6a4;
 
   --xx-bg-editor: #191919;
   --xx-bg-sidebar: #202020;
@@ -75,9 +81,9 @@
   --xx-bg-tile: rgba(255, 255, 255, 0.07);
 
   --xx-ink: rgba(255, 255, 255, 0.81);
-  --xx-ink-soft: rgba(255, 255, 255, 0.6);
-  --xx-ink-faint: rgba(255, 255, 255, 0.45);
-  --xx-ink-ghost: rgba(255, 255, 255, 0.35);
+  --xx-ink-soft: rgba(255, 255, 255, 0.68);
+  --xx-ink-faint: rgba(255, 255, 255, 0.52);
+  --xx-ink-ghost: rgba(255, 255, 255, 0.42);
 
   --xx-border: rgba(255, 255, 255, 0.09);
   --xx-border-strong: rgba(255, 255, 255, 0.16);
@@ -108,6 +114,9 @@
   --xx-cinnabar: #d63a2a;
   --xx-cinnabar-hover: #c0321f;
   --xx-cinnabar-active: #a92b1a;
+  --xx-cinnabar-btn: #d63a2a;
+  --xx-cinnabar-btn-hover: #c0321f;
+  --xx-success: #2e7d4f;
 
   --xx-bg-editor: #fbf7ef;
   --xx-bg-sidebar: #f3ede1;
@@ -119,9 +128,9 @@
   --xx-bg-tile: #efe7d8;
 
   --xx-ink: #43372b;
-  --xx-ink-soft: rgba(67, 55, 43, 0.68);
-  --xx-ink-faint: rgba(67, 55, 43, 0.48);
-  --xx-ink-ghost: rgba(67, 55, 43, 0.36);
+  --xx-ink-soft: rgba(67, 55, 43, 0.75);
+  --xx-ink-faint: rgba(67, 55, 43, 0.65);
+  --xx-ink-ghost: rgba(67, 55, 43, 0.52);
 
   --xx-border: rgba(92, 64, 51, 0.12);
   --xx-border-strong: rgba(92, 64, 51, 0.2);
@@ -152,6 +161,9 @@
   --xx-cinnabar: #c93a26;
   --xx-cinnabar-hover: #b2311e;
   --xx-cinnabar-active: #9c2a18;
+  --xx-cinnabar-btn: #c93a26;
+  --xx-cinnabar-btn-hover: #b2311e;
+  --xx-success: #2e7d4f;
 
   --xx-bg-editor: #f2f7ee;
   --xx-bg-sidebar: #e7f0e0;
@@ -163,9 +175,9 @@
   --xx-bg-tile: #dfebd6;
 
   --xx-ink: #2f3d2c;
-  --xx-ink-soft: rgba(47, 61, 44, 0.68);
-  --xx-ink-faint: rgba(47, 61, 44, 0.48);
-  --xx-ink-ghost: rgba(47, 61, 44, 0.36);
+  --xx-ink-soft: rgba(47, 61, 44, 0.75);
+  --xx-ink-faint: rgba(47, 61, 44, 0.65);
+  --xx-ink-ghost: rgba(47, 61, 44, 0.52);
 
   --xx-border: rgba(74, 102, 66, 0.14);
   --xx-border-strong: rgba(74, 102, 66, 0.22);
@@ -202,7 +214,16 @@ body,
   margin: 0;
 }
 
-body {
+/* html body 提权：编辑器 Mantine 全局样式（懒加载 chunk 后到）有 body{color/background}
+   浅色规则，同权重会覆盖此处，导致深色下靠继承颜色的元素（strong/label/标题）变黑。
+   color-scheme 让原生控件（滚动条/日期/下拉）随主题。 */
+html {
+  color-scheme: light;
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+html body {
   font-family: var(--xx-font);
   background: var(--xx-bg-editor);
   color: var(--xx-ink);
@@ -229,9 +250,16 @@ button:active {
   transform: scale(0.97);
 }
 
-input {
+input,
+textarea,
+select {
   font-family: inherit;
   color: inherit;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--xx-ink-faint);
+  opacity: 1;
 }
 
 :focus-visible {
@@ -1480,7 +1508,7 @@ button.crumb:hover {
   --bn-suggestion-menu-icon-radius: 7px;
   --bn-suggestion-menu-label-color: var(--xx-ink-faint);
   --bn-suggestion-menu-title-color: var(--xx-ink);
-  --bn-suggestion-menu-subtitle-color: rgba(55, 53, 47, 0.65);
+  --bn-suggestion-menu-subtitle-color: var(--xx-ink-soft);
 
   /* 选中浮动工具栏：深色底白字（学 Notion） */
   --bn-toolbar-background: #37352f;
@@ -1690,7 +1718,7 @@ button.crumb:hover {
   max-height: min(376px, calc(100dvh - 24px));
   width: min(340px, calc(100vw - 24px));
   scrollbar-width: thin;
-  scrollbar-color: rgba(55, 53, 47, 0.22) transparent;
+  scrollbar-color: var(--xx-scrollbar) transparent;
   animation: xx-pop 160ms var(--xx-ease);
 }
 .editor-wrap .bn-suggestion-menu::after {
@@ -1738,7 +1766,7 @@ button.crumb:hover {
 .editor-wrap
   .bn-suggestion-menu-item[aria-selected="true"]
   .bn-mt-suggestion-menu-item-section[data-position="left"] {
-  background: rgba(55, 53, 47, 0.09);
+  background: var(--xx-selected);
   color: var(--xx-ink);
 }
 .editor-wrap .bn-suggestion-menu .mantine-Badge-root {
@@ -2181,7 +2209,7 @@ button.crumb:hover {
   line-height: 1.8;
 }
 .primary-btn {
-  background: var(--xx-cinnabar);
+  background: var(--xx-cinnabar-btn);
   color: #fff;
   height: 36px;
   padding: 0 20px;
@@ -2194,7 +2222,7 @@ button.crumb:hover {
   box-shadow: var(--xx-shadow-btn);
 }
 .primary-btn:hover {
-  background: var(--xx-cinnabar-hover);
+  background: var(--xx-cinnabar-btn-hover);
 }
 .primary-btn:active {
   background: var(--xx-cinnabar-active);
@@ -2832,7 +2860,7 @@ button.crumb:hover {
 }
 .tag-chip button:hover {
   opacity: 1;
-  background: rgba(55, 53, 47, 0.1);
+  background: var(--xx-hover-strong);
 }
 .tag-input {
   flex: 0 1 130px;
@@ -2962,7 +2990,7 @@ button.crumb:hover {
 }
 .db-load-progress {
   font-size: 12px;
-  color: var(--xx-text-muted, #888);
+  color: var(--xx-ink-faint);
   white-space: nowrap;
   padding: 0 8px;
 }
@@ -2994,7 +3022,7 @@ button.crumb:hover {
   padding: 0 14px;
   margin: 0 0 4px 8px;
   border-radius: var(--xx-radius-sm);
-  background: var(--xx-cinnabar);
+  background: var(--xx-cinnabar-btn);
   color: #fff;
   font-size: 13.5px;
   font-weight: 500;
@@ -3002,7 +3030,7 @@ button.crumb:hover {
   transition: background 120ms ease;
 }
 .db-new-btn:hover {
-  background: var(--xx-cinnabar-hover);
+  background: var(--xx-cinnabar-btn-hover);
 }
 .db-chips-bar {
   display: flex;
@@ -3788,7 +3816,7 @@ td.db-cell .db-checkbox {
 .version-item:hover { background: var(--xx-hover); }
 .version-item .v-time { font-size: 14px; font-weight: 550; }
 .version-item .v-meta { font-size: 12.5px; color: var(--xx-ink-faint); font-variant-numeric: tabular-nums; }
-.v-diff.up { color: #2e7d4f; }
+.v-diff.up { color: var(--xx-success); }
 .v-diff.down { color: var(--xx-cinnabar); }
 .v-current {
   margin-left: 8px; padding: 1px 7px; border-radius: 99px;
@@ -3959,7 +3987,7 @@ td.db-cell .db-checkbox {
 .ghost-btn, .primary-btn { white-space: nowrap; flex: none; }
 .ghost-btn.small, .primary-btn.small { height: 34px; padding: 0 12px; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; }
 .primary-btn {
-  background: var(--xx-cinnabar); color: #fff; border: none;
+  background: var(--xx-cinnabar-btn); color: #fff; border: none;
   height: 36px; padding: 0 16px; border-radius: var(--xx-radius);
   font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;
 }
@@ -4852,7 +4880,7 @@ td.db-cell .db-checkbox {
   flex: 1;
   min-width: 200px;
 }
-.ai-test-ok { color: #2f9e63; }
+.ai-test-ok { color: var(--xx-success); }
 .ai-test-err { color: var(--xx-cinnabar); }
 .ai-test-ok svg, .ai-test-err svg { flex: none; margin-top: 2px; }
 .ai-privacy-box {
@@ -5125,7 +5153,7 @@ td.db-cell .db-checkbox {
   font-variant-numeric: tabular-nums;
 }
 .db-cal-cell.today .db-cal-day {
-  background: var(--xx-cinnabar);
+  background: var(--xx-cinnabar-btn);
   color: #fff;
   font-weight: 600;
 }
@@ -5276,7 +5304,7 @@ td.db-cell .db-checkbox {
   height: 34px;
   margin-top: 8px;
   border-radius: var(--xx-radius-sm);
-  background: var(--xx-cinnabar);
+  background: var(--xx-cinnabar-btn);
   color: #fff;
   font-size: 14px;
   font-weight: 500;
@@ -5424,7 +5452,7 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   padding: 0 6px; border-radius: 4px;
   background: var(--xx-hover-strong); color: var(--xx-ink-soft);
 }
-.comment-resolved-tag { background: rgba(5, 150, 105, 0.13); color: #047857; }
+.comment-resolved-tag { background: color-mix(in srgb, var(--xx-success) 13%, transparent); color: var(--xx-success); }
 .comment-row { display: flex; gap: 9px; padding: 3px 0; }
 .comment-row.reply { margin-left: 26px; }
 .comment-avatar {
@@ -5750,7 +5778,7 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   height: 32px;
   padding: 0 14px;
   border-radius: var(--xx-radius);
-  background: var(--xx-cinnabar);
+  background: var(--xx-cinnabar-btn);
   color: #fff;
   font-size: 13.5px;
   font-weight: 600;
@@ -6342,8 +6370,8 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   color: var(--xx-ink-soft);
 }
 .automation-status.success {
-  background: color-mix(in srgb, #2f9e63 14%, var(--xx-bg-tile));
-  color: #2f9e63;
+  background: color-mix(in srgb, var(--xx-success) 14%, var(--xx-bg-tile));
+  color: var(--xx-success);
 }
 .automation-status.failed {
   background: color-mix(in srgb, var(--xx-cinnabar) 12%, var(--xx-bg-tile));
@@ -6700,7 +6728,7 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
 .pdf-outline-row:hover { background: var(--xx-hover); }
 .pdf-outline-page { color: var(--xx-ink-ghost); }
 .pdf-thumbs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.pdf-thumb { border: 1px solid var(--xx-border); border-radius: 6px; background: #fff; padding: 4px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--xx-ink-faint); font-size: 12px; }
+.pdf-thumb { border: 1px solid var(--xx-border); border-radius: 6px; background: var(--xx-bg-raised); padding: 4px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--xx-ink-faint); font-size: 12px; }
 .pdf-thumb img { width: 100%; display: block; }
 .pdf-thumb-empty { display: flex; padding: 28px 0; color: var(--xx-ink-ghost); }
 .pdf-ann-card { border: 1px solid var(--xx-border); border-radius: var(--xx-radius); padding: 10px; display: flex; flex-direction: column; gap: 8px; background: var(--xx-bg-editor); }
@@ -6746,6 +6774,7 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
 .wb-zoombar button:hover { background: var(--xx-hover); }
 .wb-minimap { position: absolute; right: 10px; bottom: 10px; z-index: 20; background: var(--xx-bg-raised); border: 1px solid var(--xx-border); border-radius: 10px; box-shadow: 0 3px 12px rgba(0,0,0,.1); cursor: pointer; }
 .wb-editor { position: absolute; z-index: 30; border: 2px solid var(--xx-cinnabar); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 14px; line-height: 1.5; resize: none; background: #fff8e1; color: #37352f; outline: none; }
+[data-theme="dark"] .wb-editor { background: #2b2b2b; color: #e8e6e1; }
 .wb-picker { position: absolute; top: 68px; left: 50%; transform: translateX(-50%); z-index: 40; width: min(360px, calc(100% - 24px)); background: var(--xx-bg-raised); border: 1px solid var(--xx-border-strong); border-radius: 12px; box-shadow: 0 10px 32px rgba(0,0,0,.2); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .wb-picker-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 14px; }
 .wb-picker-head button { border: 0; background: transparent; cursor: pointer; color: var(--xx-ink-faint); }
@@ -6948,7 +6977,7 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   font-size: 13px; color: var(--xx-ink-soft); margin: 8px 0;
 }
 .storage-setting-row .switch { margin-left: auto; }
-.primary-btn.danger { background: var(--xx-cinnabar); }
+.primary-btn.danger { background: var(--xx-cinnabar-btn); }
 @media (max-width: 560px) {
   .storage-cat { grid-template-columns: 92px 1fr 96px; gap: 7px; }
 }
@@ -7009,7 +7038,7 @@ button.comment-quote:hover:not(:disabled) { background: var(--xx-hover); color: 
   font-size: 12.5px; line-height: 1.55; margin-top: 2px;
 }
 .imghost-test-result svg { flex: none; margin-top: 2px; }
-.imghost-test-result.ok { color: #2e7d4f; }
+.imghost-test-result.ok { color: var(--xx-success); }
 .imghost-test-result.bad { color: var(--xx-cinnabar); }
 .imghost-form {
   border: 1px solid var(--xx-border-strong); border-radius: var(--xx-radius-lg);

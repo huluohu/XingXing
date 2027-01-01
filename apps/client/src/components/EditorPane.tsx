@@ -1827,7 +1827,7 @@ function SegmentedEditor(props: Props) {
 export default function EditorPane(props: Props) {
   const large = isLargePage(props.initialContent);
   return (
-    <MantineProvider defaultColorScheme="light">
+    <MantineProvider forceColorScheme={props.dark ? "dark" : "light"}>
       {large && !props.collab ? (
         <SegmentedEditor {...props} />
       ) : (

@@ -5871,7 +5871,7 @@ code{background:rgba(55,53,47,.07);border-radius:4px;padding:1px 5px}pre code{ba
 table{border-collapse:collapse;width:100%}td{border:1px solid rgba(55,53,47,.12);padding:6px 10px}
 img{max-width:100%;border-radius:8px}hr{border:none;border-top:1px solid rgba(55,53,47,.12)}
 .plink{background:rgba(55,53,47,.06);border-radius:4px;padding:1px 6px}
-footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
+footer{margin-top:64px;color:rgba(55,53,47,.62);font-size:13px}
 .gate{max-width:360px;margin:18vh auto;text-align:center}
 .gate input{width:100%;padding:10px 12px;border:1px solid rgba(55,53,47,.2);border-radius:8px;font-size:15px;box-sizing:border-box}
 .gate button{margin-top:12px;width:100%;padding:10px;border:none;border-radius:8px;background:#d63a2a;color:#fff;font-size:15px;cursor:pointer}
@@ -5879,7 +5879,7 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
 .comments{margin-top:56px;border-top:1px solid rgba(55,53,47,.12);padding-top:24px}
 .comments h2{font-size:18px;margin:0 0 16px}
 .comment{margin:0 0 18px}
-.comment .meta{font-size:13px;color:rgba(55,53,47,.55);margin-bottom:2px}
+.comment .meta{font-size:13px;color:rgba(55,53,47,.68);margin-bottom:2px}
 .comment .who{font-weight:600;color:#37352f}
 .comment .quote{border-left:3px solid rgba(55,53,47,.2);padding:2px 10px;color:rgba(55,53,47,.6);font-size:14px;margin:4px 0}
 .comment .reply{margin-left:28px}
@@ -5888,6 +5888,19 @@ footer{margin-top:64px;color:rgba(55,53,47,.45);font-size:13px}
 .comment-form{display:grid;gap:8px;margin-top:20px}
 .comment-form input,.comment-form textarea{padding:10px 12px;border:1px solid rgba(55,53,47,.2);border-radius:8px;font-size:15px;font-family:inherit;box-sizing:border-box;width:100%}
 .comment-form button{padding:10px;border:none;border-radius:8px;background:#d63a2a;color:#fff;font-size:15px;cursor:pointer;justify-self:start;padding-left:22px;padding-right:22px}
+@media (prefers-color-scheme:dark){
+body{background:#191919;color:rgba(255,255,255,.85);color-scheme:dark}
+blockquote{border-left-color:rgba(255,255,255,.3);color:rgba(255,255,255,.72)}
+pre{background:#252525}code{background:rgba(255,255,255,.09)}pre code{background:none}
+td{border-color:rgba(255,255,255,.16)}hr{border-top-color:rgba(255,255,255,.16)}
+.plink{background:rgba(255,255,255,.09)}footer{color:rgba(255,255,255,.55)}
+.gate input{background:#252525;border-color:rgba(255,255,255,.25);color:rgba(255,255,255,.9)}
+.err{color:#f08a76}.comments{border-top-color:rgba(255,255,255,.16)}
+.comment .meta{color:rgba(255,255,255,.6)}.comment .who{color:rgba(255,255,255,.9)}
+.comment .quote{border-left-color:rgba(255,255,255,.3);color:rgba(255,255,255,.68)}
+.resolved-tag{background:rgba(127,214,164,.16);color:#7fd6a4}
+.comment-form input,.comment-form textarea{background:#252525;border-color:rgba(255,255,255,.25);color:rgba(255,255,255,.9)}
+}
 </style></head><body>${bodyHtml}</body></html>`;
   }
   async function shareByToken(token: string): Promise<Row | null> {
