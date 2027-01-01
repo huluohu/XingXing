@@ -7,7 +7,7 @@ const require = createRequire(process.env.PLAYWRIGHT_ANCHOR || "/home/hatch/work
 const { chromium } = require("playwright");
 import { spawn } from "node:child_process";
 const port = Number(process.env.PREVIEW_PORT || 4199);
-const server = spawn("npx", ["vite", "preview", "--port", String(port), "--strictPort"], { cwd: new URL("..", import.meta.url).pathname, stdio: "ignore", detached: true });
+const server = spawn("npx", ["vite", "preview", "--port", String(port), "--strictPort"], { cwd: new URL("..", import.meta.url).pathname, stdio: "inherit", detached: true });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let pass = 0, fail = 0;
 const ok = (name, cond) => { cond ? pass++ : fail++; console.log(`${cond ? "✓" : "✗"} ${name}`); };
