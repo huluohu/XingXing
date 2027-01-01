@@ -1,4 +1,4 @@
-# 狌狌 Xingxing v0.1.3
+# 狌狌 Xingxing v0.1.4
 
 类 Notion 的知识库：**客户端独立完整、不依赖服务端，装上就能用、
 不注册不联网功能不阉割**；服务端同样完整，多用户、权限、分享、
@@ -7,34 +7,32 @@
 
 ## 本版更新
 
-- **性能优化一二三期**：画廊虚拟化、大页分段挂载、增量保存只写
-  变更块、搜索索引多 Worker 并行、版本/快照压缩、数据库窗口
-  游标加载；服务端支持外部 PostgreSQL 并带嵌入式迁移工具。
-  万页量级实测见仓库 docs/performance.md。
-- **图床接入三期**：服务端 S3 附件后端（R2/OSS/COS/MinIO）、
-  单机 S3+外链模式（兰空/自定义接口，私有页不走外链、凭据只
-  存本机）、PicGo/PicList 本地服务对接。正文引用不变、导出
-  默认打包附件、默认本地显式开启。
-- **真机三问题修复+全界面复查**：快速记录弹窗不再竖排挤压；
-  存储盘点加超时不再无限转圈；桌面首次使用可选数据存放目录，
-  设置里可迁移。119 张三视口截图复查另修 8 处挤压/遮挡。
+- **设置页重新设计**：顶部页签改左侧导航分组（个人/功能/数据/
+  服务端/其他），设置项级搜索直达；关于页净化（版本只显示一遍、
+  更新检查置顶、桌面端不再出现「安装到桌面」）；评论作者名/主题
+  归通用、回收站保留归存储；危险操作补确认；移动端胶囊导航。
+- **更新检查修复**：桌面端请求改走系统代理并带 User-Agent，
+  不再误报「连不上 GitHub」；错误区分限流/403/网络真实原因。
+- **桌面网络代理设置**：AI 直连、图床、更新检查兜底共用代理
+  配置（跟随系统/手动填写/直连），本地服务（Ollama/PicGo）
+  永远绕过；Web 形态走浏览器代理并明示。
 
 ## 下载（10 件）
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `xingxing_0.1.3_x64-setup.exe` | NSIS 安装包，推荐 |
-| Windows | `xingxing_0.1.3_x64_zh-CN.msi` | MSI 安装包 |
-| macOS | `xingxing_0.1.3_universal.dmg` | 通用版 |
-| macOS | `xingxing_0.1.3_aarch64.dmg` | Apple Silicon |
-| macOS | `xingxing_0.1.3_x64.dmg` | Intel |
-| Linux | `xingxing_0.1.3_amd64.AppImage` | 免安装，运行前 `chmod +x` |
-| Linux | `xingxing_0.1.3_amd64.deb` | Debian/Ubuntu |
-| Android | `xingxing_0.1.3_arm64-v8a.apk` | 绝大多数手机选这个 |
-| Android | `xingxing_0.1.3_x86_64.apk` | x86_64 设备/模拟器 |
-| Web / 自托管 | `xingxing-web-v0.1.3.tar.gz` | 服务端 + Web 客户端 |
+| Windows | `xingxing_0.1.4_x64-setup.exe` | NSIS 安装包，推荐 |
+| Windows | `xingxing_0.1.4_x64_zh-CN.msi` | MSI 安装包 |
+| macOS | `xingxing_0.1.4_universal.dmg` | 通用版 |
+| macOS | `xingxing_0.1.4_aarch64.dmg` | Apple Silicon |
+| macOS | `xingxing_0.1.4_x64.dmg` | Intel |
+| Linux | `xingxing_0.1.4_amd64.AppImage` | 免安装，运行前 `chmod +x` |
+| Linux | `xingxing_0.1.4_amd64.deb` | Debian/Ubuntu |
+| Android | `xingxing_0.1.4_arm64-v8a.apk` | 绝大多数手机选这个 |
+| Android | `xingxing_0.1.4_x86_64.apk` | x86_64 设备/模拟器 |
+| Web / 自托管 | `xingxing-web-v0.1.4.tar.gz` | 服务端 + Web 客户端 |
 
-Docker 镜像：`ghcr.io/huluohu/xingxing:v0.1.3`（同时更新 `latest`）。
+Docker 镜像：`ghcr.io/huluohu/xingxing:v0.1.4`（同时更新 `latest`）。
 
 ## 安装与签名说明（如实）
 

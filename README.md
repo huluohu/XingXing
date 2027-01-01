@@ -41,16 +41,16 @@
 
 ## 下载与安装
 
-最新版在 [GitHub Releases](https://github.com/huluohu/XingXing/releases/latest)（当前 v0.1.0）：
+最新版在 [GitHub Releases](https://github.com/huluohu/XingXing/releases/latest)（当前 v0.1.4）：
 
 | 平台 | 下载 | 安装 |
 |---|---|---|
-| Windows | `xingxing_0.1.0_x64-setup.exe`（推荐）或 `xingxing_0.1.0_x64_zh-CN.msi` | 双击安装。暂未做代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」 |
-| macOS | `xingxing_0.1.0_universal.dmg`（Intel + Apple Silicon 通用） | 拖入「应用程序」。暂未 Apple 公证，首次被拦时右键点应用 →「打开」，或到「系统设置 → 隐私与安全性」点「仍要打开」 |
-| Linux | `xingxing_0.1.0_amd64.AppImage` / `xingxing_0.1.0_amd64.deb` | AppImage：`chmod +x` 后直接运行；deb：`sudo dpkg -i` |
-| Android | `app-universal-debug.apk` | 直接安装（允许「安装未知应用」）。当前为 debug 签名，正式签名版发布后升级需先卸载，卸载前先导出工作区 |
+| Windows | `xingxing_0.1.4_x64-setup.exe`（推荐）或 `xingxing_0.1.4_x64_zh-CN.msi` | 双击安装。暂未做代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」 |
+| macOS | `xingxing_0.1.4_universal.dmg`（Intel + Apple Silicon 通用） | 拖入「应用程序」。暂未 Apple 公证，首次被拦时右键点应用 →「打开」，或到「系统设置 → 隐私与安全性」点「仍要打开」 |
+| Linux | `xingxing_0.1.4_amd64.AppImage` / `xingxing_0.1.4_amd64.deb` | AppImage：`chmod +x` 后直接运行；deb：`sudo dpkg -i` |
+| Android | `xingxing_0.1.4_arm64-v8a.apk`（绝大多数手机）或 `xingxing_0.1.4_x86_64.apk` | 直接安装（允许「安装未知应用」）。正式签名；从 v0.1.0 debug 签名版升级需先卸载，卸载前先导出工作区 |
 | iOS | 暂无安装包，用 PWA | Safari 打开你自托管的 Web 版（或任意狌狌 Web 地址）→ 分享 → 添加到主屏幕，即可全屏使用 |
-| Web / 自托管 | Docker 镜像 `ghcr.io/huluohu/xingxing` 或 `xingxing-web-v0.1.0.tar.gz` | 见下方「自托管部署」 |
+| Web / 自托管 | Docker 镜像 `ghcr.io/huluohu/xingxing` 或 `xingxing-web-v0.1.4.tar.gz` | 见下方「自托管部署」 |
 
 ## 自托管部署
 
