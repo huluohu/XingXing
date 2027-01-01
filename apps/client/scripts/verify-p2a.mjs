@@ -111,9 +111,9 @@ try {
   await setSelect("移动端适配", "进行中");
   await setSelect("搜索优化", "已完成");
   await setSelect("用户访谈", "未开始");
-  await setDate("官网改版", iso(-2));
+  await setDate("官网改版", iso(0));
   await setDate("移动端适配", iso(1));
-  await setDate("搜索优化", iso(-6));
+  await setDate("搜索优化", iso(2));
   await addColumn("数字", "工时");
   check("建库加行", (await page.locator(".db-row").count()) === 4);
   const viewTypes = await page.$$eval(".db-view-tab", (els) =>
@@ -155,7 +155,7 @@ try {
   );
   await page.screenshot({ path: path.join(shots, "32-calendar.png") });
   /* 点日期新建带日期行（打开行页命名） */
-  const targetDate = iso(2);
+  const targetDate = iso(3);
   await page.click(`.db-cal-cell[data-date='${targetDate}']`, { position: { x: 30, y: 80 } });
   await page.waitForTimeout(600);
   const openedTitle = await page.locator(".page-title").inputValue().catch(() => "");
