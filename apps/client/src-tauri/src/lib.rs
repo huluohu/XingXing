@@ -14,6 +14,44 @@ use storage::DbState;
 use tauri::Manager;
 
 /// 本地 MCP stdio 服务（`xingxing mcp`），直连本地 SQLite，不起 GUI。
+
+/// 读系统代理：环境变量优先；macOS 再查系统偏好（scutil --proxy）。
+/// Tauri http 插件的 reqwest 不读系统代理，前端据此显式传 proxy 选项。
+#[tauri::command]
+fn get_system_proxy() -> Option<String> {
+    for k in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"] {
+        if let Ok(v) = std::env::var(k) {
+            let v = v.trim().to_string();
+            if !v.is_empty() { return Some(v); }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("scutil").arg("--proxy").output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let get = |key: &str| -> Option<String> {
+                text.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim() == key { Some(v.trim().to_string()) } else { None }
+                })
+            };
+            for (enable, host, port) in [
+                ("HTTPSEnable", "HTTPSProxy", "HTTPSPort"),
+                ("HTTPEnable", "HTTPProxy", "HTTPPort"),
+                ("SOCKSEnable", "SOCKSProxy", "SOCKSPort"),
+            ] {
+                if get(enable).as_deref() == Some("1") {
+                    if let (Some(h), Some(p)) = (get(host), get(port)) {
+                        let scheme = if enable.starts_with("SOCKS") { "socks5" } else { "http" };
+                        return Some(format!("{scheme}://{h}:{p}"));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn run_mcp(args: &[String]) -> i32 {
     mcp::run_stdio(args)
 }
@@ -84,6 +122,7 @@ pub fn run() {
             storage::set_data_location,
             storage::restart_app,
             mcp_client::mcp_stdio,
+            get_system_proxy,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

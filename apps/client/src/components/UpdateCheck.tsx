@@ -315,8 +315,10 @@ async function defaultFetch(url: string, init?: RequestInit): Promise<Response> 
   } catch (webErr) {
     if (!isTauri()) throw webErr;
     const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
+    const { tauriProxyOption } = await import("../net/proxy");
     return tauriFetch(url, {
       ...init,
+      proxy: await tauriProxyOption(),
       headers: {
         ...(init?.headers as Record<string, string> | undefined),
         "User-Agent": `Xingxing/${APP_VERSION}`,

@@ -1,5 +1,6 @@
 // AI 写作辅助客户端：OpenAI 兼容端点（SSE 流式）。
 // 传输按形态：桌面/移动插件直连，Docker 版 Web 经服务端代理（见 aiFetch）。
+import { tauriProxyOption, proxyHint } from "../net/proxy";
 import { humanizeError } from "../errors";
 import { resolveAiEndpoint, type AiConfig, type AiFeature } from "./config";
 import { loadServerSession } from "../storage/api";
@@ -211,7 +212,7 @@ function networkError(host: string, transport: AiTransport): AiRequestError {
     );
   }
   return new AiRequestError(
-    `连接失败：无法访问 ${host}。请检查接口地址与网络。`,
+    `连接失败：无法访问 ${host}。请检查接口地址与网络。${transport === "tauri" ? proxyHint() : ""}`,
     "network",
   );
 }
@@ -239,6 +240,7 @@ export async function aiFetch(
     if (transport === "tauri") {
       const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
       resp = await tauriFetch(url, {
+        proxy: await tauriProxyOption(),
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -1,6 +1,7 @@
 // 图床请求传输层：桌面/移动走 Tauri HTTP（绕 CORS），浏览器走 fetch
 // （S3 桶/图床需配 CORS，设置页明示）。统一超时，错误摘要不带凭据。
 import { isTauri } from "../storage/tauri";
+import { tauriProxyOption, proxyHint } from "../net/proxy";
 
 export async function hostFetch(
   url: string,
@@ -12,7 +13,7 @@ export async function hostFetch(
   try {
     if (isTauri()) {
       const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-      return await tauriFetch(url, { ...init, signal: controller.signal });
+      return await tauriFetch(url, { ...init, signal: controller.signal, proxy: await tauriProxyOption() });
     }
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
@@ -28,7 +29,7 @@ export function errorSummary(e: unknown): string {
   const msg = (err?.message ?? String(e)).slice(0, 300);
   // fetch 网络失败在浏览器里只有 TypeError: Failed to fetch（多为 CORS/断网）
   if (/failed to fetch|networkerror|load failed/i.test(msg)) {
-    return "网络不可达或被跨域（CORS）拦截";
+    return "网络不可达或被跨域（CORS）拦截" + (isTauri() ? "。" + proxyHint() : "");
   }
   return msg;
 }

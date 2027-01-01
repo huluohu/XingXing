@@ -9,6 +9,7 @@ import AiSettingsPane from "./AiSettingsPane";
 import McpSettings from "./McpSettings";
 import AutomationPane from "./AutomationPane";
 import { UpdateSettingsPane } from "./UpdateCheck";
+import { loadProxySettings, saveProxySettings, type ProxyMode } from "../net/proxy";
 import { getTrashRetentionDays, setTrashRetentionDays } from "../trash";
 import StoragePane from "./StoragePane";
 import ImgHostPane from "./ImgHostPane";
@@ -59,6 +60,7 @@ export default function SettingsPanel(props: {
   onThemeChoice?: (id: string) => void;
 }) {
   const { api } = props;
+  const [proxy, setProxy] = useState(loadProxySettings);
   const [tab, setTab] = useState<PaneTab>(
     normalizeTab(props.initialTab) ?? "general",
   );
@@ -218,7 +220,7 @@ export default function SettingsPanel(props: {
     void navigator.clipboard.writeText(text).then(() => props.toast("已复制"));
 
   const navItems: { id: PaneTab; label: string; icon: React.ReactNode; group: string; keywords: string; show: boolean }[] = [
-    { id: "general", label: "通用", icon: <Settings2 size={15} />, group: "个人", keywords: "作者名 评论 速记 快速记录 主题 深色 浅色 暖纸 护眼 外观", show: true },
+    { id: "general", label: "通用", icon: <Settings2 size={15} />, group: "个人", keywords: "作者名 评论 速记 快速记录 主题 深色 浅色 暖纸 护眼 外观 代理 网络 proxy", show: true },
     { id: "ai", label: "AI", icon: <Sparkles size={15} />, group: "功能", keywords: "模型 key 写作 问答 ollama", show: true },
     { id: "clip", label: "剪藏", icon: <Bookmark size={15} />, group: "功能", keywords: "网页 公众号 书签 快照", show: true },
     { id: "integration", label: "集成", icon: <Plug size={15} />, group: "功能", keywords: "mcp api key 接口 外部工具", show: true },
@@ -308,6 +310,32 @@ export default function SettingsPanel(props: {
             <p className="share-hint">只影响这台设备上单机评论的显示名，联机评论用账号名。</p>
             <div className="share-label-row"><span className="share-label">快速记录</span></div>
             <p className="share-hint">快捷键 Ctrl/Cmd + Alt + N（或侧栏「速记」、移动端长按底部「新建」）：回车即存入「收件箱」。</p>
+            <div className="share-label-row"><span className="share-label">网络代理（桌面直连）</span></div>
+            {isTauri() ? (
+              <>
+                <div className="theme-option-row" role="radiogroup" aria-label="代理模式">
+                  {([["system", "跟随系统"], ["manual", "手动填写"], ["direct", "直连"]] as [ProxyMode, string][]).map(([id, name]) => (
+                    <button key={id} role="radio" aria-checked={proxy.mode === id}
+                      className={"ghost-btn small" + (proxy.mode === id ? " theme-active" : "")}
+                      onClick={() => { const v = { ...proxy, mode: id }; setProxy(v); saveProxySettings(v); }}>
+                      {name}
+                    </button>
+                  ))}
+                </div>
+                {proxy.mode === "manual" && (
+                  <label className="settings-author">
+                    代理地址
+                    <input aria-label="代理地址" placeholder="http://127.0.0.1:7890"
+                      value={proxy.url}
+                      onChange={(e) => { const v = { ...proxy, url: e.target.value }; setProxy(v); saveProxySettings(v); }} />
+                  </label>
+                )}
+                <p className="share-hint">AI 接口、图床等桌面直连请求经此代理；本机地址（Ollama/PicGo）始终直连。跟随系统读取系统代理设置。</p>
+              </>
+            ) : (
+              <p className="share-hint">Web 形态走浏览器自身的代理设置，无需在此配置。</p>
+            )}
+
           </div>
         )}
 
