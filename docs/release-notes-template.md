@@ -38,9 +38,9 @@ Docker 镜像：`ghcr.io/huluohu/xingxing:v0.1.4`（同时更新 `latest`）。
 
 - **Windows**：安装包未做代码签名，SmartScreen 会提示「未知发布者」，
   点「更多信息 → 仍要运行」。
-- **macOS**：未做 Apple 公证。首次打开若提示「无法验证开发者」，
-  在「系统设置 → 隐私与安全性」里点「仍要打开」，或对 App 右键 → 打开；
-  若提示「已损坏」，终端运行 `xattr -dr com.apple.quarantine /Applications/狌狌.app` 后再打开。
+- **macOS**：ad-hoc 签名、未做 Apple 公证。首次打开提示「无法验证
+  开发者」时，对 App 右键 → 打开，或在「系统设置 → 隐私与安全性」
+  里点「仍要打开」（只需一次）。
 - **Linux**：AppImage 需 `chmod +x` 后运行；deb 用 `sudo dpkg -i` 安装。
 - **Android**：APK 为正式签名 release 包（arm64-v8a / x86_64 分架构），
   需允许「安装未知应用」。从 v0.1.0 的 debug 签名版升级需先卸载

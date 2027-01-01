@@ -94,6 +94,27 @@ jobs:
             tail -n 40 /tmp/tauri-build.log | while IFS= read -r line; do echo "::error::${line}"; done
             exit 1
           }
+      # macOS 签名封印验收：未设 signingIdentity 时 bundle 无完整封印，
+      # Gatekeeper 对隔离文件报「已损坏」而非右键打开提示。
+      # tauri.conf.json 已设 ad-hoc 签名（"-"）；此处挂载 dmg 实测封印，
+      # verify 不过直接失败，禁止把坏封印包发出去。
+      - name: macOS 签名封印验证（挂载 dmg 实测）
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg="$(find apps/client/src-tauri/target -path "*bundle/dmg*" -name "*.dmg" | head -n 1)"
+          echo "dmg: $dmg"
+          test -n "$dmg"
+          mnt="$(mktemp -d)"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt"
+          app="$(find "$mnt" -maxdepth 1 -name "*.app" | head -n 1)"
+          echo "app: $app"
+          test -n "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E "Identifier|Signature|TeamIdentifier" || true
+          hdiutil detach "$mnt"
+          echo "签名封印验证通过"
       - name: 收集桌面安装包
         shell: bash
         run: |

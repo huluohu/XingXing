@@ -1,0 +1,61 @@
+name: macOS 签名封印检查
+
+# 手动触发：三档 dmg（universal/arm64/x86_64）各构建一遍并挂载实测
+# codesign --verify --deep --strict，证明 ad-hoc 签名封印完整，
+# Gatekeeper 不再报「已损坏」（未公证仍需右键打开，属正常）。
+on:
+  workflow_dispatch:
+
+jobs:
+  mac-dmg:
+    name: macOS dmg 签名验证 (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: universal
+            args: --target universal-apple-darwin --bundles dmg
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - label: arm64
+            args: --target aarch64-apple-darwin --bundles dmg
+            rust-targets: aarch64-apple-darwin
+          - label: x86_64
+            args: --target x86_64-apple-darwin --bundles dmg
+            rust-targets: x86_64-apple-darwin
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/client/src-tauri
+      - run: npm ci
+      - name: Tauri 打包 dmg
+        working-directory: apps/client
+        run: npx tauri build ${{ matrix.args }}
+      - name: 挂载 dmg 实测签名封印
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg="$(find apps/client/src-tauri/target -path "*bundle/dmg*" -name "*.dmg" | head -n 1)"
+          echo "dmg: $dmg"
+          test -n "$dmg"
+          mnt="$(mktemp -d)"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt"
+          app="$(find "$mnt" -maxdepth 1 -name "*.app" | head -n 1)"
+          echo "app: $app"
+          test -n "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E "Identifier|Signature|TeamIdentifier" || true
+          # 模拟下载隔离：加 quarantine 后封印仍须完整（Gatekeeper 判损坏看封印）
+          cp -R "$app" /tmp/quarantine-test.app
+          xattr -w com.apple.quarantine "0083;00000000;Safari;" /tmp/quarantine-test.app
+          codesign --verify --deep --strict --verbose=2 /tmp/quarantine-test.app
+          hdiutil detach "$mnt"
+          echo "签名封印验证通过 (${{ matrix.label }})"
