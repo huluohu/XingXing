@@ -173,16 +173,23 @@ export async function fetchLatestRelease(
     resp = await fetchFn(RELEASES_API, {
       headers: { Accept: "application/vnd.github+json" },
     });
-  } catch {
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e);
     throw new UpdateCheckError(
       "network",
-      "连不上 GitHub，检查网络后再试。",
+      `连不上 GitHub（${detail.slice(0, 120)}），检查网络或代理后再试。`,
     );
   }
-  if (resp.status === 403 || resp.status === 429) {
+  if (resp.status === 429 || (resp.status === 403 && resp.headers.get("x-ratelimit-remaining") === "0")) {
     throw new UpdateCheckError(
       "rate-limit",
       "检查太频繁，GitHub 暂时限流，过一会儿再试。",
+    );
+  }
+  if (resp.status === 403) {
+    throw new UpdateCheckError(
+      "http",
+      "GitHub 拒绝了这次检查（403），稍后再试。",
     );
   }
   if (resp.status === 404) {
@@ -299,12 +306,23 @@ export function useUpdateState(): UpdateState {
 }
 
 async function defaultFetch(url: string, init?: RequestInit): Promise<Response> {
-  if (isTauri()) {
-    // 桌面走已有 http 插件（无 CORS，capability 已放行 https://*）
+  // 主走 WebView fetch：api.github.com 返回 Access-Control-Allow-Origin: *，
+  // CSP connect-src 已放行 https:；且 WebView 带浏览器 UA 并走系统代理。
+  // 桌面 http 插件（reqwest）不读 macOS 系统代理、无 UA 时 GitHub 回 403，
+  // 曾致真机「连不上 GitHub」——只作 WebView 失败时的兜底，并显式带 UA。
+  try {
+    return await fetch(url, init);
+  } catch (webErr) {
+    if (!isTauri()) throw webErr;
     const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-    return tauriFetch(url, init);
+    return tauriFetch(url, {
+      ...init,
+      headers: {
+        ...(init?.headers as Record<string, string> | undefined),
+        "User-Agent": `Xingxing/${APP_VERSION}`,
+      },
+    });
   }
-  return fetch(url, init);
 }
 
 /** 执行一次检查。manual=false 时失败静默（不提示、不打扰）。 */

@@ -100,7 +100,7 @@ async function openPage(browser, { ua = UA.linux, mock, preset = {}, arch = null
     apiHits++;
     if (mock === "abort") return route.abort();
     if (mock && mock.status)
-      return route.fulfill({ status: mock.status, body: "rate limited" });
+      return route.fulfill({ status: mock.status, headers: mock.headers ?? {}, body: "rate limited" });
     return route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -252,7 +252,7 @@ try {
 
   // 5) 限流/失败：自动静默，手动才人话提示
   {
-    const { ctx, page } = await openPage(browser, { mock: { status: 403 } });
+    const { ctx, page } = await openPage(browser, { mock: { status: 403, headers: { "x-ratelimit-remaining": "0", "access-control-expose-headers": "x-ratelimit-remaining" } } });
     await sleep(AUTO_WAIT);
     check("限流自动检查静默无提示", (await page.$("[data-testid='update-hint']")) === null);
     await openSettings(page);
@@ -267,6 +267,22 @@ try {
     const { ctx, page } = await openPage(browser, { mock: "abort" });
     await sleep(AUTO_WAIT);
     check("网络失败自动静默", (await page.$("[data-testid='update-hint']")) === null);
+    await openSettings(page);
+    await page.click("[data-testid='update-check']");
+    await page.waitForSelector("[data-testid='update-error']", { timeout: 6000 });
+    const err = await page.$eval("[data-testid='update-error']", (e) => e.textContent);
+    check("手动检查网络失败带原因", err.includes("连不上 GitHub") && err.includes("代理"), err.trim());
+    await ctx.close();
+  }
+  {
+    // 403 但非限流（如缺 UA 被拒）不许误报限流
+    const { ctx, page } = await openPage(browser, { mock: { status: 403 } });
+    await sleep(AUTO_WAIT);
+    await openSettings(page);
+    await page.click("[data-testid='update-check']");
+    await page.waitForSelector("[data-testid='update-error']", { timeout: 6000 });
+    const err = await page.$eval("[data-testid='update-error']", (e) => e.textContent);
+    check("403非限流不误报", err.includes("403") && !err.includes("限流"), err.trim());
     await ctx.close();
   }
 
