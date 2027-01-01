@@ -768,8 +768,8 @@ try {
   check("侧栏新建技能页 + SKILL.md 骨架预填", true);
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.waitForSelector("[data-testid='settings-tab-mcp']");
-  await page.click("[data-testid='settings-tab-mcp']");
+  await page.waitForSelector("[data-testid='settings-tab-integration']");
+  await page.click("[data-testid='settings-tab-integration']");
   await page.waitForSelector("[data-testid='mcp-pane']");
   const mcpUrl = await page.inputValue("[aria-label='远程 MCP 地址']");
   check("设置集成/MCP 远程地址展示", mcpUrl === `${BASE}/mcp`, mcpUrl);
