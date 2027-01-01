@@ -3,6 +3,22 @@
 版本号全仓统一（根/client/server/core 的 package.json、src-tauri 的
 Cargo.toml 与 tauri.conf.json、前端 `src/version.ts`），发版时一起改。
 
+## 0.1.5 — 2027-01-01
+
+- macOS「已损坏」根治：此前 .app 完全未签名、bundle 无封印，
+  Gatekeeper 校验失败报损坏。现 ad-hoc 签名（signingIdentity=-），
+  发版流水线对三档 dmg 挂载实测 codesign --verify --deep --strict，
+  不过不许发；首次打开为正常「无法验证开发者」右键打开。
+- 全界面主题适配：编辑器组件库浅色全局样式覆盖主题色根治，
+  四主题（浅/深/暖纸/护眼）×20 表面审计，文字对比度达标，
+  白板/分享页深色适配；verify-theme 入 CI。
+- 更新检查改拉 Release 静态清单 latest.json（照 Ottr 路数），
+  不再走 GitHub API，未认证限流问题消除；Web 版经服务端代拉。
+- AI 测试连接真机失败修复：系统代理带绕过列表、代理/直连
+  失败自动换路重试、错误带原始原因。
+- 全 app 文案清理：删防御性垫话与开发过程话术，错误提示
+  一句说清。
+
 ## 0.1.4 — 2027-01-01
 
 - 设置页重新设计：左侧导航分组（个人/功能/数据/服务端/其他）、

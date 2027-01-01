@@ -1,4 +1,4 @@
-# 狌狌 Xingxing v0.1.4
+# 狌狌 Xingxing v0.1.5
 
 类 Notion 的知识库：**客户端独立完整、不依赖服务端，装上就能用、
 不注册不联网功能不阉割**；服务端同样完整，多用户、权限、分享、
@@ -7,32 +7,32 @@
 
 ## 本版更新
 
-- **设置页重新设计**：顶部页签改左侧导航分组（个人/功能/数据/
-  服务端/其他），设置项级搜索直达；关于页净化（版本只显示一遍、
-  更新检查置顶、桌面端不再出现「安装到桌面」）；评论作者名/主题
-  归通用、回收站保留归存储；危险操作补确认；移动端胶囊导航。
-- **更新检查修复**：桌面端请求改走系统代理并带 User-Agent，
-  不再误报「连不上 GitHub」；错误区分限流/403/网络真实原因。
-- **桌面网络代理设置**：AI 直连、图床、更新检查兜底共用代理
-  配置（跟随系统/手动填写/直连），本地服务（Ollama/PicGo）
-  永远绕过；Web 形态走浏览器代理并明示。
+- **macOS 不再报「已损坏」**：此前安装包未签名导致系统误报损坏，
+  现已 ad-hoc 签名并在发版流水线逐档验证封印。首次打开提示
+  「无法验证开发者」时右键 → 打开即可（只需一次）。
+- **主题适配修复**：深色/暖纸/护眼主题下多处黑字深底、看不清的
+  问题全界面修完，四主题逐页审计。
+- **更新检查不再限流**：改拉静态清单，不走 GitHub API。
+- **AI 连接修复**：代理绕过列表生效、失败自动换路重试，
+  错误带原始原因。
+- **文案清理**：全 app 说明与提示精简。
 
 ## 下载（10 件）
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `xingxing_0.1.4_x64-setup.exe` | NSIS 安装包，推荐 |
-| Windows | `xingxing_0.1.4_x64_zh-CN.msi` | MSI 安装包 |
-| macOS | `xingxing_0.1.4_universal.dmg` | 通用版 |
-| macOS | `xingxing_0.1.4_aarch64.dmg` | Apple Silicon |
-| macOS | `xingxing_0.1.4_x64.dmg` | Intel |
-| Linux | `xingxing_0.1.4_amd64.AppImage` | 免安装，运行前 `chmod +x` |
-| Linux | `xingxing_0.1.4_amd64.deb` | Debian/Ubuntu |
-| Android | `xingxing_0.1.4_arm64-v8a.apk` | 绝大多数手机选这个 |
-| Android | `xingxing_0.1.4_x86_64.apk` | x86_64 设备/模拟器 |
-| Web / 自托管 | `xingxing-web-v0.1.4.tar.gz` | 服务端 + Web 客户端 |
+| Windows | `xingxing_0.1.5_x64-setup.exe` | NSIS 安装包，推荐 |
+| Windows | `xingxing_0.1.5_x64_zh-CN.msi` | MSI 安装包 |
+| macOS | `xingxing_0.1.5_universal.dmg` | 通用版 |
+| macOS | `xingxing_0.1.5_aarch64.dmg` | Apple Silicon |
+| macOS | `xingxing_0.1.5_x64.dmg` | Intel |
+| Linux | `xingxing_0.1.5_amd64.AppImage` | 免安装，运行前 `chmod +x` |
+| Linux | `xingxing_0.1.5_amd64.deb` | Debian/Ubuntu |
+| Android | `xingxing_0.1.5_arm64-v8a.apk` | 绝大多数手机选这个 |
+| Android | `xingxing_0.1.5_x86_64.apk` | x86_64 设备/模拟器 |
+| Web / 自托管 | `xingxing-web-v0.1.5.tar.gz` | 服务端 + Web 客户端 |
 
-Docker 镜像：`ghcr.io/huluohu/xingxing:v0.1.4`（同时更新 `latest`）。
+Docker 镜像：`ghcr.io/huluohu/xingxing:v0.1.5`（同时更新 `latest`）。
 
 ## 安装与签名说明（如实）
 

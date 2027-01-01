@@ -1,6 +1,6 @@
 [package]
 name = "xingxing"
-version = "0.1.4"
+version = "0.1.5"
 description = "狌狌 Xingxing — 本地优先知识库"
 edition = "2021"
 
