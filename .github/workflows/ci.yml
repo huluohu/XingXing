@@ -99,6 +99,10 @@ jobs:
         env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
         run: |
           set -o pipefail; node apps/client/scripts/verify-update.mjs 2>&1 | tee /tmp/verify.log || { grep -E 'PASS|FAIL|ERROR|Timeout|passed|PAGEERROR' /tmp/verify.log | tail -n 30 | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+      - name: 客户端验收 verify-settings
+        env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
+        run: |
+          set -o pipefail; node apps/client/scripts/verify-settings.mjs 2>&1 | tee /tmp/verify.log || { grep -E 'PASS|FAIL|ERROR|Timeout|passed|PAGEERROR' /tmp/verify.log | tail -n 30 | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: 客户端验收 verify-fix3（速记弹窗/存储盘点超时）
         env: { PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js" }
         run: |

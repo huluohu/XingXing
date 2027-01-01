@@ -3816,6 +3816,8 @@ function MainApp() {
           onStorageChanged={() => void reloadPages()}
           workspaceId={workspace.id}
           initialTab={settingsInitialTab}
+          themeChoice={themeChoice}
+          onThemeChoice={(id) => setThemeChoice(id as ThemeChoice)}
           pageCount={alivePages.length}
           trashCount={trashPages.length}
           onClose={() => setSettingsOpen(false)}

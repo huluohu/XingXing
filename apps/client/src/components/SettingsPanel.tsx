@@ -1,7 +1,8 @@
 // 设置面板（M2c API Key/管理员 + M3a 关于/安装 + AI 集成 B 集成/MCP）。
 import { humanizeError } from "../errors";
 import { useCallback, useEffect, useState } from "react";
-import { Bookmark, Cloud, Copy, Download, HardDrive, Info, KeyRound, Plug, ShieldCheck, Sparkles, Trash2, X, Zap } from "lucide-react";
+import { Bookmark, Cloud, Copy, Download, ExternalLink, HardDrive, Info, Palette, Plug, Search, Settings2, ShieldCheck, Sparkles, Trash2, UserRound, X, Zap } from "lucide-react";
+import { isTauri } from "../storage/tauri";
 import { useRef } from "react";
 import { bookmarkletCode, clipSnapshotDefault } from "./Clipper";
 import AiSettingsPane from "./AiSettingsPane";
@@ -34,7 +35,10 @@ interface AdminUser {
   disabled: boolean; createdAt: number; workspaces: number;
 }
 
-export type SettingsTab = "about" | "ai" | "clip" | "mcp" | "automation" | "storage" | "imghost" | "keys" | "account" | "admin";
+export type SettingsTab = "general" | "appearance" | "about" | "ai" | "clip" | "integration" | "automation" | "storage" | "imghost" | "account" | "admin" | "mcp" | "keys";
+type PaneTab = Exclude<SettingsTab, "mcp" | "keys">;
+const normalizeTab = (t?: SettingsTab): PaneTab | undefined =>
+  t === "mcp" || t === "keys" ? "integration" : t;
 
 export default function SettingsPanel(props: {
   /** 单机模式为 null：显示「关于」与「AI」页签（AI 纯客户端，单机可用）。 */
@@ -51,11 +55,14 @@ export default function SettingsPanel(props: {
   /** 关于页展示：页面/回收站计数。 */
   pageCount?: number;
   trashCount?: number;
+  themeChoice?: string;
+  onThemeChoice?: (id: string) => void;
 }) {
   const { api } = props;
-  const [tab, setTab] = useState<SettingsTab>(
-    props.initialTab ?? (api ? "keys" : "about"),
+  const [tab, setTab] = useState<PaneTab>(
+    normalizeTab(props.initialTab) ?? "general",
   );
+  const [navQuery, setNavQuery] = useState("");
   const [, forceInstall] = useState(0);
   useEffect(
     () => onInstallAvailabilityChange(() => forceInstall((v) => v + 1)),
@@ -210,6 +217,39 @@ export default function SettingsPanel(props: {
   const copyText = (text: string) =>
     void navigator.clipboard.writeText(text).then(() => props.toast("已复制"));
 
+  const navItems: { id: PaneTab; label: string; icon: React.ReactNode; group: string; keywords: string; show: boolean }[] = [
+    { id: "general", label: "通用", icon: <Settings2 size={15} />, group: "个人", keywords: "作者名 评论 速记 快速记录 主题 深色 浅色 暖纸 护眼 外观", show: true },
+    { id: "ai", label: "AI", icon: <Sparkles size={15} />, group: "功能", keywords: "模型 key 写作 问答 ollama", show: true },
+    { id: "clip", label: "剪藏", icon: <Bookmark size={15} />, group: "功能", keywords: "网页 公众号 书签 快照", show: true },
+    { id: "integration", label: "集成", icon: <Plug size={15} />, group: "功能", keywords: "mcp api key 接口 外部工具", show: true },
+    { id: "automation", label: "自动化", icon: <Zap size={15} />, group: "功能", keywords: "webhook 规则 触发", show: true },
+    { id: "storage", label: "存储", icon: <HardDrive size={15} />, group: "数据", keywords: "占用 清理 回收站 索引 数据位置 备份", show: true },
+    { id: "imghost", label: "图床", icon: <Cloud size={15} />, group: "数据", keywords: "图片 s3 兰空 picgo 附件", show: true },
+    { id: "account", label: "账号", icon: <UserRound size={15} />, group: "服务端", keywords: "密码 登录", show: !!api },
+    { id: "admin", label: "管理员", icon: <ShieldCheck size={15} />, group: "服务端", keywords: "注册 用户 禁用 审计", show: !!users },
+    { id: "about", label: "关于", icon: <Info size={15} />, group: "其他", keywords: "版本 更新 下载 仓库", show: true },
+  ];
+  const visibleNav = navItems.filter((n) => n.show);
+  const searchIndex: { label: string; tab: PaneTab; keywords: string }[] = [
+    { label: "评论作者名", tab: "general", keywords: "作者 显示名" },
+    { label: "主题", tab: "general", keywords: "外观 深色 浅色 暖纸 护眼" },
+    { label: "AI 模型与 Key", tab: "ai", keywords: "模型 写作 ollama" },
+    { label: "剪藏小书签", tab: "clip", keywords: "网页 公众号 快照" },
+    { label: "MCP 集成", tab: "integration", keywords: "外部工具 claude cursor" },
+    { label: "API Key", tab: "integration", keywords: "接口 token" },
+    { label: "Webhook 与自动化规则", tab: "automation", keywords: "触发 通知" },
+    { label: "存储占用与清理", tab: "storage", keywords: "空间 孤儿附件 索引" },
+    { label: "回收站保留天数", tab: "storage", keywords: "自动清理 删除" },
+    { label: "数据存储位置", tab: "storage", keywords: "目录 迁移 文件夹" },
+    { label: "图床", tab: "imghost", keywords: "图片 s3 兰空 picgo" },
+    { label: "修改密码", tab: "account", keywords: "账号 登录" },
+    { label: "开放注册", tab: "admin", keywords: "管理员 用户 禁用" },
+    { label: "检查更新", tab: "about", keywords: "版本 下载 升级" },
+  ];
+  const searchHits = navQuery.trim()
+    ? searchIndex.filter((e) => (e.label + e.keywords).toLowerCase().includes(navQuery.trim().toLowerCase()))
+    : [];
+
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
       <div className={"modal settings-modal" + (tab === "imghost" ? " settings-modal-wide" : "")} onClick={(e) => e.stopPropagation()}>
@@ -217,60 +257,91 @@ export default function SettingsPanel(props: {
           <span>设置</span>
           <button className="icon-btn" aria-label="关闭" onClick={props.onClose}><X size={16} /></button>
         </div>
-        <div className="settings-tabs">
-          <button className={tab === "about" ? "active" : ""} onClick={() => setTab("about")}>
-            <Info size={14} /> 关于
-          </button>
-          <button className={tab === "ai" ? "active" : ""} data-testid="settings-tab-ai" onClick={() => setTab("ai")}>
-            <Sparkles size={14} /> AI
-          </button>
-          <button className={tab === "clip" ? "active" : ""} data-testid="settings-tab-clip" onClick={() => setTab("clip")}>
-            <Bookmark size={14} /> 剪藏
-          </button>
-          <button className={tab === "mcp" ? "active" : ""} data-testid="settings-tab-mcp" onClick={() => setTab("mcp")}>
-            <Plug size={14} /> 集成/MCP
-          </button>
-          <button className={tab === "automation" ? "active" : ""} data-testid="settings-tab-automation" onClick={() => setTab("automation")}>
-            <Zap size={14} /> 自动化
-          </button>
-          <button className={tab === "storage" ? "active" : ""} data-testid="settings-tab-storage" onClick={() => setTab("storage")}>
-            <HardDrive size={14} /> 存储
-          </button>
-          <button className={tab === "imghost" ? "active" : ""} data-testid="settings-tab-imghost" onClick={() => setTab("imghost")}>
-            <Cloud size={14} /> 图床
-          </button>
-          {api && (
-            <button className={tab === "keys" ? "active" : ""} onClick={() => setTab("keys")}>
-              <KeyRound size={14} /> API Key
-            </button>
-          )}
-          {api && (
-            <button className={tab === "account" ? "active" : ""} data-testid="settings-tab-account" onClick={() => setTab("account")}>
-              <ShieldCheck size={14} /> 账号
-            </button>
-          )}
-          {users && (
-            <button className={tab === "admin" ? "active" : ""} onClick={() => setTab("admin")}>
-              <ShieldCheck size={14} /> 管理员
-            </button>
-          )}
-        </div>
+        <div className="settings-layout">
+          <nav className="settings-nav" aria-label="设置导航">
+            <label className="settings-search">
+              <Search size={14} />
+              <input aria-label="搜索设置" placeholder="搜索设置" value={navQuery} onChange={(e) => setNavQuery(e.target.value)} />
+            </label>
+            {navQuery.trim() && (
+              <div className="settings-search-hits" data-testid="settings-search-hits">
+                {searchHits.map((h) => (
+                  <button key={h.label} className="settings-nav-item" onClick={() => { setTab(h.tab); setNavQuery(""); }}>
+                    {h.label}
+                  </button>
+                ))}
+                {searchHits.length === 0 && <p className="share-hint">没有匹配的设置项</p>}
+              </div>
+            )}
+            <div className="settings-nav-list">
+              {visibleNav.map((n, i) => (
+                <span key={n.id} className="settings-nav-item-wrap">
+                  {(i === 0 || visibleNav[i - 1].group !== n.group) && (
+                    <span className="settings-nav-group">{n.group}</span>
+                  )}
+                  <button
+                    className={"settings-nav-item" + (tab === n.id ? " active" : "")}
+                    data-testid={`settings-tab-${n.id}`}
+                    aria-current={tab === n.id ? "page" : undefined}
+                    onClick={() => setTab(n.id)}
+                  >
+                    {n.icon} {n.label}
+                  </button>
+                </span>
+              ))}
+              {visibleNav.length === 0 && <p className="share-hint">没有匹配的设置</p>}
+            </div>
+          </nav>
+          <div className="settings-content">
+        {tab === "general" && (
+          <div data-testid="general-pane">
+            <h4 className="settings-section-title">通用</h4>
+            <label className="settings-author">
+              评论作者名（单机评论显示名）
+              <input
+                aria-label="评论作者名"
+                defaultValue={localStorage.getItem("xx-author-name") || "我"}
+                maxLength={40}
+                onChange={(e) => localStorage.setItem("xx-author-name", e.target.value)}
+              />
+            </label>
+            <p className="share-hint">只影响这台设备上单机评论的显示名，联机评论用账号名。</p>
+            <div className="share-label-row"><span className="share-label">快速记录</span></div>
+            <p className="share-hint">快捷键 Ctrl/Cmd + Alt + N（或侧栏「速记」、移动端长按底部「新建」）：回车即存入「收件箱」。</p>
+          </div>
+        )}
+
+        {tab === "general" && (
+          <div data-testid="appearance-pane">
+            <div className="share-label-row"><span className="share-label">外观 · 主题</span></div>
+                        <p className="share-hint">立即生效并记住选择；跟随系统随系统深浅色自动切换。</p>
+            <div className="theme-option-row">
+              {[
+                ["system", "跟随系统"], ["light", "浅色"], ["dark", "深色"], ["warm", "暖纸"], ["eye", "护眼"],
+              ].map(([id, name]) => (
+                <button
+                  key={id}
+                  className={"ghost-btn small" + (props.themeChoice === id ? " theme-active" : "")}
+                  aria-pressed={props.themeChoice === id}
+                  onClick={() => props.onThemeChoice?.(id)}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {tab === "about" && (
           <div className="about-pane">
             <img src="/icon-512.png" alt="" className="about-icon" />
             <div className="about-name">{APP_NAME}</div>
-            <div className="about-version">版本 {APP_VERSION}</div>
-            <p className="share-hint">
-              本地优先知识库：不注册、不联网功能完整；绑定服务端即可多端同步，
-              同一个工作区不用迁移。
+            <div className="about-version">版本 {APP_VERSION} · {api ? "联机（已连接服务端）" : "单机（数据只在这台设备）"}</div>
+            <p className="share-hint about-tagline">
+              本地优先知识库：不注册、不联网功能完整；绑定服务端即可多端同步，同一个工作区不用迁移。
             </p>
+            <UpdateSettingsPane toast={props.toast} serverConnected={!!api} />
             <dl className="about-facts" data-testid="about-facts">
-              <div><dt>版本</dt><dd>{APP_VERSION}</dd></div>
-              <div>
-                <dt>运行模式</dt>
-                <dd>{api ? "联机（已连接服务端）" : "单机（数据只在这台设备）"}</dd>
-              </div>
               <div><dt>存储</dt><dd>{storageInfo}</dd></div>
               {props.pageCount !== undefined && (
                 <div><dt>页面</dt><dd>{props.pageCount} 页</dd></div>
@@ -278,19 +349,14 @@ export default function SettingsPanel(props: {
               {props.trashCount !== undefined && (
                 <div><dt>回收站</dt><dd>{props.trashCount} 页</dd></div>
               )}
-              <div>
-                <dt>回收站保留</dt>
-                <dd>{trashDays === 0 ? "不自动清理" : `${trashDays} 天`}</dd>
-              </div>
             </dl>
-            {!isStandalone() && (
+            {!isTauri() && !isStandalone() && (
               <button
                 className="primary-btn"
+                data-testid="pwa-install"
                 onClick={() => {
                   if (canInstall()) {
-                    void promptInstall().then((ok) =>
-                      props.toast(ok ? "已安装到桌面" : "已取消安装"),
-                    );
+                    void promptInstall().then((ok) => props.toast(ok ? "已安装到桌面" : "已取消安装"));
                   } else if (isIosSafari()) {
                     props.toast("点浏览器分享按钮，选择「添加到主屏幕」");
                   } else {
@@ -301,40 +367,17 @@ export default function SettingsPanel(props: {
                 <Download size={15} /> 安装到桌面
               </button>
             )}
-            {isStandalone() && (
-              <p className="share-hint">已作为应用安装，离线可打开，数据保存在本机。</p>
+            {!isTauri() && isStandalone() && (
+              <p className="share-hint">已作为应用安装，离线可打开。</p>
             )}
-            <label className="settings-author">
-              评论作者名（单机评论显示名）
-              <input
-                aria-label="评论作者名"
-                defaultValue={localStorage.getItem("xx-author-name") || "我"}
-                maxLength={40}
-                onChange={(e) =>
-                  localStorage.setItem("xx-author-name", e.target.value)
-                }
-              />
-            </label>
-            <label className="settings-author">
-              回收站保留天数（单机，0 = 不自动清理）
-              <input
-                aria-label="回收站保留天数"
-                type="number"
-                min={0}
-                max={3650}
-                value={trashDays}
-                onChange={(e) => {
-                  const n = Math.max(0, Math.floor(Number(e.target.value) || 0));
-                  setTrashDays(n);
-                  setTrashRetentionDays(n);
-                }}
-              />
-            </label>
-            <p className="share-hint">
-              单机模式打开应用时，删除超过保留天数的页面会被彻底清理；
-              联机工作区由服务端按管理员设置清理。
-            </p>
-            <UpdateSettingsPane toast={props.toast} serverConnected={!!api} />
+            <div className="about-links">
+              <a href="https://github.com/huluohu/XingXing" target="_blank" rel="noreferrer">
+                <ExternalLink size={13} /> 项目仓库
+              </a>
+              <a href="https://github.com/huluohu/XingXing/releases" target="_blank" rel="noreferrer">
+                <ExternalLink size={13} /> 更新日志
+              </a>
+            </div>
           </div>
         )}
 
@@ -422,7 +465,7 @@ export default function SettingsPanel(props: {
           </div>
         )}
 
-        {tab === "mcp" && (
+        {tab === "integration" && (
           <div data-testid="mcp-pane">
             <p className="share-hint">
               让外部 AI（Claude Code、Cursor、Muse 等）通过 MCP
@@ -447,8 +490,8 @@ export default function SettingsPanel(props: {
                 <p className="share-hint">
                   鉴权用 API Key（Bearer）：只读 Key 只能查，读写 Key 才能建页/改页，
                   可限定单个工作区。
-                  <button className="text-btn" onClick={() => setTab("keys")}>
-                    去「API Key」页签生成
+                  <button className="text-btn" onClick={() => document.getElementById("settings-api-keys")?.scrollIntoView({ behavior: "smooth" })}>
+                    在下方「API Key」生成
                   </button>
                   ，把下面的配置粘到客户端的 MCP 配置里并换上你的 Key：
                 </p>
@@ -538,6 +581,24 @@ export default function SettingsPanel(props: {
           />
         )}
         {tab === "storage" && (
+          <>
+          {!api && (
+            <div data-testid="trash-retention">
+              <label className="settings-author">
+                回收站保留天数（单机，0 = 不自动清理）
+                <input
+                  aria-label="回收站保留天数"
+                  type="number" min={0} max={3650} value={trashDays}
+                  onChange={(e) => {
+                    const n = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                    setTrashDays(n);
+                    setTrashRetentionDays(n);
+                  }}
+                />
+              </label>
+              <p className="share-hint">打开应用时，删除超过保留天数的页面会被彻底清理；联机工作区由服务端管理员设置。</p>
+            </div>
+          )}
           <StoragePane
             api={api}
             storage={props.storage}
@@ -545,10 +606,12 @@ export default function SettingsPanel(props: {
             toast={props.toast}
             onChanged={props.onStorageChanged}
           />
+          </>
         )}
 
-        {tab === "keys" && (
-          <div>
+        {tab === "integration" && api && (
+          <div id="settings-api-keys">
+            <div className="share-label-row"><span className="share-label">API Key</span></div>
             <p className="share-hint">
               用 Bearer Key 调用开放接口（页面读写/搜索），scope 分只读/读写，可限定工作区。明文只显示一次。
               {api && (
@@ -602,7 +665,7 @@ export default function SettingsPanel(props: {
                   </span>
                   {!k.revoked && (
                     <button className="icon-btn" aria-label="吊销" title="吊销"
-                      onClick={() => void api?.call("DELETE", `/api/api-keys/${k.id}`).then(loadKeys)}>
+                      onClick={() => { if (window.confirm(`吊销 Key「${k.name}」？用它的脚本和 AI 客户端会立即失效。`)) void api?.call("DELETE", `/api/api-keys/${k.id}`).then(loadKeys); }}>
                       <Trash2 size={15} />
                     </button>
                   )}
@@ -657,7 +720,7 @@ export default function SettingsPanel(props: {
               </span>
             </div>
             <p className="share-hint">
-              服务端启动时与每 6 小时清理删除超期的页面；0 = 关闭自动清理。
+              服务端启动时与每 6 小时清理删除超期的页面；0 = 关闭自动清理。注意：点「保存」会立即清理已超期的页面。
             </p>
             <div className="member-list">
               {users.map((u) => (
@@ -671,9 +734,9 @@ export default function SettingsPanel(props: {
                   </span>
                   {!u.isAdmin && (
                     <button className="ghost-btn small"
-                      onClick={() => void api?.call("PATCH", `/api/admin/users/${u.id}`, { disabled: !u.disabled })
+                      onClick={() => { if (u.disabled || window.confirm(`禁用 ${u.email}？对方将无法登录。`)) void api?.call("PATCH", `/api/admin/users/${u.id}`, { disabled: !u.disabled })
                         .then(() => { props.toast(u.disabled ? "已启用" : "已禁用"); return loadAdmin(); })
-                        .catch((e) => props.toast(humanizeError(e)))}>
+                        .catch((e) => props.toast(humanizeError(e))); }}>
                       {u.disabled ? "启用" : "禁用"}
                     </button>
                   )}
@@ -710,6 +773,8 @@ export default function SettingsPanel(props: {
             </div>
           </div>
         )}
+          </div>
+        </div>
       </div>
     </div>
   );

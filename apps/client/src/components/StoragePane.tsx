@@ -468,7 +468,7 @@ export default function StoragePane(props: {
       <p className="share-hint">
         回收站自动清理：{stats.trashRetentionDays
           ? `保留 ${stats.trashRetentionDays} 天，超期自动彻底删除`
-          : "已关闭"}（{api ? "实例管理员在「管理」页调整" : "在「关于」页调整"}）。
+          : "已关闭"}（{api ? "实例管理员在「管理」页调整" : "在本页上方调整"}）。
       </p>
       <div className="storage-setting-row">
         <span>剪藏快照保留</span>

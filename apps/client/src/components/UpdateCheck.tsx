@@ -480,9 +480,9 @@ export function UpdateSettingsPane(props: {
       >
         <strong style={{ fontSize: 14 }}>版本更新</strong>
         <span style={{ color: "var(--xx-ink-soft)", fontSize: 13 }}>
-          当前 v{APP_VERSION}
-          {release && s.hasUpdate && ` · 最新 v${release.version}`}
-          {release && !s.hasUpdate && " · 已是最新版"}
+          {release && s.hasUpdate && `最新 v${release.version}`}
+          {release && !s.hasUpdate && "已是最新版"}
+          {!release && "启动时自动检查，也可手动查"}
         </span>
         <span style={{ flex: 1 }} />
         <button

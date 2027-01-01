@@ -130,10 +130,11 @@ try {
   await page.waitForSelector("[data-testid='about-facts']");
   const aboutText = await page.$eval(".about-pane", (e) => e.textContent);
   check(
-    "移动关于真页面（版本/存储/回收站保留）",
+    "移动关于真页面（版本/存储/更新）",
     aboutText.includes(APP_VERSION) &&
       aboutText.includes("存储") &&
-      aboutText.includes("回收站保留"),
+      aboutText.includes("版本更新") &&
+      !aboutText.includes("评论作者名"),
     aboutText.replace(/\s+/g, " ").slice(0, 120),
   );
   await page.waitForTimeout(450);

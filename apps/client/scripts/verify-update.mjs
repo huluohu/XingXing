@@ -151,7 +151,7 @@ async function openSettings(page) {
   } catch {
     // 设置打开落在别的页签时切到「关于」
     await page.evaluate(() => {
-      [...document.querySelectorAll(".settings-tabs button")]
+      [...document.querySelectorAll(".settings-nav-item")]
         .find((b) => b.textContent.includes("关于"))
         ?.click();
     });
