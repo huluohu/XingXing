@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const PORT = 33210;
 const BASE = `http://127.0.0.1:${PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-m2a-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-m2a-"));
 
 const results = [];
 const check = (name, ok, detail = "") => {

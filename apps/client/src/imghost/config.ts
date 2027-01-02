@@ -24,7 +24,7 @@ export interface HostProfile {
   publicUrl: string;
   /** auto=按 endpoint 形态判定（IP/localhost/带端口走 path-style）。 */
   pathStyle: "auto" | "path" | "virtual";
-  /** 对象 key 前缀（可空），如 xingxing/ */
+  /** 对象 key 前缀（可空），如 migu/ */
   prefix: string;
   /* 兰空 Lsky Pro */
   baseUrl: string;
@@ -56,8 +56,8 @@ export interface ImgHostSettings {
   externalAcked: boolean;
 }
 
-export const IMGHOST_CONFIG_KEY = "xx-imghost-config";
-const IMGHOST_EVENT = "xx-imghost-config-changed";
+export const IMGHOST_CONFIG_KEY = "migu-imghost-config";
+const IMGHOST_EVENT = "migu-imghost-config-changed";
 
 export function emptyProfile(kind: HostKind): HostProfile {
   return {

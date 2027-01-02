@@ -24,7 +24,7 @@ const PORT = 33215;
 const ARTICLE_PORT = 34568;
 const BASE = `http://127.0.0.1:${PORT}`;
 const ARTICLE = `http://127.0.0.1:${ARTICLE_PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-p2bclip-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-p2bclip-"));
 const results = [];
 const check = (name, ok, detail = "") => {
   results.push({ name, ok });
@@ -97,7 +97,7 @@ const server = spawn("node", ["apps/server/dist/index.js"], {
     ATTACHMENT_DIR: path.join(dataDir, "attachments"),
     ALLOW_REGISTRATION: "true", LOG_LEVEL: "silent",
     // 精确放行本地测试文章源；其余内网地址仍须被 SSRF 拒绝
-    XX_CLIP_TEST_ORIGIN: ARTICLE,
+    MIGU_CLIP_TEST_ORIGIN: ARTICLE,
   },
   stdio: ["ignore", "pipe", "pipe"],
 });

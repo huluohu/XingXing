@@ -66,11 +66,11 @@ try {
   page.setDefaultTimeout(300000);
   page.on("pageerror", (e) => log(`PAGEERROR ${e.message.slice(0, 200)}`));
   await page.goto(BASE, { waitUntil: "commit" });
-  await page.waitForFunction(() => window.__xxStorage, null, { timeout: 60000 });
+  await page.waitForFunction(() => window.__mgStorage, null, { timeout: 60000 });
 
   /* ---------- 种子：大页×2 / 10 层深树 / 1000 子页 / 5000×20 数据库 ---------- */
   const ids = await stage("seed", () => page.evaluate(async (S) => {
-    const s = window.__xxStorage;
+    const s = window.__mgStorage;
     let ws = null;
     for (let i = 0; i < 100 && !ws; i++) {
       try { ws = await s.getWorkspace(); } catch { /* 未初始化完 */ }
@@ -78,7 +78,7 @@ try {
     }
     if (!ws) ws = await s.createWorkspace("极端量测");
     const db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open("xingxing");
+      const req = indexedDB.open("migu");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -188,10 +188,10 @@ try {
   }, S));
   log(`seeded pages=${ids.totalPages}`);
   await page.reload({ waitUntil: "commit" });
-  await page.waitForFunction(() => window.__xxStorage, null, { timeout: 60000 });
+  await page.waitForFunction(() => window.__mgStorage, null, { timeout: 60000 });
   // 等索引构建完（搜索量测要在全量就绪后）
   await page.waitForFunction(
-    () => window.__xxSearchStats && !window.__xxSearchStats.building,
+    () => window.__mgSearchStats && !window.__mgSearchStats.building,
     null, { timeout: 600000 },
   ).catch(() => log("index build wait timeout (continuing)"));
 
@@ -292,7 +292,7 @@ try {
       } else log(`big page ${n}: editable not found, input latency skipped`);
       // 保存耗时：整页 savePageDoc（含快照节流/链接提取/索引调度）
       out.save = await page.evaluate(async (pageId) => {
-        const s = window.__xxStorage;
+        const s = window.__mgStorage;
         const doc = await s.getPageDoc(pageId);
         const samples = [];
         for (let i = 0; i < 5; i++) {
@@ -304,7 +304,7 @@ try {
       }, ids.bigIds[key]).then((samples) => show(`big page ${n} savePageDoc`, samples));
       // 搜索命中该页延迟（专属标记词）
       out.search = await page.evaluate(async (q) => {
-        const s = window.__xxStorage;
+        const s = window.__mgStorage;
         const samples = [];
         let hits = 0;
         for (let i = 0; i < 10; i++) {
@@ -373,7 +373,7 @@ try {
     }
     // 改父级耗时（拖拽落点等价操作：updatePage parentId + 树重渲染）
     out.reparent = await page.evaluate(async ({ wideId }) => {
-      const s = window.__xxStorage;
+      const s = window.__mgStorage;
       const pages = await s.listPages((await s.getWorkspace()).id);
       const child = pages.find((p) => p.parentId === wideId);
       const samples = [];
@@ -418,7 +418,7 @@ try {
     log(`database domRows=${out.domRows} DOM=${out.domNodes}`);
     // 筛选/排序/汇总在数据层量（与 UI 同路径的内存计算口径注明）+ UI 排序一次
     out.dataOps = await page.evaluate(async (dbId) => {
-      const s = window.__xxStorage;
+      const s = window.__mgStorage;
       const tLoad = performance.now();
       const data = await s.getDatabase(dbId);
       const loadMs = performance.now() - tLoad;
@@ -500,7 +500,7 @@ await stage("server-extreme", async () => {
   const SBASE = `http://127.0.0.1:${SPORT}`;
   const tmpBase = process.env.PERF_TMP || path.join(root, ".perf-tmp");
   mkdirSync(tmpBase, { recursive: true });
-  const dataDir = mkdtempSync(path.join(tmpBase, "xx-perf-extreme-"));
+  const dataDir = mkdtempSync(path.join(tmpBase, "migu-perf-extreme-"));
   const attachDir = path.join(dataDir, "attachments");
   mkdirSync(attachDir, { recursive: true });
   const srv = spawn("node", ["apps/server/dist/index.js"], {

@@ -22,7 +22,7 @@ export function bookmarkletCode(serverUrl: string): string {
 }
 
 export function clipSnapshotDefault(): boolean {
-  return localStorage.getItem("xx-clip-snapshot") !== "0";
+  return localStorage.getItem("migu-clip-snapshot") !== "0";
 }
 
 export function ClipDialog(props: {

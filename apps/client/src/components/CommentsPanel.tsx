@@ -2,7 +2,7 @@
 // Notion/wolai 式右侧面板：头像首字母哈希色、相对时间、已解决折叠。
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, MessageSquare, RotateCcw, Trash2, X } from "lucide-react";
-import type { Comment, CommentThread } from "@xingxing/core";
+import type { Comment, CommentThread } from "@migu/core";
 import { userColor } from "../sync/userColor";
 
 export interface CommentMember {

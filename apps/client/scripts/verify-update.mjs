@@ -33,7 +33,7 @@ const check = (name, ok, detail = "") => {
 function mockRelease(version) {
   const asset = (name, size = 10_000_000) => ({
     name,
-    url: `https://github.com/huluohu/XingXing/releases/download/v${version}/${name}`,
+    url: `https://github.com/huluohu/Migu/releases/download/v${version}/${name}`,
     size,
   });
   return {
@@ -49,16 +49,16 @@ function mockRelease(version) {
     ].join("\n"),
     pub_date: "2027-01-01T00:00:00Z",
     assets: [
-      asset(`xingxing_${version}_x64-setup.exe`, 5_000_000),
-      asset(`xingxing_${version}_x64_zh-CN.msi`, 6_000_000),
-      asset(`xingxing_${version}_universal.dmg`, 14_000_000),
-      asset(`xingxing_${version}_aarch64.dmg`, 9_000_000),
-      asset(`xingxing_${version}_x64.dmg`, 9_500_000),
-      asset(`xingxing_${version}_amd64.AppImage`, 85_000_000),
-      asset(`xingxing_${version}_amd64.deb`, 7_000_000),
-      asset(`xingxing_${version}_arm64-v8a.apk`, 60_000_000),
-      asset(`xingxing_${version}_x86_64.apk`, 62_000_000),
-      asset(`xingxing-web-v${version}.tar.gz`, 2_500_000),
+      asset(`migu_${version}_x64-setup.exe`, 5_000_000),
+      asset(`migu_${version}_x64_zh-CN.msi`, 6_000_000),
+      asset(`migu_${version}_universal.dmg`, 14_000_000),
+      asset(`migu_${version}_aarch64.dmg`, 9_000_000),
+      asset(`migu_${version}_x64.dmg`, 9_500_000),
+      asset(`migu_${version}_amd64.AppImage`, 85_000_000),
+      asset(`migu_${version}_amd64.deb`, 7_000_000),
+      asset(`migu_${version}_arm64-v8a.apk`, 60_000_000),
+      asset(`migu_${version}_x86_64.apk`, 62_000_000),
+      asset(`migu-web-v${version}.tar.gz`, 2_500_000),
     ],
   };
 }
@@ -179,9 +179,9 @@ try {
       notes.replace(/\s+/g, " ").slice(0, 80),
     );
     const asset = await page.$eval("[data-testid='update-download']", (e) => e.dataset.asset);
-    check("Linux 主资产 AppImage", asset === `xingxing_${NEXT}_amd64.AppImage`, asset);
+    check("Linux 主资产 AppImage", asset === `migu_${NEXT}_amd64.AppImage`, asset);
     const alts = await page.$$eval("[data-testid='update-alt']", (es) => es.map((e) => e.dataset.asset));
-    check("Linux 备选 deb", alts.includes(`xingxing_${NEXT}_amd64.deb`), alts.join(","));
+    check("Linux 备选 deb", alts.includes(`migu_${NEXT}_amd64.deb`), alts.join(","));
     const docker = await page.$eval("[data-testid='update-docker-cmd']", (e) => e.textContent).catch(() => "");
     check("Web 版给 docker compose pull 命令", docker.includes("docker compose pull"), docker);
     const popupP = page.waitForEvent("popup", { timeout: 5000 }).catch(() => null);
@@ -189,7 +189,7 @@ try {
     const popup = await popupP;
     check(
       "下载打开资产直链",
-      !!popup && popup.url().includes(`xingxing_${NEXT}_amd64.AppImage`),
+      !!popup && popup.url().includes(`migu_${NEXT}_amd64.AppImage`),
       popup ? popup.url() : "no popup",
     );
     if (popup) await popup.close();
@@ -202,7 +202,7 @@ try {
     await page.reload({ waitUntil: "domcontentloaded" });
     await sleep(AUTO_WAIT);
     check("跳过版本持久化（刷新仍不提示）", (await page.$("[data-testid='update-hint']")) === null);
-    const skipped = await page.evaluate(() => localStorage.getItem("xx-update-skip"));
+    const skipped = await page.evaluate(() => localStorage.getItem("migu-update-skip"));
     check("跳过版本号已持久化", skipped === NEXT, String(skipped));
     await ctx.close();
   }
@@ -233,7 +233,7 @@ try {
   {
     const { ctx, page, hits } = await openPage(browser, {
       mock: mockRelease(NEXT),
-      preset: { "xx-update-auto": "0" },
+      preset: { "migu-update-auto": "0" },
     });
     await sleep(AUTO_WAIT);
     check("关闭自动检查启动不发请求", hits() === 0, `hits=${hits()}`);
@@ -245,7 +245,7 @@ try {
     const sw = await page.$eval("[data-testid='update-auto']", (e) => e.getAttribute("aria-checked"));
     check("自动开关反映关闭状态", sw === "false", String(sw));
     await page.click("[data-testid='update-auto']");
-    const stored = await page.evaluate(() => localStorage.getItem("xx-update-auto"));
+    const stored = await page.evaluate(() => localStorage.getItem("migu-update-auto"));
     check("自动开关持久化", stored === "1", String(stored));
     await ctx.close();
   }
@@ -293,18 +293,18 @@ try {
     await page.click("[data-testid='update-hint']");
     await page.waitForSelector("[data-testid='update-download']", { timeout: 6000 });
     const asset = await page.$eval("[data-testid='update-download']", (e) => e.dataset.asset);
-    check("清单缺资产按命名规则拼", asset === `xingxing_${NEXT}_amd64.AppImage`, asset);
+    check("清单缺资产按命名规则拼", asset === `migu_${NEXT}_amd64.AppImage`, asset);
     await ctx.close();
   }
 
   // 6) 各平台资产选择
   const platformCases = [
-    ["Windows nsis exe", UA.windows, "x86", `xingxing_${NEXT}_x64-setup.exe`, `xingxing_${NEXT}_x64_zh-CN.msi`],
-    ["Mac arm64 dmg", UA.mac, "arm", `xingxing_${NEXT}_aarch64.dmg`, null],
-    ["Mac x64 dmg", UA.mac, "x86", `xingxing_${NEXT}_x64.dmg`, null],
-    ["Mac 架构未知 universal dmg", UA.mac, "none", `xingxing_${NEXT}_universal.dmg`, null],
-    ["Android arm64 apk", UA.androidArm, "arm", `xingxing_${NEXT}_arm64-v8a.apk`, null],
-    ["Android x86_64 apk", UA.androidX86, "x86", `xingxing_${NEXT}_x86_64.apk`, null],
+    ["Windows nsis exe", UA.windows, "x86", `migu_${NEXT}_x64-setup.exe`, `migu_${NEXT}_x64_zh-CN.msi`],
+    ["Mac arm64 dmg", UA.mac, "arm", `migu_${NEXT}_aarch64.dmg`, null],
+    ["Mac x64 dmg", UA.mac, "x86", `migu_${NEXT}_x64.dmg`, null],
+    ["Mac 架构未知 universal dmg", UA.mac, "none", `migu_${NEXT}_universal.dmg`, null],
+    ["Android arm64 apk", UA.androidArm, "arm", `migu_${NEXT}_arm64-v8a.apk`, null],
+    ["Android x86_64 apk", UA.androidX86, "x86", `migu_${NEXT}_x86_64.apk`, null],
   ];
   for (const [name, ua, arch, want, wantAlt] of platformCases) {
     const { ctx, page } = await openPage(browser, { ua, arch, mock: mockRelease(NEXT) });
@@ -328,8 +328,8 @@ try {
   // 7) 真实 latest.json 清单（可达才验，不可达明示）
   try {
     const r = await fetch(
-      "https://github.com/huluohu/XingXing/releases/latest/download/latest.json",
-      { headers: { "User-Agent": "Xingxing-verify" }, redirect: "follow" },
+      "https://github.com/huluohu/Migu/releases/latest/download/latest.json",
+      { headers: { "User-Agent": "Migu-verify" }, redirect: "follow" },
     );
     if (r.ok) {
       const d = await r.json();

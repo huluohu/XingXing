@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="brand/final/xingxing-icon-256.png" width="96" alt="狌狌图标">
+  <img src="brand/final/migu-icon-256.png" width="96" alt="迷谷图标">
 </p>
 
-# 狌狌 Xingxing · 自己的知识库，自己说了算
+# 迷谷 MIGU · 自己的知识库，自己说了算
 
-[![CI](https://github.com/huluohu/XingXing/actions/workflows/ci.yml/badge.svg)](https://github.com/huluohu/XingXing/actions/workflows/ci.yml)
+[![CI](https://github.com/huluohu/Migu/actions/workflows/ci.yml/badge.svg)](https://github.com/huluohu/Migu/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20Web-blue)
 
@@ -14,11 +14,11 @@
 - **服务端可自托管**：部署在自己的服务器上，多用户、多端同步、分享协作，同样完整。
 - **单机与联机是同一个工作区**：先单机用，之后绑上服务端就开启同步，不迁移、不重建；解绑后本地照常独立使用。
 
-名字出自《山海经·南山经》招摇之山：「有兽焉，其状如禺而白耳，伏行人走，其名曰狌狌。」白耳猿，能言，知往事——知识库记往事、通往来，正是狌狌。
+名字出自《山海经·南山经》招摇之山：「有木焉，其状如谷而黑理，其华四照，其名曰迷谷，佩之不迷。」发光之木，佩之不迷——存得下，找得回，正是迷谷。
 
 ## 能做什么
 
-| 你想做的事 | 狌狌怎么做 |
+| 你想做的事 | 迷谷怎么做 |
 |---|---|
 | 写笔记、整理知识 | 块编辑器，斜杠菜单插入标题/列表/待办/表格/代码；`[[` 双链连起页面，页底自动列出反链 |
 | 管项目、任务、书单影单 | 数据库四种视图：表格 / 看板（拖拽改状态）/ 日历 / 画廊，关联与汇总属性 |
@@ -37,20 +37,20 @@
 | ![搜索](docs/screenshots/search.png) **搜索**：`Ctrl/Cmd+K` 唤起，中文、拼音都能找 | ![移动端](docs/screenshots/mobile.png) **移动端**：底部五槽导航，速记、搜索、新建一指直达 |
 | ![AI 写作](docs/screenshots/ai-assist.png) **AI 写作**：选中文本润色/扩写/翻译，流式预览再落文 | ![评论](docs/screenshots/comments.png) **评论**：页面与块级评论，@成员、解决/重开 |
 
-浅色 / 深色 / 暖纸 / 护眼四套主题，可跟随系统。
+浅色 / 深色 / 暖纸 / 护眼四套主题可跟随系统；另有朱砂 / 深青 / 墨松 / 藏蓝 / 暖橙 / 紫棠六种 Logo 配色与对应配色主题，设置里可选，主题默认跟随 Logo 配色。
 
 ## 下载与安装
 
-最新版在 [GitHub Releases](https://github.com/huluohu/XingXing/releases/latest)（当前 v0.1.5）：
+最新版在 [GitHub Releases](https://github.com/huluohu/Migu/releases/latest)（当前 v0.2.0）：
 
 | 平台 | 下载 | 安装 |
 |---|---|---|
-| Windows | `xingxing_0.1.5_x64-setup.exe`（推荐）或 `xingxing_0.1.5_x64_zh-CN.msi` | 双击安装。暂未做代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」 |
-| macOS | `xingxing_0.1.5_universal.dmg`（Intel + Apple Silicon 通用） | 拖入「应用程序」。暂未 Apple 公证，首次被拦时右键点应用 →「打开」，或到「系统设置 → 隐私与安全性」点「仍要打开」 |
-| Linux | `xingxing_0.1.5_amd64.AppImage` / `xingxing_0.1.5_amd64.deb` | AppImage：`chmod +x` 后直接运行；deb：`sudo dpkg -i` |
-| Android | `xingxing_0.1.5_arm64-v8a.apk`（绝大多数手机）或 `xingxing_0.1.5_x86_64.apk` | 直接安装（允许「安装未知应用」）。正式签名；从 v0.1.0 debug 签名版升级需先卸载，卸载前先导出工作区 |
-| iOS | 暂无安装包，用 PWA | Safari 打开你自托管的 Web 版（或任意狌狌 Web 地址）→ 分享 → 添加到主屏幕，即可全屏使用 |
-| Web / 自托管 | Docker 镜像 `ghcr.io/huluohu/xingxing` 或 `xingxing-web-v0.1.5.tar.gz` | 见下方「自托管部署」 |
+| Windows | `migu_0.2.0_x64-setup.exe`（推荐）或 `migu_0.2.0_x64_zh-CN.msi` | 双击安装。暂未做代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」 |
+| macOS | `migu_0.2.0_universal.dmg`（Intel + Apple Silicon 通用） | 拖入「应用程序」。暂未 Apple 公证，首次被拦时右键点应用 →「打开」，或到「系统设置 → 隐私与安全性」点「仍要打开」 |
+| Linux | `migu_0.2.0_amd64.AppImage` / `migu_0.2.0_amd64.deb` | AppImage：`chmod +x` 后直接运行；deb：`sudo dpkg -i` |
+| Android | `migu_0.2.0_arm64-v8a.apk`（绝大多数手机）或 `migu_0.2.0_x86_64.apk` | 直接安装（允许「安装未知应用」）。正式签名。0.2.0 起为全新包名（app.migu），与旧版并存安装、读不到旧版数据：先在旧版「导出工作区」存 ZIP，再到新版「导入」选择该 ZIP |
+| iOS | 暂无安装包，用 PWA | Safari 打开你自托管的 Web 版（或任意迷谷 Web 地址）→ 分享 → 添加到主屏幕，即可全屏使用 |
+| Web / 自托管 | Docker 镜像 `ghcr.io/huluohu/migu` 或 `migu-web-v0.2.0.tar.gz` | 见下方「自托管部署」 |
 
 ## 自托管部署
 
@@ -60,9 +60,9 @@
 
 ```yaml
 services:
-  xingxing:
-    image: ghcr.io/huluohu/xingxing:latest
-    container_name: xingxing
+  migu:
+    image: ghcr.io/huluohu/migu:latest
+    container_name: migu
     restart: unless-stopped
     ports:
       - "3210:3210"
@@ -71,7 +71,7 @@ services:
       # ALLOW_REGISTRATION: "1"   # 持续开放注册；不设则首个用户注册后自动关闭（邀请仍可注册，管理员后台也可开关）
       # ALLOW_PRIVATE_WEBHOOKS: "1"   # 允许 Webhook 指向内网（如同局域网 n8n）；默认拒绝内网/元数据地址防 SSRF
       # TRASH_RETENTION_DAYS: "30"   # 回收站保留天数，超期自动清理；0=关闭（管理员后台也可调）
-      # PUBLIC_URL: https://xingxing.example.com   # 公网访问时填你的域名，分享链接用
+      # PUBLIC_URL: https://migu.example.com   # 公网访问时填你的域名，分享链接用
       # TRUST_PROXY: "1"   # 套了可信反向代理才开（默认不信任 X-Forwarded-*；也可填跳数/代理 IP 列表）
     volumes:
       - ./data:/app/data
@@ -88,7 +88,7 @@ docker compose pull && docker compose up -d   # 升级，数据在 ./data 里不
 - **内嵌库迁外部 PostgreSQL**：先停服，再一条命令迁移（先备份源目录、附件逐个 sha 对账、全表单事务复制失败整体回滚、自动重建搜索索引并出对账报告；目标库须为空）：
 
   ```bash
-  node apps/server/dist/migrate-to-pg.js --to postgres://用户:密码@主机:5432/xingxing \
+  node apps/server/dist/migrate-to-pg.js --to postgres://用户:密码@主机:5432/migu \
     --from-pglite ./data/pglite --attachments ./data/attachments
   ```
 
@@ -112,8 +112,8 @@ docker compose pull && docker compose up -d   # 升级，数据在 ./data 里不
 
 ## 数据与退出
 
-- **数据存哪**：单机版存在你设备本地（桌面版首次使用可自选目录，之后在设置 → 存储里可迁移或指向已有数据目录，重启生效、原目录保留不删）；自托管版存在你服务器的 `./data`。狌狌没有云端账号体系，你的数据不经过任何第三方服务器。
-- **随时带走**：侧栏「导出工作区」生成 ZIP——每页一个 Markdown 文件（目录镜像页面树，双链写成 `[[标题]]`）、数据库另有 CSV（Excel 可直接开）、图片（含 S3 后端附件）抽到 `assets/` 相对引用，打包失败逐项附报告。解压后用任意 Markdown 阅读器（Typora/Obsidian/VS Code）即可完整打开，不依赖狌狌。
+- **数据存哪**：单机版存在你设备本地（桌面版首次使用可自选目录，之后在设置 → 存储里可迁移或指向已有数据目录，重启生效、原目录保留不删）；自托管版存在你服务器的 `./data`。迷谷没有云端账号体系，你的数据不经过任何第三方服务器。
+- **随时带走**：侧栏「导出工作区」生成 ZIP——每页一个 Markdown 文件（目录镜像页面树，双链写成 `[[标题]]`）、数据库另有 CSV（Excel 可直接开）、图片（含 S3 后端附件）抽到 `assets/` 相对引用，打包失败逐项附报告。解压后用任意 Markdown 阅读器（Typora/Obsidian/VS Code）即可完整打开，不依赖迷谷。
 - 导出不包含：回收站页面、评论、版本历史、权限/分享链接、账号与 API Key；外链图片保持原链接。
 - **AI 数据去向**：AI 功能默认关闭；开启后内容只发往你自己配置的接口（你的 API Key 或本地 Ollama），Key 只存本机。单机/桌面端直连供应商；联机 Web 版因浏览器跨域限制，请求经你自托管的服务端转发，Key 只随请求经手、不落库、不记日志。
 
@@ -126,7 +126,7 @@ docker compose pull && docker compose up -d   # 升级，数据在 ./data 里不
 不要。客户端完整免费，自托管不限用户数、不限设备数，没有座位墙。AI 功能用你自己的 Key，费用是你和模型服务商之间的事。
 
 **和 Notion 有什么区别？**
-用法相近：页面树、块编辑、数据库、双链。区别在数据归属——Notion 的数据在它的云上，狌狌在你设备或你的服务器上，离线可用，导出是开放格式。狌狌还内置 MCP，AI 助手可以直接读写你的知识库。
+用法相近：页面树、块编辑、数据库、双链。区别在数据归属——Notion 的数据在它的云上，迷谷在你设备或你的服务器上，离线可用，导出是开放格式。迷谷还内置 MCP，AI 助手可以直接读写你的知识库。
 
 **离线能用吗？**
 能。单机版完全离线；联机版离线可编辑，重连后自动合并，多人改同一页也不会互相覆盖。

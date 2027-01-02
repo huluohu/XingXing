@@ -10,13 +10,13 @@ const pkg = JSON.parse(
 ) as { version: string };
 
 /**
- * SW 缓存名随版本号（P2）：public/sw.js 里写占位符 __XX_VERSION__，
- * 构建后注入 package.json 版本，缓存名 xx-shell-v<version> 与发版对齐，
+ * SW 缓存名随版本号（P2）：public/sw.js 里写占位符 __MIGU_VERSION__，
+ * 构建后注入 package.json 版本，缓存名 mg-shell-v<version> 与发版对齐，
  * 旧缓存随 activate 清理，不再靠手改 sw.js。
  */
 function swVersionPlugin(): Plugin {
   return {
-    name: "xx-sw-version",
+    name: "migu-sw-version",
     apply: "build",
     closeBundle() {
       const swPath = path.join(here, "dist", "sw.js");
@@ -24,10 +24,10 @@ function swVersionPlugin(): Plugin {
         throw new Error("dist/sw.js 不存在，SW 版本注入失败");
       }
       const src = readFileSync(swPath, "utf8");
-      if (!src.includes("__XX_VERSION__")) {
-        throw new Error("sw.js 缺 __XX_VERSION__ 占位符，缓存名无法随版本");
+      if (!src.includes("__MIGU_VERSION__")) {
+        throw new Error("sw.js 缺 __MIGU_VERSION__ 占位符，缓存名无法随版本");
       }
-      writeFileSync(swPath, src.replaceAll("__XX_VERSION__", pkg.version));
+      writeFileSync(swPath, src.replaceAll("__MIGU_VERSION__", pkg.version));
     },
   };
 }

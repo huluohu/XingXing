@@ -10,7 +10,7 @@ import {
 } from "./core";
 import { buildPageIndex } from "./pinyin";
 import { extractLinks } from "../links";
-import type { PageMeta } from "@xingxing/core";
+import type { PageMeta } from "@migu/core";
 
 export interface BuildChunkInput {
   pages: Pick<PageMeta, "id" | "title" | "icon" | "updatedAt">[];
@@ -49,7 +49,7 @@ function idbRequest<T>(req: IDBRequest<T>): Promise<T> {
 }
 
 async function openDb(): Promise<IDBDatabase> {
-  return idbRequest(indexedDB.open("xingxing"));
+  return idbRequest(indexedDB.open("migu"));
 }
 
 /** Worker 自读本片正文：旧内联直取，format=2 大页组装分块。 */

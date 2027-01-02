@@ -28,7 +28,7 @@ function makePdf(pageCount, marker) {
   const contentIds = [];
   for (let i = 1; i <= pageCount; i++) {
     const lines = [
-      `Xingxing PDF sample page ${i}`,
+      `Migu PDF sample page ${i}`,
       `The quick brown fox jumps over the lazy dog ${i}`,
       i === 3 ? `Unique keyword ${marker} appears here` : `Ordinary body text for annotation testing ${i}`,
       "Knowledge management with highlights and notes",
@@ -99,7 +99,7 @@ try {
   await page.waitForSelector("[data-testid='pdf-viewer']", { timeout: 20000 });
   await page.waitForSelector("[data-testid='pdf-page-1'] .pdf-text-layer span", { timeout: 20000 });
   const firstText = await page.locator("[data-testid='pdf-page-1'] .pdf-text-layer").innerText();
-  check("PDF 导入并渲染文本层", firstText.includes("Xingxing PDF sample page 1"), firstText.slice(0, 60));
+  check("PDF 导入并渲染文本层", firstText.includes("Migu PDF sample page 1"), firstText.slice(0, 60));
   const total = await page.locator(".pdf-page-total").innerText();
   check("页数识别", total.includes("12"), total);
   const canvasBox = await page.locator("[data-testid='pdf-page-1'] canvas").boundingBox();
@@ -169,7 +169,7 @@ try {
     null, { timeout: 10000 },
   );
   const backlink = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const pages = await storage.listPages(ws.id);
     const pdf = pages.find((p) => p.kind === "pdf");
@@ -180,7 +180,7 @@ try {
 
   /* 附件去重：同字节两次 put 同 id */
   const dedup = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const bytes = new TextEncoder().encode("same-pdf-bytes").buffer;
     const a = await storage.putAttachment(bytes, "application/pdf");
     const b = await storage.putAttachment(bytes.slice(0), "application/pdf");
@@ -190,7 +190,7 @@ try {
 
   /* 500 条批注：增量渲染量测 */
   await page.evaluate(async (pdfId) => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     for (let i = 0; i < 500; i++) {
       await storage.createAnnotation({
         pageId: pdfId, pdfPage: (i % 12) + 1, color: "yellow",

@@ -15,6 +15,7 @@ import StoragePane from "./StoragePane";
 import ImgHostPane from "./ImgHostPane";
 import type { ApiStorage } from "../storage/api";
 import { APP_NAME, APP_VERSION } from "../version";
+import { LOGO_COLORS, logoColorOf, type LogoColorId } from "../brand";
 import {
   canInstall,
   isIosSafari,
@@ -58,6 +59,10 @@ export default function SettingsPanel(props: {
   trashCount?: number;
   themeChoice?: string;
   onThemeChoice?: (id: string) => void;
+  logoColor?: LogoColorId;
+  onLogoColor?: (id: LogoColorId) => void;
+  followLogo?: boolean;
+  onFollowLogo?: (on: boolean) => void;
 }) {
   const { api } = props;
   const [proxy, setProxy] = useState(loadProxySettings);
@@ -105,7 +110,7 @@ export default function SettingsPanel(props: {
         );
       } catch (e) {
         if (!cancelled) setStorageInfo("存储用量读取失败");
-        console.warn("[xingxing] 存储用量读取失败", e);
+        console.warn("[migu] 存储用量读取失败", e);
       }
     })();
     return () => {
@@ -117,7 +122,7 @@ export default function SettingsPanel(props: {
   const [clipServer, setClipServer] = useState(
     () =>
       api?.currentSession.baseUrl ??
-      localStorage.getItem("xx-clip-server") ??
+      localStorage.getItem("migu-clip-server") ??
       "https://your-server.example.com",
   );
   const [clipSnapshot, setClipSnapshot] = useState(clipSnapshotDefault);
@@ -200,7 +205,7 @@ export default function SettingsPanel(props: {
     ? JSON.stringify(
         {
           mcpServers: {
-            xingxing: {
+            migu: {
               type: "http",
               url: remoteMcpUrl,
               headers: { Authorization: "Bearer <你的 API Key>" },
@@ -212,7 +217,7 @@ export default function SettingsPanel(props: {
       )
     : "";
   const localSnippet = JSON.stringify(
-    { mcpServers: { xingxing: { command: "xingxing", args: ["mcp"] } } },
+    { mcpServers: { migu: { command: "migu", args: ["mcp"] } } },
     null,
     2,
   );
@@ -302,9 +307,9 @@ export default function SettingsPanel(props: {
               评论作者名（单机评论显示名）
               <input
                 aria-label="评论作者名"
-                defaultValue={localStorage.getItem("xx-author-name") || "我"}
+                defaultValue={localStorage.getItem("migu-author-name") || "我"}
                 maxLength={40}
-                onChange={(e) => localStorage.setItem("xx-author-name", e.target.value)}
+                onChange={(e) => localStorage.setItem("migu-author-name", e.target.value)}
               />
             </label>
             <div className="share-label-row"><span className="share-label">快速记录</span></div>
@@ -340,6 +345,38 @@ export default function SettingsPanel(props: {
 
         {tab === "general" && (
           <div data-testid="appearance-pane">
+            <div className="share-label-row"><span className="share-label">外观 · Logo 配色</span></div>
+            <div className="logo-color-row" role="radiogroup" aria-label="Logo 配色">
+              {LOGO_COLORS.map((c) => (
+                <button
+                  key={c.id}
+                  role="radio"
+                  aria-checked={props.logoColor === c.id}
+                  data-testid={`logo-color-${c.id}`}
+                  className={"logo-color-option" + (props.logoColor === c.id ? " active" : "")}
+                  onClick={() => props.onLogoColor?.(c.id)}
+                >
+                  <img src={c.logo} alt="" />
+                  {c.name}
+                </button>
+              ))}
+            </div>
+            <p className="share-hint">
+              应用内的 Logo 和吉祥物围巾随配色切换；桌面图标（Dock / 任务栏 / 安装包）固定为朱砂版。
+            </p>
+            <div className="follow-logo-row">
+              <span className="follow-logo-text">主题跟随 Logo 配色</span>
+              <button
+                className={"switch" + (props.followLogo ? " on" : "")}
+                role="switch"
+                aria-checked={!!props.followLogo}
+                aria-label="主题跟随 Logo 配色"
+                data-testid="follow-logo-switch"
+                onClick={() => props.onFollowLogo?.(!props.followLogo)}
+              >
+                <span />
+              </button>
+            </div>
             <div className="share-label-row"><span className="share-label">外观 · 主题</span></div>
             <div className="theme-option-row">
               {[
@@ -355,12 +392,29 @@ export default function SettingsPanel(props: {
                 </button>
               ))}
             </div>
+            <div className="share-label-row"><span className="share-label">配色主题</span></div>
+            <div className="theme-option-row">
+              {LOGO_COLORS.map((c) => {
+                const id = `brand-${c.id}`;
+                return (
+                  <button
+                    key={id}
+                    data-testid={`brand-theme-${c.id}`}
+                    className={"ghost-btn small" + (props.themeChoice === id ? " theme-active" : "")}
+                    aria-pressed={props.themeChoice === id}
+                    onClick={() => props.onThemeChoice?.(id)}
+                  >
+                    {c.name}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
         {tab === "about" && (
           <div className="about-pane">
-            <img src="/icon-512.png" alt="" className="about-icon" />
+            <img src={logoColorOf(props.logoColor ?? "zhusha").logo} alt="" className="about-icon" />
             <div className="about-name">{APP_NAME}</div>
             <div className="about-version">版本 {APP_VERSION} · {api ? "联机（已连接服务端）" : "单机（数据只在这台设备）"}</div>
             <p className="share-hint about-tagline">
@@ -394,10 +448,10 @@ export default function SettingsPanel(props: {
               </button>
             )}
             <div className="about-links">
-              <a href="https://github.com/huluohu/XingXing" target="_blank" rel="noreferrer">
+              <a href="https://github.com/huluohu/Migu" target="_blank" rel="noreferrer">
                 <ExternalLink size={13} /> 项目仓库
               </a>
-              <a href="https://github.com/huluohu/XingXing/releases" target="_blank" rel="noreferrer">
+              <a href="https://github.com/huluohu/Migu/releases" target="_blank" rel="noreferrer">
                 <ExternalLink size={13} /> 更新日志
               </a>
             </div>
@@ -423,7 +477,7 @@ export default function SettingsPanel(props: {
                 value={clipServer}
                 onChange={(e) => {
                   setClipServer(e.target.value);
-                  localStorage.setItem("xx-clip-server", e.target.value);
+                  localStorage.setItem("migu-clip-server", e.target.value);
                 }}
               />
             </div>
@@ -435,7 +489,7 @@ export default function SettingsPanel(props: {
                 onClick={(e) => e.preventDefault()}
                 title="拖到书签栏"
               >
-                <Bookmark size={14} /> 剪藏到狌狌
+                <Bookmark size={14} /> 剪藏到迷谷
               </a>
               <button
                 className="ghost-btn small"
@@ -455,7 +509,7 @@ export default function SettingsPanel(props: {
                 onClick={() => {
                   const next = !clipSnapshot;
                   setClipSnapshot(next);
-                  localStorage.setItem("xx-clip-snapshot", next ? "1" : "0");
+                  localStorage.setItem("migu-clip-snapshot", next ? "1" : "0");
                 }}
               >
                 <span />
@@ -468,7 +522,7 @@ export default function SettingsPanel(props: {
               <span className="share-label">微信公众号文章</span>
             </div>
             <p className="share-hint">
-              微信里复制文章链接，回到狌狌点「剪藏」粘贴。
+              微信里复制文章链接，回到迷谷点「剪藏」粘贴。
             </p>
             <div className="share-label-row">
               <span className="share-label">快速记录</span>
@@ -518,7 +572,7 @@ export default function SettingsPanel(props: {
               <span className="share-label">本地 MCP（桌面端，单机可用）</span>
             </div>
             <p className="share-hint">
-              命令 <code>xingxing mcp</code> 直连本地工作区。客户端配置：
+              命令 <code>migu mcp</code> 直连本地工作区。客户端配置：
             </p>
             <div className="mcp-snippet-wrap">
               <pre className="mcp-snippet">{localSnippet}</pre>
@@ -527,7 +581,7 @@ export default function SettingsPanel(props: {
               </button>
             </div>
             <p className="share-hint">
-              Skill 包在仓库 skills/xingxing/。
+              Skill 包在仓库 skills/migu/。
             </p>
             <McpSettings toast={props.toast} />
           </div>

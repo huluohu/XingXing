@@ -38,7 +38,7 @@ const check = (name, ok, detail = "") => {
 const uid = (n) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-perf3-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-perf3-"));
 const pgliteDir = path.join(dataDir, "pglite");
 const attachDir = path.join(dataDir, "attachments");
 let preview = null;
@@ -181,7 +181,7 @@ try {
     console.log("SKIP 外部 PG 迁移段（未设 PERF3_DATABASE_URL）");
   } else {
     // 故障注入：复制 pages 后抛错 → 目标整体回滚为空
-    const fail = await runMigrate({ XINGXING_MIGRATE_FAIL_AFTER: "pages" });
+    const fail = await runMigrate({ MIGU_MIGRATE_FAIL_AFTER: "pages" });
     check("迁移故障注入失败退出", fail.code !== 0, `code=${fail.code}`);
     check("迁移失败目标回滚为空", (await pgCount("pages")) === 0
       && (await pgCount("users")) === 0);
@@ -193,7 +193,7 @@ try {
       "--backup-dir", path.join(dataDir, "backup-interrupt"),
     ], {
       cwd: root,
-      env: { ...process.env, XINGXING_MIGRATE_SLEEP_AFTER: "pages:30000" },
+      env: { ...process.env, MIGU_MIGRATE_SLEEP_AFTER: "pages:30000" },
     });
     await new Promise((r) => setTimeout(r, 6000));
     interrupt.kill("SIGKILL");
@@ -260,9 +260,9 @@ try {
     page = await browser.newPage();
     await page.goto(BASE, { waitUntil: "networkidle", timeout: 60000 });
   }
-  await page.waitForFunction(() => Boolean(window.__xxStorage), null, { timeout: 30000 });
+  await page.waitForFunction(() => Boolean(window.__mgStorage), null, { timeout: 30000 });
   const winRes = await page.evaluate(async () => {
-    const s = window.__xxStorage;
+    const s = window.__mgStorage;
     let ws;
     try { ws = await s.getWorkspace(); } catch {}
     if (!ws) ws = await s.createWorkspace("三期验收");
@@ -273,7 +273,7 @@ try {
     const propId = def.def.properties[0].id;
     // 直灌 1200 行页 + row_values（绕逐行创建，量窗口语义）
     const idb = await new Promise((resolve, reject) => {
-      const req = indexedDB.open("xingxing");
+      const req = indexedDB.open("migu");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });

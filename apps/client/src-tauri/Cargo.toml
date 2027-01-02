@@ -1,11 +1,11 @@
 [package]
-name = "xingxing"
-version = "0.1.5"
-description = "狌狌 Xingxing — 本地优先知识库"
+name = "migu"
+version = "0.2.0"
+description = "迷谷 MIGU — 本地优先知识库"
 edition = "2021"
 
 [lib]
-name = "xingxing_lib"
+name = "migu_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

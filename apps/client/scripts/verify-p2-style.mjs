@@ -45,7 +45,7 @@ const pkgVersion = JSON.parse(
 const swBuilt = readFileSync(path.join(root, "apps/client/dist/sw.js"), "utf8");
 check(
   "SW 缓存名随版本号（构建注入）",
-  swBuilt.includes(`xx-shell-v${pkgVersion}`) && !swBuilt.includes("__XX_VERSION__"),
+  swBuilt.includes(`migu-shell-v${pkgVersion}`) && !swBuilt.includes("__MIGU_VERSION__"),
   `version=${pkgVersion}`,
 );
 const changelog = readFileSync(path.join(root, "CHANGELOG.md"), "utf8");

@@ -13,7 +13,7 @@ const { chromium } = require("playwright");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const shots = path.join(root, "docs/m0-screenshots");
 const BASE = "http://127.0.0.1:4173";
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "xx-m1c-"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "migu-m1c-"));
 
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -54,7 +54,7 @@ try {
 
   /* 种子：目标页 + 富文本页（标题/待办/代码/表格/引用/双链/图片） */
   const seed = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const target = await storage.createPage({
       workspaceId: ws.id,
@@ -166,7 +166,7 @@ try {
 
   /* 数据库 + 工作区 ZIP 结构 */
   await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const db = await storage.createPage({
       workspaceId: ws.id, parentId: null, kind: "database", title: "任务库",
@@ -285,10 +285,10 @@ z.close()
   await page.click(".tree-row:has-text('导出测试页')");
   await page.waitForSelector("[data-testid='editor']");
   const versionCount0 = await page.evaluate(async (id) => {
-    return (await window.__xxStorage.listVersions(id)).length;
+    return (await window.__mgStorage.listVersions(id)).length;
   }, seed.richId);
   await page.evaluate(async (id) => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     await storage.savePageDoc({
       pageId: id,
       content: [
@@ -299,7 +299,7 @@ z.close()
     });
   }, seed.richId);
   const versionCount1 = await page.evaluate(async (id) => {
-    return (await window.__xxStorage.listVersions(id)).length;
+    return (await window.__mgStorage.listVersions(id)).length;
   }, seed.richId);
   check(
     "快照生成+节流",
@@ -322,7 +322,7 @@ z.close()
   await page.waitForTimeout(800);
   const restoredText = await page.locator(".editor-wrap").innerText();
   const versionCount2 = await page.evaluate(async (id) => {
-    return (await window.__xxStorage.listVersions(id)).length;
+    return (await window.__mgStorage.listVersions(id)).length;
   }, seed.richId);
   check(
     "恢复版本+自动备份",

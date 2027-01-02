@@ -43,7 +43,7 @@ try {
   await page.waitForSelector(".page-title");
   await page.fill(".page-title", "产品思考");
   await enter();
-  await type("狌狌的定位一句话：思源的数据主权，加上 Notion 的功能完整，再加自托管直连。");
+  await type("迷谷的定位一句话：思源的数据主权，加上 Notion 的功能完整，再加自托管直连。");
   await enter();
   await type("# 为什么本地优先");
   await enter();
@@ -64,13 +64,13 @@ try {
   await page.waitForTimeout(400);
   const afterPick = await page.evaluate(() => ({
     theme: document.documentElement.dataset.theme ?? null,
-    saved: localStorage.getItem("xx-theme"),
+    saved: localStorage.getItem("migu-theme"),
   }));
   check("浮层选暖纸即时生效", afterPick.theme === "warm", JSON.stringify(afterPick));
   check("主题选择持久化", afterPick.saved === "warm", afterPick.saved ?? "");
 
   for (const theme of ["light", "dark", "warm", "eye"]) {
-    await page.evaluate((t) => localStorage.setItem("xx-theme", t), theme);
+    await page.evaluate((t) => localStorage.setItem("migu-theme", t), theme);
     await page.reload({ waitUntil: "networkidle" });
     await page.waitForSelector(".page-title");
     await page.waitForTimeout(700);

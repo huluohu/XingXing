@@ -3,9 +3,9 @@
     ".": "./src/index.ts"
   },
   "main": "./src/index.ts",
-  "name": "@xingxing/core",
+  "name": "@migu/core",
   "private": true,
   "type": "module",
   "types": "./src/index.ts",
-  "version": "0.1.5"
+  "version": "0.2.0"
 }

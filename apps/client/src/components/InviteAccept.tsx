@@ -3,6 +3,7 @@
 import { humanizeError } from "../errors";
 import { useEffect, useState } from "react";
 import { saveServerSession } from "../storage/api";
+import { loadLogoColor, logoColorOf } from "../brand";
 
 /** 带 HTTP 状态抛错，供 humanizeError 分类（英文 message 不直出）。 */
 function httpError(status: number, message?: string): Error {
@@ -81,7 +82,7 @@ export default function InviteAccept({ token }: { token: string }) {
   return (
     <div className="invite-page">
       <div className="modal invite-card">
-        <img src="/icon-512.png" alt="狌狌" className="invite-logo" />
+        <img src={logoColorOf(loadLogoColor()).logo} alt="迷谷" className="invite-logo" />
         {error && !info ? (
           <>
             <h3>邀请无效</h3>

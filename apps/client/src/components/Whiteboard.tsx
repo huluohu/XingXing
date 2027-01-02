@@ -13,7 +13,7 @@ import {
   AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
   AlignHorizontalDistributeCenter, AlignVerticalDistributeCenter, X,
 } from "lucide-react";
-import { newId, type BoardElement, type PageMeta, type Storage } from "@xingxing/core";
+import { newId, type BoardElement, type PageMeta, type Storage } from "@migu/core";
 import { openPageCollab, type PageCollab } from "../sync/collab";
 import type { ServerSession } from "../storage/api";
 
@@ -134,7 +134,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
       setElements(all);
       setLoaded(true);
       const w = window as unknown as Record<string, unknown>;
-      w.__xxBoardPerf = {
+      w.__mgBoardPerf = {
         total: all.length,
         openMs: Math.round(performance.now() - openStarted.current),
         bytesPerElement: all.length ? Math.round(JSON.stringify(all).length / all.length) : 0,
@@ -234,10 +234,10 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
 
   useEffect(() => {
     const w = window as unknown as Record<string, unknown>;
-    const perf = (w.__xxBoardPerf as Record<string, unknown>) ?? {};
+    const perf = (w.__mgBoardPerf as Record<string, unknown>) ?? {};
     perf.rendered = visible.length;
     perf.total = elements.length;
-    w.__xxBoardPerf = perf;
+    w.__mgBoardPerf = perf;
   }, [visible.length, elements.length]);
 
   const bounds = useMemo(() => {

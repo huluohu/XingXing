@@ -165,7 +165,7 @@ try {
   /* ---- 1000 元素性能 ---- */
   await page.evaluate(async () => {
     const db = await new Promise((res, rej) => {
-      const r = indexedDB.open("xingxing");
+      const r = indexedDB.open("migu");
       r.onsuccess = () => res(r.result);
       r.onerror = () => rej(r.error);
     });
@@ -191,11 +191,11 @@ try {
   await page.reload({ waitUntil: "networkidle" });
   await page.click(".tree-row:has-text('架构白板')");
   await page.waitForFunction(
-    () => (window.__xxBoardPerf?.total ?? 0) >= 1000 && window.__xxBoardPerf?.rendered !== undefined,
+    () => (window.__mgBoardPerf?.total ?? 0) >= 1000 && window.__mgBoardPerf?.rendered !== undefined,
     null, { timeout: 20000 },
   );
   const openMs = Date.now() - t0;
-  const perf = await page.evaluate(() => window.__xxBoardPerf);
+  const perf = await page.evaluate(() => window.__mgBoardPerf);
   check("1000 元素打开", perf.total >= 1000, `total=${perf.total} openMs=${openMs} bytes/el=${perf.bytesPerElement}`);
   check("视口剔除渲染", perf.rendered < perf.total / 3, `rendered=${perf.rendered}/${perf.total}`);
 

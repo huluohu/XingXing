@@ -192,7 +192,7 @@ const BLOCK_TYPES: {
 
 /**
  * 键盘工具栏：贴在底部导航上方（真机键盘弹起时随 visualViewport 上移，
- * 由 App 用 --xx-kb-offset 变量驱动）。按钮 onMouseDown preventDefault
+ * 由 App 用 --mg-kb-offset 变量驱动）。按钮 onMouseDown preventDefault
  * 保住编辑器选区与焦点，触控目标 44px。
  */
 export function MobileEditorToolbar(props: {
@@ -315,6 +315,7 @@ export function MobileEditorToolbar(props: {
 }
 
 export function MobileMeSheet(props: {
+  logoSrc?: string;
   workspaceName: string;
   syncLabel: string;
   themeName: string;
@@ -361,7 +362,7 @@ export function MobileMeSheet(props: {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mobile-me-head">
-          <img src="/icon-512.png" alt="" />
+          <img src={props.logoSrc ?? "/brand/logo-zhusha.png"} alt="" />
           <span className="mobile-me-head-text">
             <span className="mobile-me-ws">{props.workspaceName}</span>
             <span className="mobile-me-sync">{props.syncLabel}</span>

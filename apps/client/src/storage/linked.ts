@@ -23,7 +23,7 @@ import type {
   SearchHit,
   Storage,
   Workspace,
-} from "@xingxing/core";
+} from "@migu/core";
 import { ApiStorage, type ServerSession } from "./api";
 import { IdbStorage } from "./idb";
 import { logDegraded } from "../errors";

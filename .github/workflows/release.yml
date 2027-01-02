@@ -26,7 +26,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
-          name: 狌狌 Xingxing ${{ env.TAG }}
+          name: 迷谷 MIGU ${{ env.TAG }}
           body_path: docs/release-notes-template.md
           draft: true
       - name: 清空旧资产（重跑防同名冲突/残留）
@@ -123,7 +123,7 @@ jobs:
             \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*setup.exe" -o -name "*.msi" \) \
             -exec cp {} dist-desktop/ \;
           for f in dist-desktop/*; do
-            n="$(basename "$f" | sed 's/狌狌/xingxing/g')"
+            n="$(basename "$f" | sed 's/迷谷/migu/g')"
             if [ "$(basename "$f")" != "$n" ]; then mv "$f" "dist-desktop/$n"; fi
           done
           ls -la dist-desktop
@@ -214,8 +214,8 @@ jobs:
           found=0
           while IFS= read -r apk; do
             case "$apk" in
-              */arm64/release/*.apk|*arm64-v8a*release*.apk) cp "$apk" "dist-apk/xingxing_${VER}_arm64-v8a.apk"; found=$((found+1)) ;;
-              */x86_64/release/*.apk|*x86_64*release*.apk)    cp "$apk" "dist-apk/xingxing_${VER}_x86_64.apk";    found=$((found+1)) ;;
+              */arm64/release/*.apk|*arm64-v8a*release*.apk) cp "$apk" "dist-apk/migu_${VER}_arm64-v8a.apk"; found=$((found+1)) ;;
+              */x86_64/release/*.apk|*x86_64*release*.apk)    cp "$apk" "dist-apk/migu_${VER}_x86_64.apk";    found=$((found+1)) ;;
               *) echo "::warning::跳过非目标 APK: $apk" ;;
             esac
           done <<EOF
@@ -259,25 +259,25 @@ jobs:
         run: |
           npm run build
           npm run build:server
-          mkdir -p pkg/xingxing-web
-          cp -r apps/client/dist pkg/xingxing-web/client-dist
-          cp -r apps/server/dist pkg/xingxing-web/server-dist
-          cp -r apps/server/migrations pkg/xingxing-web/migrations
-          cp docker-compose.yml Dockerfile README.md pkg/xingxing-web/
-          tar -czf "xingxing-web-${TAG}.tar.gz" -C pkg xingxing-web
+          mkdir -p pkg/migu-web
+          cp -r apps/client/dist pkg/migu-web/client-dist
+          cp -r apps/server/dist pkg/migu-web/server-dist
+          cp -r apps/server/migrations pkg/migu-web/migrations
+          cp docker-compose.yml Dockerfile README.md pkg/migu-web/
+          tar -czf "migu-web-${TAG}.tar.gz" -C pkg migu-web
       - name: 删除同名旧资产（重跑覆盖）
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for f in xingxing-web-*.tar.gz; do
+          for f in migu-web-*.tar.gz; do
             gh release delete-asset "${TAG}" "$(basename "$f")" --repo "${{ github.repository }}" --yes || true
           done
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           draft: true
-          files: xingxing-web-*.tar.gz
+          files: migu-web-*.tar.gz
 
   docker:
     name: Docker 镜像推 GHCR
@@ -296,8 +296,8 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/huluohu/xingxing:${{ env.TAG }}
-            ghcr.io/huluohu/xingxing:latest
+            ghcr.io/huluohu/migu:${{ env.TAG }}
+            ghcr.io/huluohu/migu:latest
 
   publish-release:
     name: 转正式发布（全部资产就绪后）

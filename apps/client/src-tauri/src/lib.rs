@@ -1,8 +1,9 @@
-//! 狌狌 Tauri 入口。
+//! 迷谷 Tauri 入口。
 //! dragDropEnabled=false（tauri.conf.json）：Windows 上原生 OLE 拖放会吞掉
 //! 页内 HTML5 DnD、块拖拽排序全失效；文件拖入路径 M1 用 Pointer Events
 //! 自研方案解决（见 docs/research-tech-stack.md 拖拽节）。
 
+mod legacy_import;
 mod markdown;
 mod mcp;
 mod mcp_client;
@@ -13,7 +14,7 @@ use std::sync::Mutex;
 use storage::DbState;
 use tauri::Manager;
 
-/// 本地 MCP stdio 服务（`xingxing mcp`），直连本地 SQLite，不起 GUI。
+/// 本地 MCP stdio 服务（`migu mcp`），直连本地 SQLite，不起 GUI。
 
 /// 系统代理 + 绕过列表。绕过列表必须随代理一起读：只读代理地址会把
 /// 本应直连的域名（系统 ExceptionsList 命中项）强制塞进代理，代理
@@ -157,6 +158,7 @@ pub fn run() {
             storage::get_data_location,
             storage::confirm_default_data_location,
             storage::set_data_location,
+            storage::import_legacy_data,
             storage::restart_app,
             mcp_client::mcp_stdio,
             get_system_proxy,

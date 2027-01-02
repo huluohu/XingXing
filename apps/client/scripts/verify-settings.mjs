@@ -41,6 +41,40 @@ try {
   check("默认落通用", await page.$("[data-testid='general-pane']") !== null);
   // 通用：作者名+主题
   check("通用含作者名与主题", await page.$("[aria-label='评论作者名']") !== null && (await page.$eval(".settings-content", (e) => e.textContent)).includes("外观 · 主题"));
+  // Logo 六配色 + 配色主题 + 主题跟随（默认开）
+  check("Logo 配色六选齐全", await page.$$eval("[data-testid^='logo-color-']", (els) => els.length) === 6);
+  check("配色主题六选齐全", await page.$$eval("[data-testid^='brand-theme-']", (els) => els.length) === 6);
+  check("主题跟随默认开", await page.$eval("[data-testid='follow-logo-switch']", (e) => e.getAttribute("aria-checked")) === "true");
+  check("新装默认朱砂配色主题", await page.evaluate(() => document.documentElement.dataset.theme) === "brand-zhusha");
+  await page.click("[data-testid='logo-color-shenqing']");
+  await page.waitForTimeout(300);
+  const followed = await page.evaluate(() => ({
+    logo: localStorage.getItem("migu-logo-color"),
+    theme: localStorage.getItem("migu-theme"),
+    applied: document.documentElement.dataset.theme,
+    favicon: document.querySelector("link[rel='icon']")?.getAttribute("href") ?? "",
+  }));
+  check("选 Logo 配色持久化且主题跟随", followed.logo === "shenqing" && followed.theme === "brand-shenqing" && followed.applied === "brand-shenqing" && followed.favicon.includes("logo-shenqing"), JSON.stringify(followed));
+  await page.click("[data-testid='follow-logo-switch']");
+  await page.click("[data-testid='logo-color-mosong']");
+  await page.waitForTimeout(300);
+  const unfollowed = await page.evaluate(() => ({
+    follow: localStorage.getItem("migu-theme-follow-logo"),
+    theme: document.documentElement.dataset.theme,
+  }));
+  check("关跟随后换 Logo 不改主题", unfollowed.follow === "0" && unfollowed.theme === "brand-shenqing", JSON.stringify(unfollowed));
+  await page.click("[data-testid='brand-theme-zitang']");
+  await page.waitForTimeout(300);
+  check("手动选配色主题生效", await page.evaluate(() => document.documentElement.dataset.theme) === "brand-zitang");
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForTimeout(800);
+  const persisted = await page.evaluate(() => ({
+    logo: localStorage.getItem("migu-logo-color"),
+    theme: document.documentElement.dataset.theme,
+  }));
+  check("Logo 配色与主题重开持久化", persisted.logo === "mosong" && persisted.theme === "brand-zitang", JSON.stringify(persisted));
+  await page.click("button:has-text('设置')");
+  await page.waitForSelector(".settings-nav");
   await page.screenshot({ path: path.join(shots, "46-settings-general-1440.png") });
   // 项级搜索
   await page.fill("[aria-label='搜索设置']", "回收站");

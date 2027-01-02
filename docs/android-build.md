@@ -1,6 +1,8 @@
 # Android 构建说明
 
-包名 `app.xingxing`，应用名「狌狌」，minSdk 24 / targetSdk 34
+包名 `app.migu`（0.2.0 起全新包名，与旧版并存安装、互不读数据；
+旧版数据迁移走旧版「导出工作区」ZIP → 新版「导入」，界面与
+README 均有说明），应用名「迷谷」，minSdk 24 / targetSdk 34
 （`src-tauri/gen/android/app/build.gradle.kts`，Tauri 生成默认 37，
 本机 SDK 只有 platform-34 故降到 34；CI 的 setup-android 可装 37 后改回）。
 
@@ -39,7 +41,7 @@ CI Secrets 名见 `.github/workflows/release.yml` 注释。
 `~/workspace/apk-manual-work/`，依赖解析脚本在 `/tmp/apk-manual/`）：
 
 1. Rust 侧：`tauri android build --debug --target <arch>` 编出
-   `libxingxing_lib.so`（在 Gradle 步骤失败前完成）。
+   `libmigu_lib.so`（在 Gradle 步骤失败前完成）。
 2. 依赖：解析 5 个直接依赖的 POM 传递闭包（68 个 AAR/JAR）从
    dl.google.com / Maven Central 下载；Kotlin stdlib 旧版
    jdk7/jdk8/common 与 2.2.10 重复类，dex 时排除。
@@ -47,9 +49,9 @@ CI Secrets 名见 `.github/workflows/release.yml` 注释。
    资源用 `-R` overlay 语义、app 最后）生成 base.apk + R.java。
 4. `kotlinc` 2.2.10 编 Kotlin 源码（`app.tauri.plugin.PluginManager`
    无插件时用空实现占位，正常 Gradle 构建由插件生成）。
-5. `d8` dex、`zip` 塞入 dex + `lib/<abi>/libxingxing_lib.so`、
+5. `d8` dex、`zip` 塞入 dex + `lib/<abi>/libmigu_lib.so`、
    `zipalign`、`apksigner` debug 签名。
 
 产物（debug 签名，可直接安装，不能上架）：
-`~/workspace/apk-manual-work/xingxing-arm64-debug.apk`、
-`xingxing-x86_64-debug.apk`，约 42MB（含 debug 符号的 .so，未 strip）。
+`~/workspace/apk-manual-work/migu-arm64-debug.apk`、
+`migu-x86_64-debug.apk`，约 42MB（含 debug 符号的 .so，未 strip）。

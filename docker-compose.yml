@@ -1,4 +1,6 @@
-# 狌狌自托管：docker compose up -d --build
+# 迷谷自托管：docker compose up -d --build
+# （已有 scale 部署的 POSTGRES_DB/USER、DATABASE_URL、S3 桶名
+#   保持原值不要改，数据目录 ./data 不变。）
 #
 # 默认零外部依赖：单服务 app，数据库用内嵌 PGlite（嵌入式真 Postgres），
 # 数据与附件都落在 ./data/ 绑定挂载目录，备份拷走整个 data 即可。
@@ -20,8 +22,8 @@
 services:
   app:
     build: .
-    image: xingxing:latest
-    container_name: xingxing
+    image: migu:latest
+    container_name: migu
     restart: unless-stopped
     ports:
       - "3210:3210"
@@ -39,7 +41,7 @@ services:
       # 默认内嵌数据库（PGlite），数据目录在挂载的 ./data 下
       - PGLITE_DATA_DIR=/app/data/pglite
       # 外部 PostgreSQL（可选，启用 scale profile 时取消注释并改密码）
-      # - DATABASE_URL=postgres://xingxing:change-me-postgres@postgres:5432/xingxing
+      # - DATABASE_URL=postgres://migu:change-me-postgres@postgres:5432/migu
       # 注册安全默认：不设 ALLOW_REGISTRATION 时仅首个用户可注册（管理员），
       # 之后自动关闭开放注册（邀请仍可注册，管理员后台开关优先）。
       # 需要持续开放注册才取消下一行注释：
@@ -61,8 +63,8 @@ services:
       # 新附件进桶、读取现签短时预签名 URL，存量附件在存储面板迁移。
       - ATTACHMENT_DIR=/app/data/attachments
       # - S3_ENDPOINT=http://minio:9000
-      # - S3_BUCKET=xingxing
-      # - S3_ACCESS_KEY=xingxing
+      # - S3_BUCKET=migu
+      # - S3_ACCESS_KEY=migu
       # - S3_SECRET_KEY=change-me-minio
       # - S3_REGION=us-east-1
       # 公开桶/自定义域名直链（可选）：填了读取走直链不再预签名，
@@ -71,32 +73,32 @@ services:
       # 寻址方式（可选）：1=path-style、0=virtual-hosted；不填时
       # MinIO 类自建 endpoint 自动 path-style，云厂商自动 virtual-hosted：
       # - S3_FORCE_PATH_STYLE=1
-      - PUBLIC_URL=https://xingxing.example.com
+      - PUBLIC_URL=https://migu.example.com
     volumes:
       - ./data:/app/data
   postgres:
     profiles: [scale]
     image: postgres:17-alpine
-    container_name: xingxing-postgres
+    container_name: migu-postgres
     restart: unless-stopped
     environment:
-      - POSTGRES_DB=xingxing
-      - POSTGRES_USER=xingxing
+      - POSTGRES_DB=migu
+      - POSTGRES_USER=migu
       - POSTGRES_PASSWORD=change-me-postgres
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
   # 自建 S3（可选）：启用时同时取消 app 里 S3_* 注释（endpoint 用
-  # http://minio:9000），并先在 MinIO 里建好桶 xingxing（控制台或
+  # http://minio:9000），并先在 MinIO 里建好桶 migu（控制台或
   # mc mb），服务端不自动建桶。MINIO_ROOT_PASSWORD 务必改掉，
   # 且与 app 的 S3_SECRET_KEY 保持一致（或另建受限子账号）。
   minio:
     profiles: [scale]
     image: minio/minio:latest
-    container_name: xingxing-minio
+    container_name: migu-minio
     restart: unless-stopped
     command: server /data
     environment:
-      - MINIO_ROOT_USER=xingxing
+      - MINIO_ROOT_USER=migu
       - MINIO_ROOT_PASSWORD=change-me-minio
     volumes:
       - ./data/minio:/data

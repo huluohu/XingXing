@@ -341,7 +341,7 @@ export async function testProfileConnection(
     const target = s3TargetFromProfile(profile);
     const client = new BrowserS3Client(target);
     const prefix = target.prefix ? `${target.prefix.replace(/\/?$/, "/")}` : "";
-    const key = `${prefix}xingxing-test/${crypto.randomUUID()}.png`;
+    const key = `${prefix}migu-test/${crypto.randomUUID()}.png`;
     await client.putObject(key, TEST_PNG, "image/png");
     try {
       const head = await client.headObject(key);

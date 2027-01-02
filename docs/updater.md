@@ -5,7 +5,7 @@
 启动后静默检查最新版，有新版在侧栏底部小提示、
 设置「关于」页展示更新说明摘要与对应平台安装包下载；用户点下载后
 用系统浏览器打开直链（Tauri 桌面/移动经 `tauri-plugin-opener`，
-capability 只放行 `https://github.com/huluohu/XingXing/*`），
+capability 只放行 `https://github.com/huluohu/Migu/*`），
 下载完手动打开安装包升级，应用内不静默安装。可关闭自动检查、
 可跳过某个版本、也可手动「检查更新」；自动检查失败静默
 （断网不打扰），手动检查才提示人话原因。
@@ -13,7 +13,7 @@ capability 只放行 `https://github.com/huluohu/XingXing/*`），
 检查通道照 Ottr 路数：发版流水线生成更新清单 `latest.json`
 （version/tag/notes/pub_date/assets，`scripts/gen-latest-json.py`）
 作为 Release 静态资产，客户端拉
-`https://github.com/huluohu/XingXing/releases/latest/download/latest.json`。
+`https://github.com/huluohu/Migu/releases/latest/download/latest.json`。
 不走 GitHub API 未认证接口（60 次/小时/IP，代理共享出口必触发限流，
 2027-01-01 真机实锤）。桌面/移动经 Tauri http 插件直连（带 UA +
 代理设置，无 CORS 问题）；Web 版浏览器直连 github.com 被 CORS 拦，
@@ -29,11 +29,11 @@ Web/Docker 版不自动拉取，关于页给出
 
 | 平台 | 主下载 | 备选 |
 | --- | --- | --- |
-| Windows | `xingxing_<ver>_x64-setup.exe`（nsis） | `xingxing_<ver>_x64_zh-CN.msi` |
-| macOS arm64 / x64 | `xingxing_<ver>_aarch64.dmg` / `_x64.dmg` | 其余 dmg |
-| macOS 架构未知 | `xingxing_<ver>_universal.dmg` | 其余 dmg |
-| Linux | `xingxing_<ver>_amd64.AppImage` | `xingxing_<ver>_amd64.deb` |
-| Android arm64 / x86_64 | `xingxing_<ver>_arm64-v8a.apk` / `_x86_64.apk` | 另一 ABI 的 apk |
+| Windows | `migu_<ver>_x64-setup.exe`（nsis） | `migu_<ver>_x64_zh-CN.msi` |
+| macOS arm64 / x64 | `migu_<ver>_aarch64.dmg` / `_x64.dmg` | 其余 dmg |
+| macOS 架构未知 | `migu_<ver>_universal.dmg` | 其余 dmg |
+| Linux | `migu_<ver>_amd64.AppImage` | `migu_<ver>_amd64.deb` |
+| Android arm64 / x86_64 | `migu_<ver>_arm64-v8a.apk` / `_x86_64.apk` | 另一 ABI 的 apk |
 | iOS / 未知 | 发布页 | — |
 
 架构探测走 UA Client Hints（`architecture`/`bitness`），拿不到时
@@ -49,14 +49,14 @@ UA 兜底；Mac 探测不到给 universal 包，Android 给 arm64 包。
    私钥一旦泄露，任何人都能给所有已安装客户端推送恶意更新；
    私钥丢失则已发布客户端永远无法再走 updater 升级（公钥写死在
    配置里）。生成与保管必须由用户本人完成：
-   `npx tauri signer generate -w ~/.tauri/xingxing.key`，
+   `npx tauri signer generate -w ~/.tauri/migu.key`，
    私钥只进 GitHub Secrets（`TAURI_SIGNING_PRIVATE_KEY` +
    `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），绝不入仓、不进聊天。
 2. **latest.json 托管**。updater 需要一个 HTTPS endpoint 返回
    JSON（`version` / `notes` / `pub_date` /
    `platforms.<os-arch>.{url,signature}`）。可用 GitHub Release
    附带 `latest.json`，endpoint 指向
-   `https://github.com/huluohu/XingXing/releases/latest/download/latest.json`；
+   `https://github.com/huluohu/Migu/releases/latest/download/latest.json`；
    但当前 `release.yml` 是手写矩阵构建（非 tauri-action），
    需要自己在流水线里生成签名产物（`bundle.createUpdaterArtifacts`）
    并拼装 latest.json，三个桌面平台的产物格式还各不相同

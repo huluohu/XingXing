@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFixedWindow } from "./virtual";
 import { ChevronRight, Database, FileText, Lock, MoreHorizontal, PenLine, Plus, Sparkles, Trash2 } from "lucide-react";
-import type { PageMeta } from "@xingxing/core";
+import type { PageMeta } from "@migu/core";
 
 export interface TreeNode {
   page: PageMeta;

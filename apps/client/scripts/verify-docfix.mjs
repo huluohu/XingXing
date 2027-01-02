@@ -16,7 +16,7 @@ const { chromium } = require("playwright");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const BASE = "http://127.0.0.1:4173";
 const MOCK = "http://127.0.0.1:8792";
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "xx-docfix-"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "migu-docfix-"));
 
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -63,7 +63,7 @@ try {
 
   /* 种子页：段落（AI 选中用）+ 公式 + 表格 + 图片（PDF 用） */
   await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const rich = await storage.createPage({
       workspaceId: ws.id,

@@ -80,12 +80,12 @@ try {
     console.log("PAGEERROR", e.message.slice(0, 300));
   });
   await page.goto(BASE, { waitUntil: "commit" });
-  await page.waitForFunction(() => window.__xxStorage, null, { timeout: 60000 });
+  await page.waitForFunction(() => window.__mgStorage, null, { timeout: 60000 });
 
   /* ---------- 种子 ---------- */
   await page.evaluate(
     async ({ BIG_ID, NESTED_ID, SMALL_ID, DB_ID, BIG_N, GALLERY_ROWS }) => {
-      const s = window.__xxStorage;
+      const s = window.__mgStorage;
       let ws = null;
       for (let i = 0; i < 100 && !ws; i++) {
         try { ws = await s.getWorkspace(); } catch {}
@@ -93,7 +93,7 @@ try {
       }
       if (!ws) ws = await s.createWorkspace("大页验收");
       const db = await new Promise((resolve, reject) => {
-        const req = indexedDB.open("xingxing");
+        const req = indexedDB.open("migu");
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
@@ -177,7 +177,7 @@ try {
     { BIG_ID, NESTED_ID, SMALL_ID, DB_ID, BIG_N, GALLERY_ROWS },
   );
   await page.reload({ waitUntil: "commit" });
-  await page.waitForFunction(() => window.__xxStorage, null, { timeout: 60000 });
+  await page.waitForFunction(() => window.__mgStorage, null, { timeout: 60000 });
 
   const openPage = async (id, title) => {
     await page.locator(`[data-page-id="${id}"]`).first().click();
@@ -189,7 +189,7 @@ try {
   };
   const docState = (id) =>
     page.evaluate(async (pageId) => {
-      const doc = await window.__xxStorage.getPageDoc(pageId);
+      const doc = await window.__mgStorage.getPageDoc(pageId);
       const texts = [];
       let count = 0;
       const walk = (list) => {
@@ -220,7 +220,7 @@ try {
         document.querySelector("[data-testid='large-page-editor']")?.dataset.segmentCount ?? -1,
       ),
       domBlocks: document.querySelectorAll(".bn-editor [data-content-type]").length,
-      placeholders: document.querySelectorAll(".xx-segment-placeholder").length,
+      placeholders: document.querySelectorAll(".mg-segment-placeholder").length,
       domNodes: document.querySelectorAll("*").length,
     }));
 
@@ -255,7 +255,7 @@ try {
   console.log(`  big page open ${openMs}ms DOM=${info.domNodes}`);
 
   /* ---------- 段首编辑 + 段尾编辑（防抖合并保存不丢段外） ---------- */
-  const firstEditable = page.locator(".xx-segment .bn-block-content").first();
+  const firstEditable = page.locator(".mg-segment .bn-block-content").first();
   await firstEditable.click();
   await page.keyboard.press("End");
   await page.keyboard.type("段首编辑HEAD");
@@ -271,7 +271,7 @@ try {
   );
   info = await mountedInfo();
   check("滚到底挂载有界", info.mounted <= 7, `mounted=${info.mounted} domBlocks=${info.domBlocks}`);
-  const lastEditable = page.locator(".xx-segment .bn-block-content").last();
+  const lastEditable = page.locator(".mg-segment .bn-block-content").last();
   await lastEditable.click();
   await page.keyboard.press("End");
   await page.keyboard.type("段尾编辑TAIL");
@@ -318,7 +318,7 @@ try {
   await page.waitForTimeout(300);
   const locateHandled = await page.evaluate((blockId) => {
     const detail = { blockId };
-    window.dispatchEvent(new CustomEvent("xx-locate-block", { detail }));
+    window.dispatchEvent(new CustomEvent("migu-locate-block", { detail }));
     return detail.handled === true;
   }, uid(701000 + 2000));
   check("定位未挂载段被接管", locateHandled);
@@ -357,7 +357,7 @@ try {
   });
   await page.waitForTimeout(400);
   const copyPrevented = await page.evaluate(() => {
-    const segments = document.querySelectorAll(".xx-segment .bn-editor");
+    const segments = document.querySelectorAll(".mg-segment .bn-editor");
     if (segments.length < 2) return "no-segments";
     const textNode = (root) => {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -390,7 +390,7 @@ try {
 
   /* ---------- 保存失败重试 ---------- */
   await page.evaluate(() => {
-    const s = window.__xxStorage;
+    const s = window.__mgStorage;
     window.__origSave = s.savePageDoc.bind(s);
     let failures = 1;
     s.savePageDoc = async (...args) => {
@@ -398,7 +398,7 @@ try {
       return window.__origSave(...args);
     };
   });
-  const seg0Editable = page.locator(".xx-segment .bn-block-content").first();
+  const seg0Editable = page.locator(".mg-segment .bn-block-content").first();
   await seg0Editable.click();
   await page.keyboard.press("End");
   await page.keyboard.type("失败重试RETRY");
@@ -411,7 +411,7 @@ try {
   st = await waitDoc(BIG_ID, (s) => s.joined.includes("失败重试RETRY"), 20000);
   check("保存失败自动重试落盘", st.joined.includes("失败重试RETRY") && st.count === BIG_N);
   await page.evaluate(() => {
-    window.__xxStorage.savePageDoc = window.__origSave;
+    window.__mgStorage.savePageDoc = window.__origSave;
   });
 
   /* ---------- 离线编辑（单机 IDB） ---------- */
@@ -432,7 +432,7 @@ try {
       children: [],
     }));
     window.dispatchEvent(
-      new CustomEvent("xx-restore-doc", { detail: { pageId, content } }),
+      new CustomEvent("migu-restore-doc", { detail: { pageId, content } }),
     );
   }, BIG_ID);
   await page.waitForFunction(
@@ -460,7 +460,7 @@ try {
     null,
     { timeout: 30000 },
   );
-  const nestedLast = page.locator(".xx-segment .bn-block-content").last();
+  const nestedLast = page.locator(".mg-segment .bn-block-content").last();
   await nestedLast.click();
   await page.keyboard.press("End");
   await page.keyboard.type("嵌套尾编辑");
@@ -549,7 +549,7 @@ try {
   const SPORT = 33299;
   const SBASE = `http://127.0.0.1:${SPORT}`;
   mkdirSync(path.join(root, ".perf-tmp"), { recursive: true });
-  const dataDir = mkdtempSync(path.join(root, ".perf-tmp", "xx-large-collab-"));
+  const dataDir = mkdtempSync(path.join(root, ".perf-tmp", "migu-large-collab-"));
   const srv = spawn("node", ["apps/server/dist/index.js"], {
     cwd: root,
     env: {
@@ -609,7 +609,7 @@ try {
     const openCollab = async () => {
       const c = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       await c.addInitScript((s) => {
-        localStorage.setItem("xx-server-session", JSON.stringify(s));
+        localStorage.setItem("migu-server-session", JSON.stringify(s));
       }, session);
       const p = await c.newPage();
       p.on("pageerror", (e) => console.log("PAGEERROR-collab", e.message.slice(0, 200)));

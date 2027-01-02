@@ -1,13 +1,13 @@
 // 知识库问答（RAG，P2c）：页面分块 → 嵌入 → 向量检索 → 带引用回答。
 // 红线：
 // - 嵌入请求走 aiFetch 三路传输（桌面直连/联机经自己服务端代理/单机直连）；
-// - 单机：向量与块文本存本机独立 IndexedDB（xingxing-rag），不出设备；
+// - 单机：向量与块文本存本机独立 IndexedDB（migu-rag），不出设备；
 // - 联机：向量与块文本同步到用户自己的服务端（embeddings API），检索走服务端；
 // - 未配置嵌入模型时降级关键词检索（storage.searchPages），面板明示模式；
 // - AI 关闭或未配置嵌入时，保存钩子直接跳过，不打扰编辑。
 import { humanizeError, logDegraded } from "../errors";
 import { openDB, type IDBPDatabase } from "idb";
-import type { PageMeta, Storage } from "@xingxing/core";
+import type { PageMeta, Storage } from "@migu/core";
 import { extractText } from "../search/core";
 import {
   isEmbeddingConfigured,
@@ -181,7 +181,7 @@ interface PageIndexMeta {
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 function ragDb(): Promise<IDBPDatabase> {
-  dbPromise ??= openDB("xingxing-rag", 1, {
+  dbPromise ??= openDB("migu-rag", 1, {
     upgrade(db) {
       const chunks = db.createObjectStore("chunks", { keyPath: "id" });
       chunks.createIndex("by-page", "pageId");

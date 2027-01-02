@@ -1,4 +1,4 @@
-//! 本地 MCP Server（AI 集成阶段 B）：`xingxing mcp` stdio 子命令。
+//! 本地 MCP Server（AI 集成阶段 B）：`migu mcp` stdio 子命令。
 //!
 //! 直连本地 SQLite（与桌面 GUI 同一库、同一 store_core 规则），单工作区、
 //! 免鉴权但只绑 stdio——进程由 MCP 客户端拉起，标准输入输出即通道，
@@ -6,8 +6,8 @@
 //! 写操作强制打版本快照（update 存改前版、create 存初始版）可回滚。
 //! 协议协商同远程：握手版 2024-11-05…2025-11-25，无握手直调亦可。
 //!
-//! 数据库路径解析顺序：--db <path> > 环境变量 XINGXING_DB >
-//! Tauri app_data_dir（identifier app.xingxing）下的 xingxing.db。
+//! 数据库路径解析顺序：--db <path> > 环境变量 MIGU_DB >
+//! Tauri app_data_dir（identifier app.migu）下的 migu.db。
 
 use crate::markdown::{blocks_to_markdown, parse_markdown};
 use crate::store_core::{
@@ -21,7 +21,7 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const INSTRUCTIONS: &str = "狌狌 Xingxing 本地知识库。先用 search_pages / list_pages 找到页面，再 get_page 读 Markdown；写入用 create_page / update_page（append 追加、replace 替换），正文为 Markdown，[[页面标题]] 双链命中已有页时自动成链。所有写入进版本历史可回滚。不要臆造 pageId：id 一律来自搜索/列表结果。";
+const INSTRUCTIONS: &str = "迷谷 MIGU 本地知识库。先用 search_pages / list_pages 找到页面，再 get_page 读 Markdown；写入用 create_page / update_page（append 追加、replace 替换），正文为 Markdown，[[页面标题]] 双链命中已有页时自动成链。所有写入进版本历史可回滚。不要臆造 pageId：id 一律来自搜索/列表结果。";
 
 fn tools_list() -> Value {
     json!([
@@ -160,7 +160,7 @@ fn tools_list() -> Value {
 /* ---------- 路径 / 工作区 ---------- */
 
 fn default_db_path() -> PathBuf {
-    // 与 Tauri app_data_dir 同口径：data_dir / identifier(app.xingxing)
+    // 与 Tauri app_data_dir 同口径：data_dir / identifier(app.migu)
     let base = if cfg!(target_os = "macos") {
         std::env::var_os("HOME")
             .map(|h| PathBuf::from(h).join("Library/Application Support"))
@@ -173,8 +173,8 @@ fn default_db_path() -> PathBuf {
     };
     let default = base
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("app.xingxing")
-        .join("xingxing.db");
+        .join("app.migu")
+        .join("migu.db");
     // 用户在设置里改过本地数据位置时，配置在 app_config_dir 下
     // data-location.json（mac/win 与 app_data 同基目录，Linux 为
     // XDG_CONFIG_HOME 或 ~/.config），MCP 必须跟随同一份数据。
@@ -182,7 +182,7 @@ fn default_db_path() -> PathBuf {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .map(|b| b.join("app.xingxing"))
+            .map(|b| b.join("app.migu"))
     } else {
         default.parent().map(|p| p.to_path_buf())
     };
@@ -191,7 +191,7 @@ fn default_db_path() -> PathBuf {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                 if let Some(custom) = v.get("dataDir").and_then(|d| d.as_str()) {
                     if !custom.trim().is_empty() {
-                        return PathBuf::from(custom).join("xingxing.db");
+                        return PathBuf::from(custom).join("migu.db");
                     }
                 }
             }
@@ -213,7 +213,7 @@ fn resolve_db_path(args: &[String]) -> PathBuf {
         }
         i += 1;
     }
-    if let Ok(p) = std::env::var("XINGXING_DB") {
+    if let Ok(p) = std::env::var("MIGU_DB") {
         if !p.is_empty() {
             return PathBuf::from(p);
         }
@@ -1424,7 +1424,7 @@ fn handle_rpc(conn: &mut Connection, msg: &Value) -> Option<Value> {
             reply(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "xingxing", "title": "狌狌 Xingxing", "version": "0.1.0" },
+                "serverInfo": { "name": "migu", "title": "迷谷 MIGU", "version": "0.1.0" },
                 "instructions": INSTRUCTIONS,
             }))
         }
@@ -1433,7 +1433,7 @@ fn handle_rpc(conn: &mut Connection, msg: &Value) -> Option<Value> {
         "server/discover" => reply(json!({
             "protocolVersions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"],
             "capabilities": { "tools": { "listChanged": false } },
-            "serverInfo": { "name": "xingxing", "title": "狌狌 Xingxing", "version": "0.1.0" },
+            "serverInfo": { "name": "migu", "title": "迷谷 MIGU", "version": "0.1.0" },
             "instructions": INSTRUCTIONS,
         })),
         "tools/list" => reply(json!({ "tools": tools_list() })),
@@ -1469,14 +1469,14 @@ fn handle_rpc(conn: &mut Connection, msg: &Value) -> Option<Value> {
     }
 }
 
-/// `xingxing mcp [--db <path>]` 入口：stdin 逐行 JSON-RPC，stdout 逐行回。
+/// `migu mcp [--db <path>]` 入口：stdin 逐行 JSON-RPC，stdout 逐行回。
 /// 日志只走 stderr，不污染协议通道。
 pub fn run_stdio(args: &[String]) -> i32 {
     let db_path = resolve_db_path(args);
     let mut conn = match open_db_at(&db_path) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("xingxing mcp: 打开本地数据库失败（{}）：{e}", db_path.display());
+            eprintln!("migu mcp: 打开本地数据库失败（{}）：{e}", db_path.display());
             return 1;
         }
     };

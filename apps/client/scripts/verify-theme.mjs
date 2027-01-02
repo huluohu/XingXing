@@ -92,7 +92,7 @@ try {
   await page.waitForTimeout(700);
 
   for (const theme of ["light", "dark", "warm", "eye"]) {
-    await page.evaluate((t) => localStorage.setItem("xx-theme", t), theme);
+    await page.evaluate((t) => localStorage.setItem("migu-theme", t), theme);
     await page.reload({ waitUntil: "networkidle" });
     await page.waitForTimeout(900);
     await page.locator(".tree-row:has-text('主题验收页')").first().click();
@@ -100,7 +100,7 @@ try {
     // body 计算色 = 主题 ink（Mantine 覆盖防回归）
     const body = await page.evaluate(() => ({
       color: getComputedStyle(document.body).color,
-      ink: getComputedStyle(document.documentElement).getPropertyValue("--xx-ink").trim(),
+      ink: getComputedStyle(document.documentElement).getPropertyValue("--mg-ink").trim(),
       scheme: getComputedStyle(document.documentElement).colorScheme,
     }));
     const inkRgb = theme === "dark" ? "rgba(255, 255, 255, 0.81)"
@@ -134,7 +134,7 @@ try {
   }
 
   // 深色专项：白板手绘描边转浅、连接弹窗、日记、搜索
-  await page.evaluate(() => localStorage.setItem("xx-theme", "dark"));
+  await page.evaluate(() => localStorage.setItem("migu-theme", "dark"));
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForTimeout(900);
   await page.locator(".tree-row:has-text('未命名白板')").first().click();

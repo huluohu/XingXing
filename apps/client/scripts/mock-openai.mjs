@@ -93,7 +93,7 @@ function replyFor(messages) {
   if (user.includes("翻译")) return "[Translated] This is the translated text.";
   if (user.includes("续写")) return "【续写结果】顺着前文的语气，故事继续往下展开。";
   if (user.includes("语气")) return "【改语气结果】这段话已经换成了目标语气，意思不变。";
-  if (user.includes("标题")) return "【标题结果】狌狌销账批的标题";
+  if (user.includes("标题")) return "【标题结果】迷谷销账批的标题";
   if (user.includes("摘要")) return "【摘要结果】这段内容的核心已经被概括成两三句话。";
   if (user.includes("总结")) return "【总结结果】核心要点已经提炼完毕。";
   return "【AI生成】这是根据你的指令生成的一段文字，内容完整，语气克制。";

@@ -37,7 +37,7 @@ try {
   await page.waitForSelector(".page-title");
   await page.fill(".page-title", "产品思考");
   await enter();
-  await type("狌狌的定位一句话：思源的数据主权，加上 Notion 的功能完整，再加自托管直连。");
+  await type("迷谷的定位一句话：思源的数据主权，加上 Notion 的功能完整，再加自托管直连。");
   await enter();
   await type("# 为什么本地优先");
   await enter();

@@ -125,7 +125,7 @@ try {
   const savedKey = await page.inputValue("[data-testid='ai-api-key']");
   const savedModel = await page.inputValue("[data-testid='ai-model']");
   const lsHasKey = await page.evaluate(() =>
-    (localStorage.getItem("xx-ai-config") ?? "").includes("sk-mock-test"),
+    (localStorage.getItem("migu-ai-config") ?? "").includes("sk-mock-test"),
   );
   check(
     "配置保存到本机（重开设置仍在）",

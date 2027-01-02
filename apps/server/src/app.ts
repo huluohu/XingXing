@@ -1,4 +1,4 @@
-// 狌狌服务端 API（M2a）：账号 + 工作区/成员权限 + 页面/文档/数据库/
+// 迷谷服务端 API（M2a）：账号 + 工作区/成员权限 + 页面/文档/数据库/
 // 搜索/反链/版本/模板 REST + Web 客户端静态托管。
 // 形态铁律：单机不依赖本服务；联机是同一工作区的另一种状态（M2b 绑定合并）。
 import {
@@ -34,7 +34,7 @@ import type {
   BoardElement,
   SearchHit,
   Workspace,
-} from "@xingxing/core";
+} from "@migu/core";
 import { WebSocketServer } from "ws";
 import type { Db } from "./db.js";
 import { registerMcp } from "./mcp.js";
@@ -360,7 +360,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     allowedHeaders: [
       "authorization",
       "content-type",
-      "x-xx-client",
+      "x-migu-client",
       // MCP Streamable HTTP 客户端请求头
       "mcp-protocol-version",
       "mcp-session-id",
@@ -505,7 +505,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       sessionId: r.session_id as string,
     };
   }
-  /** API Key（xxk_ 前缀）→ 用户 + scope；吊销/禁用即失效，更新最后使用时间。 */
+  /** API Key（mgk_ 前缀）→ 用户 + scope；吊销/禁用即失效，更新最后使用时间。 */
   async function verifyApiKey(token: string): Promise<AuthUser | null> {
     const rows = await db.query<Row>(
       `SELECT k.id AS key_id, k.scope, k.workspace_id, u.id, u.email, u.name,
@@ -537,7 +537,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const auth = req.headers.authorization ?? "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
     if (!token) throw new ApiError(401, "unauthorized", "请先登录");
-    const user = token.startsWith("xxk_")
+    const user = token.startsWith("mgk_")
       ? await verifyApiKey(token)
       : await verifyAccessToken(token);
     if (!user) throw new ApiError(401, "unauthorized", "登录已过期");
@@ -559,7 +559,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         : undefined;
     events.broadcast(
       workspaceId,
-      { kind, id, origin: (req.headers["x-xx-client"] as string) || undefined },
+      { kind, id, origin: (req.headers["x-migu-client"] as string) || undefined },
       filter,
     );
   };
@@ -568,8 +568,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    * 事件：page.created / page.updated / page.deleted / comment.created /
    * database.row_changed / share.viewed（公开分享页被打开）/
    * automation.triggered，另有测试用 ping。
-   * 信封 {event, workspaceId, timestamp, data}，头 X-Xingxing-Event 与
-   * X-Xingxing-Signature: sha256=<HMAC-SHA256(secret, 原始 body) 十六进制>。
+   * 信封 {event, workspaceId, timestamp, data}，头 X-Migu-Event 与
+   * X-Migu-Signature: sha256=<HMAC-SHA256(secret, 原始 body) 十六进制>。
    * 失败（非 2xx / 网络错误 / 5s 超时）重试 3 次，间隔 1s/5s/25s
    * （共至多 4 次尝试；WEBHOOK_RETRY_DELAYS_MS 可覆盖间隔，逗号分隔毫秒，
    * 验收脚本用它加速）。重试原样重发同一 body，投递记录累计 attempts。
@@ -664,9 +664,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
             signal: AbortSignal.timeout(5000),
             headers: {
               "content-type": "application/json",
-              "x-xingxing-event": eventType,
-              "x-xingxing-signature": signature,
-              "x-xingxing-delivery": deliveryId,
+              "x-migu-event": eventType,
+              "x-migu-signature": signature,
+              "x-migu-delivery": deliveryId,
             },
             body: bodyStr,
           });
@@ -1769,7 +1769,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     await db.tx(async (tx) => {
       // 多实例同时启动时串行化重建，拿到锁后复查标记（可能已被别的实例建好）
       await tx.query(
-        "SELECT pg_advisory_xact_lock(hashtext('xingxing_search_index'))",
+        "SELECT pg_advisory_xact_lock(hashtext('migu_search_index'))",
       );
       const again = await tx.query<Row>(
         "SELECT value FROM kv WHERE key='search_index_version'",
@@ -2139,10 +2139,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     }
     const url =
       process.env.UPDATE_MANIFEST_URL ||
-      "https://github.com/huluohu/XingXing/releases/latest/download/latest.json";
+      "https://github.com/huluohu/Migu/releases/latest/download/latest.json";
     try {
       const r = await fetch(url, {
-        headers: { "User-Agent": `Xingxing-Server/${SERVER_VERSION}` },
+        headers: { "User-Agent": `Migu-Server/${SERVER_VERSION}` },
         signal: AbortSignal.timeout(10_000),
         redirect: "follow",
       });
@@ -2187,7 +2187,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    * 清理 = 彻底删除 deleted_at 超期的页面，关联数据（文档/版本/评论/
    * 分享/权限/向量/白板/搜索索引等）由外键 ON DELETE CASCADE 一并清；
    * 内容寻址附件可能被其他页面共用，不随页删除（孤儿附件另行治理）。
-   * 启动时清一轮 + 定时清（默认每 6 小时，XX_TRASH_CLEANUP_INTERVAL_MS
+   * 启动时清一轮 + 定时清（默认每 6 小时，MIGU_TRASH_CLEANUP_INTERVAL_MS
    * 可覆盖）；管理员改保留天数后立即清一轮。 */
   async function trashRetentionDays(): Promise<number> {
     const rows = await db.query<Row>(
@@ -3723,7 +3723,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (!signed) {
       const auth = req.headers.authorization ?? "";
       const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-      const user = token.startsWith("xxk_")
+      const user = token.startsWith("mgk_")
         ? await verifyApiKey(token)
         : await verifyAccessToken(token);
       if (!user) throw new ApiError(401, "unauthorized", "请先登录");
@@ -4632,7 +4632,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    * 联机模式下 AI 请求经本服务端转发：Key 只在请求体经手、不落库、不记日志
    * （Fastify 日志不打印 body）；目标 URL 过剪藏同套 SSRF 校验（内网/元数据拒绝），
    * 且路径只允许 OpenAI 兼容的 /chat/completions 与 /embeddings。
-   * 响应流式透传（SSE 不缓冲），上游状态码原样返回并打 x-xx-ai-upstream 头，
+   * 响应流式透传（SSE 不缓冲），上游状态码原样返回并打 x-migu-ai-upstream 头，
    * 客户端据此区分「代理/登录错误」与「供应商错误」。 */
   const aiProxyLimit = { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } };
   app.post("/api/ai/proxy", aiProxyLimit, async (req, reply) => {
@@ -4648,7 +4648,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     try {
       target = await assertClipUrlAllowed(
         url,
-        process.env.XX_AI_PROXY_TEST_ORIGIN || null,
+        process.env.MIGU_AI_PROXY_TEST_ORIGIN || null,
       );
     } catch (e) {
       if (e instanceof ClipError) throw new ApiError(e.status, e.code, e.message);
@@ -4659,8 +4659,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     }
     /* 超时三档（快速失败，不再干等 10 分钟）：
      * - 首包（连接+响应头）：流式/embeddings 默认 15s；非流式 chat 上游
-     *   常生成完才回头，默认 120s。XX_AI_PROXY_FIRST_BYTE_MS 覆盖两者。
-     * - 流式空闲：相邻数据块间隔默认 60s（XX_AI_PROXY_IDLE_MS 覆盖），
+     *   常生成完才回头，默认 120s。MIGU_AI_PROXY_FIRST_BYTE_MS 覆盖两者。
+     * - 流式空闲：相邻数据块间隔默认 60s（MIGU_AI_PROXY_IDLE_MS 覆盖），
      *   超时断上游并收尾响应，客户端见截断流而非无限挂起。
      * - 总时长上限 10 分钟兜底。 */
     const envMs = (name: string) => {
@@ -4669,8 +4669,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     };
     const isStream = (payload as Row).stream === true;
     const firstByteMs =
-      envMs("XX_AI_PROXY_FIRST_BYTE_MS") ?? (isStream ? 15_000 : 120_000);
-    const idleMs = envMs("XX_AI_PROXY_IDLE_MS") ?? 60_000;
+      envMs("MIGU_AI_PROXY_FIRST_BYTE_MS") ?? (isStream ? 15_000 : 120_000);
+    const idleMs = envMs("MIGU_AI_PROXY_IDLE_MS") ?? 60_000;
     const ctrl = new AbortController();
     let timeoutKind: "first-byte" | "idle" | "total" | null = null;
     const totalTimer = setTimeout(() => {
@@ -4727,7 +4727,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     clearTimeout(firstByteTimer);
     reply.hijack();
     const headers: Record<string, string> = {
-      "x-xx-ai-upstream": String(upstream.status),
+      "x-migu-ai-upstream": String(upstream.status),
       "cache-control": "no-store",
       "content-security-policy": APP_CSP,
     };
@@ -4775,7 +4775,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       if ((await pageAccessById(me(req).id, parentId)) !== "edit") throw forbidden();
     }
     // 验收脚本专用：精确放行本地测试文章源（生产禁止设置，见 clip.ts 头注）
-    const allowOrigin = process.env.XX_CLIP_TEST_ORIGIN || null;
+    const allowOrigin = process.env.MIGU_CLIP_TEST_ORIGIN || null;
     let extracted;
     try {
       const { finalUrl, html } = await fetchClipPage(url, allowOrigin);
@@ -5586,9 +5586,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           : undefined,
       });
       await transport.sendMail({
-        from: process.env.SMTP_FROM ?? process.env.SMTP_USER ?? "xingxing@localhost",
+        from: process.env.SMTP_FROM ?? process.env.SMTP_USER ?? "migu@localhost",
         to,
-        subject: `邀请你加入「${workspaceName}」· 狌狌 Xingxing`,
+        subject: `邀请你加入「${workspaceName}」· 迷谷 MIGU`,
         text: `点击链接接受邀请：\n${link}\n`,
       });
       return { sent: true };
@@ -5855,7 +5855,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   function publicHtml(title: string, bodyHtml: string, desc: string): string {
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(title || "无标题")} · 狌狌 Xingxing</title>
+<title>${esc(title || "无标题")} · 迷谷 MIGU</title>
 <meta name="description" content="${esc(desc.slice(0, 160))}">
 <meta property="og:title" content="${esc(title || "无标题")}">
 <meta property="og:description" content="${esc(desc.slice(0, 160))}">
@@ -5918,7 +5918,7 @@ td{border-color:rgba(255,255,255,.16)}hr{border-top-color:rgba(255,255,255,.16)}
     createHmac("sha256", sh.token_hash as string).update("share-ok").digest("base64url");
   // cookie 名按分享 token 分开：多条密码分享互不覆盖
   const shareCookieName = (sh: Row) =>
-    `xx_share_${(sh.token_hash as string).slice(0, 12)}`;
+    `mg_share_${(sh.token_hash as string).slice(0, 12)}`;
   function shareUnlocked(req: FastifyRequest, sh: Row): boolean {
     if (!sh.password_hash) return true;
     const cookie = req.headers.cookie ?? "";
@@ -5994,7 +5994,7 @@ td{border-color:rgba(255,255,255,.16)}hr{border-top-color:rgba(255,255,255,.16)}
         title,
         `<main>${sh.icon ? `<div style="font-size:56px">${esc(sh.icon)}</div>` : ""}
 <h1 class="page-title">${esc(title)}</h1>${renderBlocks(content, 0, attachmentUrls)}${commentsHtml}
-<footer>由 狌狌 Xingxing 分享${sh.allow_comments ? "" : " · 只读"}</footer></main>`,
+<footer>由 迷谷 MIGU 分享${sh.allow_comments ? "" : " · 只读"}</footer></main>`,
         desc,
       ),
     );
@@ -6546,7 +6546,7 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
     const scope = b.scope === "write" ? "write" : "read";
     const workspaceId = optStr(b, "workspaceId", 100) ?? null;
     if (workspaceId) await requireRole(req, workspaceId, "viewer");
-    const secret = `xxk_${randomBytes(24).toString("base64url")}`;
+    const secret = `mgk_${randomBytes(24).toString("base64url")}`;
     const id = randomUUID();
     await db.query(
       `INSERT INTO api_keys(id,user_id,name,key_hash,prefix,scope,workspace_id,created_at)
@@ -6826,7 +6826,7 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
     await requireRole(req, hook.workspace_id as string, "admin");
     // 测试投递不受 enabled/订阅限制，方便先验连通与签名再启用
     const deliveryId = await deliverWebhook(hook, "ping", {
-      webhookId: id, actorId: me(req).id, message: "狌狌 Webhook 测试",
+      webhookId: id, actorId: me(req).id, message: "迷谷 Webhook 测试",
     });
     return { ok: true, deliveryId };
   });
@@ -7219,7 +7219,7 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
   );
   const trashIntervalMs = Math.max(
     60_000,
-    Number(process.env.XX_TRASH_CLEANUP_INTERVAL_MS) || 6 * 3600 * 1000,
+    Number(process.env.MIGU_TRASH_CLEANUP_INTERVAL_MS) || 6 * 3600 * 1000,
   );
   const trashTimer = setInterval(() => {
     void purgeExpiredTrash().catch((e) =>
@@ -7264,7 +7264,7 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
     };
     const retryMs = Math.max(
       1000,
-      Number(process.env.XX_ATTACHMENT_RETRY_INTERVAL_MS) || 10 * 60 * 1000,
+      Number(process.env.MIGU_ATTACHMENT_RETRY_INTERVAL_MS) || 10 * 60 * 1000,
     );
     const retryTimer = setInterval(() => {
       void retryPending().catch((e) =>

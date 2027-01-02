@@ -25,7 +25,7 @@ const SERVER_PORT = 33216;
 const HOOK_PORT = 33217;
 const BASE = `http://127.0.0.1:${SERVER_PORT}`;
 const MOCK = "http://127.0.0.1:8793";
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-p2c-client-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-p2c-client-"));
 
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -59,7 +59,7 @@ await new Promise((r) => receiver.listen(HOOK_PORT, "127.0.0.1", r));
 const hookUrl = `http://127.0.0.1:${HOOK_PORT}/hook`;
 const gotEvent = (event) => received.filter((r) => r.json.event === event);
 const verifySig = (entry, secret) =>
-  entry.headers["x-xingxing-signature"] ===
+  entry.headers["x-migu-signature"] ===
   "sha256=" + createHmac("sha256", secret).update(entry.raw).digest("hex");
 
 /* ---------- 进程：服务端 / mock / 预览 ---------- */
@@ -154,7 +154,7 @@ try {
 
   /* 种子三页（经 storage 接口，与真实保存同一路径） */
   await page.evaluate(async (cfg) => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = (await storage.getWorkspace()) ?? (await storage.createWorkspace("我的知识库"));
     const seed = [
       ["茶水间使用说明", "🫖", [
@@ -184,7 +184,7 @@ try {
         updatedAt: Date.now(),
       });
     }
-    localStorage.setItem("xx-ai-config", JSON.stringify(cfg));
+    localStorage.setItem("migu-ai-config", JSON.stringify(cfg));
   }, aiConfig);
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForSelector("[data-testid='nav-rag']", { timeout: 10000 });
@@ -192,7 +192,7 @@ try {
 
   /* 性能：1000 块余弦查询（768/1536 维） */
   const perf = await page.evaluate(() => {
-    const { cosineTopK } = window.__xxRag;
+    const { cosineTopK } = window.__mgRag;
     const measure = (dim) => {
       const chunks = Array.from({ length: 1000 }, () => ({
         vector: Array.from({ length: dim }, () => Math.random() - 0.5),
@@ -356,9 +356,9 @@ try {
   const ctx2 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await ctx2.addInitScript(
     ({ session, cfg, servers }) => {
-      localStorage.setItem("xx-server-session", JSON.stringify(session));
-      localStorage.setItem("xx-ai-config", JSON.stringify(cfg));
-      localStorage.setItem("xx-mcp-servers", JSON.stringify(servers));
+      localStorage.setItem("migu-server-session", JSON.stringify(session));
+      localStorage.setItem("migu-ai-config", JSON.stringify(cfg));
+      localStorage.setItem("migu-mcp-servers", JSON.stringify(servers));
     },
     {
       session: {
@@ -367,7 +367,7 @@ try {
       },
       cfg: aiConfig,
       servers: [{
-        id: "mcp-accept", name: "狌狌服务端", kind: "http",
+        id: "mcp-accept", name: "迷谷服务端", kind: "http",
         url: `${BASE}/mcp`,
         headers: { Authorization: `Bearer ${apiKey}` },
         command: "", args: [], enabled: true,

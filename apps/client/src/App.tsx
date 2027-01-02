@@ -56,7 +56,7 @@ import type {
   PdfAnnotation,
   Storage,
   Workspace,
-} from "@xingxing/core";
+} from "@migu/core";
 import { IdbStorage } from "./storage/idb";
 import { CLIENT_ID, loadServerSession } from "./storage/api";
 import { LinkedStorage } from "./storage/linked";
@@ -80,6 +80,17 @@ import { useAiConfig } from "./ai/config";
 // ai/rag 懒加载（保存后增量重嵌时动态 import）；诊断钩子同理
 const ragHooks = () => import("./ai/rag");
 import InviteAccept from "./components/InviteAccept";
+import {
+  applyFavicon,
+  brandThemeId,
+  isBrandTheme,
+  loadFollowLogo,
+  loadLogoColor,
+  logoColorOf,
+  saveFollowLogo,
+  saveLogoColor,
+  type LogoColorId,
+} from "./brand";
 import { TauriStorage, isTauri } from "./storage/tauri";
 import {
   confirmDefaultDataLocation,
@@ -140,11 +151,11 @@ const linkedStorage = serverSession ? new LinkedStorage(serverSession) : null;
 const storage: Storage =
   linkedStorage ?? (isTauri() ? new TauriStorage() : new IdbStorage());
 // 测试/诊断钩子：脚本量测搜索性能与索引状态用
-(window as unknown as { __xxStorage?: Storage }).__xxStorage = storage;
+(window as unknown as { __mgStorage?: Storage }).__mgStorage = storage;
 // 图床二期：单机附件记录存储（联机为 null，附件走服务端后端）
 const localRecordStore = linkedStorage ? null : asRecordStore(storage);
 // 测试/诊断钩子：图床验收脚本驱动上传/迁移/导出与凭据不上传断言
-(window as unknown as { __xxImgHost?: unknown }).__xxImgHost = {
+(window as unknown as { __mgImgHost?: unknown }).__mgImgHost = {
   store: localRecordStore,
   loadSettings: loadImgHostSettings,
   testConnection: (profile: HostProfile) => testProfileConnection(profile),
@@ -211,7 +222,7 @@ const localRecordStore = linkedStorage ? null : asRecordStore(storage);
   },
 };
 // 测试/诊断钩子：验收脚本量测向量余弦查询耗时用
-(window as unknown as { __xxRag?: unknown }).__xxRag = {
+(window as unknown as { __mgRag?: unknown }).__mgRag = {
   cosineTopK: async (...args: Parameters<typeof import("./ai/rag").cosineTopK>) =>
     (await ragHooks()).cosineTopK(...args),
   chunkPageText: async (title: string, body: string) =>
@@ -220,7 +231,14 @@ const localRecordStore = linkedStorage ? null : asRecordStore(storage);
 
 type RailPanel = "outline" | "backlinks" | "history" | "comments" | null;
 
-type ThemeChoice = "system" | "light" | "dark" | "warm" | "eye";
+type BrandThemeChoice = `brand-${LogoColorId}`;
+type ThemeChoice =
+  | "system"
+  | "light"
+  | "dark"
+  | "warm"
+  | "eye"
+  | BrandThemeChoice;
 type ResolvedTheme = Exclude<ThemeChoice, "system">;
 
 const THEME_OPTIONS: {
@@ -235,7 +253,32 @@ const THEME_OPTIONS: {
   { id: "dark", name: "深色", side: "#202020", main: "#191919", line: "rgba(255,255,255,.81)" },
   { id: "warm", name: "暖纸", side: "#f3ede1", main: "#fbf7ef", line: "#43372b" },
   { id: "eye", name: "护眼", side: "#e7f0e0", main: "#f2f7ee", line: "#2f3d2c" },
+  // 配色主题：与 Logo 配色一一对应（styles.css [data-theme="brand-*"]）
+  { id: "brand-zhusha", name: "朱砂", side: "#faeee9", main: "#fff9f6", line: "#c93321" },
+  { id: "brand-shenqing", name: "深青", side: "#e3eef0", main: "#f7fafa", line: "#124d5c" },
+  { id: "brand-mosong", name: "墨松", side: "#e5ede3", main: "#f8faf7", line: "#1f4d38" },
+  { id: "brand-zanglan", name: "藏蓝", side: "#e5e9f2", main: "#f8f9fc", line: "#27396e" },
+  { id: "brand-nuancheng", name: "暖橙", side: "#faeddc", main: "#fffaf4", line: "#a84e14" },
+  { id: "brand-zitang", name: "紫棠", side: "#f1e5ee", main: "#fbf8fa", line: "#6b2d5b" },
 ];
+
+const BASE_THEME_IDS = ["system", "light", "dark", "warm", "eye"] as const;
+
+/** 读已存主题：旧四主题/配色主题都认；从未选过（新装）默认朱砂配色主题，
+ *  老用户已存的主题不被联动覆盖，联动只在选 Logo / 打开开关时生效。 */
+function loadThemeChoice(): ThemeChoice {
+  const saved = localStorage.getItem("migu-theme");
+  if (
+    saved === "system" ||
+    (BASE_THEME_IDS as readonly string[]).includes(saved ?? "") ||
+    isBrandTheme(saved)
+  ) {
+    return saved as ThemeChoice;
+  }
+  return saved === null
+    ? (brandThemeId(loadLogoColor()) as ThemeChoice)
+    : "system";
+}
 
 /** 内置封面库：CSS 渐变/纯色，质感对齐 Notion 封面（柔和、低饱和）。 */
 const COVER_PRESETS: { id: string; name: string; css: string }[] = [
@@ -267,7 +310,7 @@ function coverStyle(
           backgroundSize: "cover",
           backgroundPosition: "center",
         }
-      : { background: "var(--xx-side)" };
+      : { background: "var(--mg-side)" };
   }
   if (cover.startsWith("preset:")) {
     const preset = COVER_PRESETS.find((c) => c.id === cover.slice(7));
@@ -442,38 +485,59 @@ function MainApp() {
   const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 720);
   const [toast, setToast] = useState<string | null>(null);
   const [iconPicker, setIconPicker] = useState<{ x: number; y: number } | null>(null);
-  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => {
-    const saved = localStorage.getItem("xx-theme");
-    return saved === "light" || saved === "dark" || saved === "warm" || saved === "eye"
-      ? saved
-      : "system";
-  });
+  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(loadThemeChoice);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
-    resolveTheme(
-      (() => {
-        const saved = localStorage.getItem("xx-theme");
-        return saved === "light" || saved === "dark" || saved === "warm" || saved === "eye"
-          ? saved
-          : "system";
-      })(),
-    ),
+    resolveTheme(loadThemeChoice()),
   );
+  /* Logo 配色 + 主题联动：选 Logo 时若联动开，主题切到对应配色主题；
+     手动选别的主题则关联动（选的正是当前 Logo 的配色主题则保持）。 */
+  const [logoColor, setLogoColor] = useState<LogoColorId>(loadLogoColor);
+  const [followLogo, setFollowLogo] = useState<boolean>(loadFollowLogo);
+  const pickLogoColor = useCallback(
+    (id: LogoColorId) => {
+      setLogoColor(id);
+      saveLogoColor(id);
+      if (followLogo) setThemeChoice(brandThemeId(id) as ThemeChoice);
+    },
+    [followLogo],
+  );
+  const pickTheme = useCallback(
+    (id: ThemeChoice) => {
+      setThemeChoice(id);
+      if (followLogo && id !== brandThemeId(logoColor)) {
+        setFollowLogo(false);
+        saveFollowLogo(false);
+      }
+    },
+    [followLogo, logoColor],
+  );
+  const toggleFollowLogo = useCallback(
+    (on: boolean) => {
+      setFollowLogo(on);
+      saveFollowLogo(on);
+      if (on) setThemeChoice(brandThemeId(logoColor) as ThemeChoice);
+    },
+    [logoColor],
+  );
+  useEffect(() => {
+    applyFavicon(logoColor);
+  }, [logoColor]);
   const [themePop, setThemePop] = useState<{ x: number; y: number } | null>(null);
   const [footMore, setFootMore] = useState<{ x: number; y: number } | null>(null);
   /* 侧栏改造：底部「新建」分体钮的菜单 + 收藏区折叠（持久化） */
   const [newMenu, setNewMenu] = useState<{ x: number; y: number } | null>(null);
   const [favOpen, setFavOpen] = useState(
-    () => localStorage.getItem("xx-fav-open") !== "0",
+    () => localStorage.getItem("migu-fav-open") !== "0",
   );
   const toggleFavOpen = () => {
     setFavOpen((v) => {
-      localStorage.setItem("xx-fav-open", v ? "0" : "1");
+      localStorage.setItem("migu-fav-open", v ? "0" : "1");
       return !v;
     });
   };
   const [coverPop, setCoverPop] = useState<{ x: number; y: number } | null>(null);
   const [propsOpen, setPropsOpen] = useState(
-    () => localStorage.getItem("xx-props-open") !== "0",
+    () => localStorage.getItem("migu-props-open") !== "0",
   );
   const [tagDraft, setTagDraft] = useState("");
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
@@ -485,11 +549,11 @@ function MainApp() {
   const [commentFocusSignal, setCommentFocusSignal] = useState(0);
   const [focusThreadId, setFocusThreadId] = useState<string | null>(null);
   const [authorName, setAuthorNameState] = useState(
-    () => localStorage.getItem("xx-author-name") || "我",
+    () => localStorage.getItem("migu-author-name") || "我",
   );
   const setAuthorName = (name: string) => {
     setAuthorNameState(name);
-    localStorage.setItem("xx-author-name", name);
+    localStorage.setItem("migu-author-name", name);
   };
   const selectedIdRef = useRef<string | null>(null);
   const unresolvedComments = commentThreads.filter((t) => !t.resolved).length;
@@ -543,8 +607,8 @@ function MainApp() {
           : null,
       );
     };
-    window.addEventListener("xx-index-progress", onProgress);
-    return () => window.removeEventListener("xx-index-progress", onProgress);
+    window.addEventListener("migu-index-progress", onProgress);
+    return () => window.removeEventListener("migu-index-progress", onProgress);
   }, []);
   const [resolvedCover, setResolvedCover] = useState<string | null>(null);
   const [userTemplates, setUserTemplates] = useState<PageTemplate[]>([]);
@@ -565,7 +629,7 @@ function MainApp() {
       else document.documentElement.dataset.theme = resolved;
     };
     apply();
-    localStorage.setItem("xx-theme", themeChoice);
+    localStorage.setItem("migu-theme", themeChoice);
     if (themeChoice !== "system") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     mq.addEventListener("change", apply);
@@ -574,7 +638,7 @@ function MainApp() {
   const [topMenu, setTopMenu] = useState<{ x: number; y: number } | null>(null);
   const [favorites, setFavorites] = useState<Set<string>>(() => {
     try {
-      return new Set(JSON.parse(localStorage.getItem("xx-favorites") ?? "[]") as string[]);
+      return new Set(JSON.parse(localStorage.getItem("migu-favorites") ?? "[]") as string[]);
     } catch {
       return new Set();
     }
@@ -712,7 +776,7 @@ function MainApp() {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
-      localStorage.setItem("xx-favorites", JSON.stringify([...next]));
+      localStorage.setItem("migu-favorites", JSON.stringify([...next]));
       return next;
     });
   };
@@ -855,7 +919,7 @@ function MainApp() {
    *  挂载目标段再滚动；无人接管才走 DOM 直查/报已删除。 */
   const locateBlock = (blockId: string) => {
     const detail: { blockId: string; handled?: boolean } = { blockId };
-    window.dispatchEvent(new CustomEvent("xx-locate-block", { detail }));
+    window.dispatchEvent(new CustomEvent("migu-locate-block", { detail }));
     if (detail.handled) return;
     const el = document.querySelector<HTMLElement>(`[data-id="${blockId}"]`);
     if (!el) {
@@ -863,8 +927,8 @@ function MainApp() {
       return;
     }
     el.scrollIntoView({ behavior: "smooth", block: "center" });
-    el.classList.add("xx-block-flash");
-    window.setTimeout(() => el.classList.remove("xx-block-flash"), 1800);
+    el.classList.add("mg-block-flash");
+    window.setTimeout(() => el.classList.remove("mg-block-flash"), 1800);
   };
   /** 当前文档块 id 集合 + 各块未解决线程数（孤立判定/块标记）。 */
   const liveBlockIds = useMemo(() => {
@@ -915,14 +979,14 @@ function MainApp() {
   }, []);
 
   /* M3a 移动键盘：visualViewport 算键盘高度，工具栏/底栏随之上移
-     （--xx-kb-offset），真机软键盘不遮工具栏；桌面恒 0。 */
+     （--mg-kb-offset），真机软键盘不遮工具栏；桌面恒 0。 */
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
     const apply = () => {
       const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
       document.documentElement.style.setProperty(
-        "--xx-kb-offset",
+        "--mg-kb-offset",
         `${kb > 60 ? kb : 0}px`,
       );
     };
@@ -932,7 +996,7 @@ function MainApp() {
     return () => {
       vv.removeEventListener("resize", apply);
       vv.removeEventListener("scroll", apply);
-      document.documentElement.style.removeProperty("--xx-kb-offset");
+      document.documentElement.style.removeProperty("--mg-kb-offset");
     };
   }, []);
 
@@ -1014,10 +1078,15 @@ function MainApp() {
       await storage.init();
       let ws = await storage.getWorkspace();
       // 首次使用（桌面、尚无工作区、未选过数据位置）：先让用户选
-      // 数据存放目录再建工作区；老用户已有数据则静默标记不打扰。
+      // 数据存放目录再建工作区；检测到旧版数据时同一弹窗提供一键
+      // 导入（选过位置但还没建工作区也弹，不静默丢旧数据）。
       if (isTauri() && !linkedStorage) {
         const loc = await getDataLocation().catch(() => null);
-        if (loc && !loc.chosen && !loc.mobile) {
+        if (
+          loc &&
+          !loc.mobile &&
+          (!loc.chosen || (loc.legacyImportAvailable && !ws))
+        ) {
           if (ws) {
             void confirmDefaultDataLocation().catch(() => {});
           } else {
@@ -1764,7 +1833,7 @@ function MainApp() {
     });
     // 日记页若已打开，通知编辑器整页替换（CRDT 操作，联机同步）
     window.dispatchEvent(
-      new CustomEvent("xx-restore-doc", {
+      new CustomEvent("migu-restore-doc", {
         detail: { pageId: diary.id, content: blocks },
       }),
     );
@@ -1882,7 +1951,7 @@ function MainApp() {
     await storage.createVersion(selected.id); // 恢复前自动备份当前
     if (linkedStorage) {
       window.dispatchEvent(
-        new CustomEvent("xx-restore-doc", {
+        new CustomEvent("migu-restore-doc", {
           detail: { pageId: selected.id, content: version.content },
         }),
       );
@@ -2097,9 +2166,9 @@ function MainApp() {
             }
             onClick={() => setConnectOpen(true)}
           >
-            <img src="/icon-512.png" alt="狌狌" />
+            <img src={logoColorOf(logoColor).logo} alt="迷谷" />
             <span className="workspace-text">
-              <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
+              <span className="workspace-name">{workspace?.name ?? "迷谷"}</span>
               {/* 同步状态并入工作区头第二行（原侧栏底部状态行取消，信息不丢） */}
               <span
                 className={
@@ -2732,7 +2801,7 @@ function MainApp() {
                   aria-expanded={propsOpen}
                   onClick={() => {
                     setPropsOpen((v) => {
-                      localStorage.setItem("xx-props-open", v ? "0" : "1");
+                      localStorage.setItem("migu-props-open", v ? "0" : "1");
                       return !v;
                     });
                   }}
@@ -2982,9 +3051,12 @@ function MainApp() {
           </div>
         ) : (
           <div className="empty-state">
-            {/* 吉祥物主图去底版，源图 brand/mascot-final-main.webp */}
-            <img src="/mascot-main.png" alt="狌狌吉祥物：奶白围巾猿" />
-            <h2>记往事，通往来</h2>
+            {/* 吉祥物围巾色随 Logo 配色切换 */}
+            <img
+              src={logoColorOf(logoColor).mascot}
+              alt="迷谷吉祥物：提灯叶精灵"
+            />
+            <h2>佩之不迷</h2>
             <p>
               这是你的本地知识库：不注册、不联网，装上就能写。
               <br />
@@ -3170,7 +3242,7 @@ function MainApp() {
                         blockId: h.id,
                       };
                       window.dispatchEvent(
-                        new CustomEvent("xx-locate-block", { detail }),
+                        new CustomEvent("migu-locate-block", { detail }),
                       );
                       if (!detail.handled) {
                         document
@@ -3361,7 +3433,8 @@ function MainApp() {
       )}
       {isMobile && mobileMeOpen && (
         <MobileMeSheet
-          workspaceName={workspace?.name ?? "狌狌"}
+          logoSrc={logoColorOf(logoColor).logo}
+          workspaceName={workspace?.name ?? "迷谷"}
           syncLabel={
             !serverSession
               ? "本地工作区 · 数据只在这台设备"
@@ -3582,7 +3655,7 @@ function MainApp() {
               key={t.id}
               className="theme-option"
               onClick={() => {
-                setThemeChoice(t.id);
+                pickTheme(t.id);
                 setThemePop(null);
               }}
             >
@@ -3817,7 +3890,11 @@ function MainApp() {
           workspaceId={workspace.id}
           initialTab={settingsInitialTab}
           themeChoice={themeChoice}
-          onThemeChoice={(id) => setThemeChoice(id as ThemeChoice)}
+          onThemeChoice={(id) => pickTheme(id as ThemeChoice)}
+          logoColor={logoColor}
+          onLogoColor={pickLogoColor}
+          followLogo={followLogo}
+          onFollowLogo={toggleFollowLogo}
           pageCount={alivePages.length}
           trashCount={trashPages.length}
           onClose={() => setSettingsOpen(false)}

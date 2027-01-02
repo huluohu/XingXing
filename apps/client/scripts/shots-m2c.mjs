@@ -13,7 +13,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const shots = path.join(root, "docs/m0-screenshots");
 const PORT = 33214;
 const BASE = `http://127.0.0.1:${PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-m2c-shot-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-m2c-shot-"));
 const server = spawn("node", ["apps/server/dist/index.js"], {
   cwd: root,
   env: {
@@ -53,7 +53,7 @@ try {
   const page = (await api("POST", `/api/workspaces/${ws}/pages`, token, { title: "产品思考" })).data.page;
   await api("PUT", `/api/pages/${page.id}/doc`, token, {
     content: [
-      block("b1", "heading", "为什么做狌狌", { level: 1 }),
+      block("b1", "heading", "为什么做迷谷", { level: 1 }),
       block("b2", "paragraph", "本地优先、数据主权、中文体验——单机完整，联机是同一工作区的另一种状态。"),
       block("b3", "quote", "记往事，通往来。"),
       block("b4", "checkListItem", "页面级权限与公开分享", { checked: true }),
@@ -69,7 +69,7 @@ try {
   const pg = await ctx.newPage();
   await pg.goto(BASE);
   await pg.evaluate((session) => {
-    localStorage.setItem("xx-server-session", JSON.stringify(session));
+    localStorage.setItem("migu-server-session", JSON.stringify(session));
   }, {
     baseUrl: BASE, email: "owner@test.dev",
     accessToken: token, refreshToken: reg.data.tokens.refreshToken, workspaceId: ws,

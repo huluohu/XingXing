@@ -30,7 +30,7 @@ const blk = (type, text) => ({
   content: [{ type: "text", text, styles: {} }], children: [],
 });
 const TREE = [
-  ["狌狌一期产品规格", "🦉", []],
+  ["迷谷一期产品规格", "🦉", []],
   ["产品思考", "💡", [
     ["竞品观察", null, [["Notion 拆解", null, []], ["思源笔记拆解", null, []]]],
     ["定价策略", null, []],
@@ -48,7 +48,7 @@ const TREE = [
   ["一个非常非常长的页面标题用来验证侧栏截断省略号是否正常工作不会撑破布局", "✏️", []],
   ["会议纪要", null, []], ["灵感收集箱", "🌱", []], ["财务记录", null, []], ["健康档案", null, []],
 ];
-const FAVORITES = ["狌狌一期产品规格", "产品思考", "读书笔记", "个人主页"];
+const FAVORITES = ["迷谷一期产品规格", "产品思考", "读书笔记", "个人主页"];
 function buildSeed() {
   const pages = [], docs = [], now = Date.now();
   let tick = 0;
@@ -128,7 +128,7 @@ try {
   const seed = buildSeed();
   await page.evaluate(async (seed) => {
     const db = await new Promise((res, rej) => {
-      const req = indexedDB.open("xingxing");
+      const req = indexedDB.open("migu");
       req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error);
     });
     const ws = await new Promise((res, rej) => {
@@ -141,7 +141,7 @@ try {
       for (const d of seed.docs) tx.objectStore("docs").put(d);
       tx.oncomplete = res; tx.onerror = () => rej(tx.error);
     });
-    localStorage.setItem("xx-favorites", JSON.stringify(seed.favIds));
+    localStorage.setItem("migu-favorites", JSON.stringify(seed.favIds));
   }, seed);
   await page.reload({ waitUntil: "load" });
   await page.waitForSelector(".page-title");

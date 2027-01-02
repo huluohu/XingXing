@@ -12,7 +12,7 @@
 // DNS 全记录校验（任一解析到内网/回环/链路本地/保留段即拒绝）、重定向逐跳复检、
 // 超时、响应大小上限、content-type 校验。残余风险：校验与连接之间 DNS 重绑定
 // TOCTOU（fetch 不暴露对端 IP 无法钉扎；经代理部署时解析在代理侧），见
-// docs/clipper-wechat.md 安全说明。XX_CLIP_TEST_ORIGIN 仅供验收脚本放行本地
+// docs/clipper-wechat.md 安全说明。MIGU_CLIP_TEST_ORIGIN 仅供验收脚本放行本地
 // 测试文章源（精确 origin 匹配），生产环境禁止设置。
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -55,7 +55,7 @@ export interface ExtractedClip {
 
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
-  "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 XingxingClipper/0.1";
+  "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MiguClipper/0.1";
 const HTML_MAX = 5 * 1024 * 1024;
 const IMAGE_MAX = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 5;

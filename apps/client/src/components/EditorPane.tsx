@@ -261,8 +261,8 @@ function EditorPaneInner({
         detail.content as PartialBlock[],
       );
     };
-    window.addEventListener("xx-restore-doc", onRestore);
-    return () => window.removeEventListener("xx-restore-doc", onRestore);
+    window.addEventListener("migu-restore-doc", onRestore);
+    return () => window.removeEventListener("migu-restore-doc", onRestore);
   }, [editor, pageId, disableRestoreEvent]);
   const first = useRef(true);
   /* updateBlock 只改 props 时 BlockNoteView onChange 不触发（实测语言切换不落库），
@@ -271,8 +271,8 @@ function EditorPaneInner({
   onChangeRef.current = onChange;
   useEffect(() => {
     const notify = () => window.setTimeout(() => onChangeRef.current(editor.document), 80);
-    window.addEventListener("xx-doc-changed", notify);
-    return () => window.removeEventListener("xx-doc-changed", notify);
+    window.addEventListener("migu-doc-changed", notify);
+    return () => window.removeEventListener("migu-doc-changed", notify);
   }, [editor]);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -281,7 +281,7 @@ function EditorPaneInner({
     if (!onEditorReady) return;
     const composing = () =>
       wrapRef.current?.querySelector("[contenteditable='true']")?.getAttribute(
-        "data-xx-composing",
+        "data-mg-composing",
       ) === "1";
     const api: MobileEditorApi = {
       focus: () => editor.focus(),
@@ -335,8 +335,8 @@ function EditorPaneInner({
     if (!wrap) return;
     const editable = () =>
       wrap.querySelector<HTMLElement>("[contenteditable='true']");
-    const onStart = () => editable()?.setAttribute("data-xx-composing", "1");
-    const onEnd = () => editable()?.removeAttribute("data-xx-composing");
+    const onStart = () => editable()?.setAttribute("data-mg-composing", "1");
+    const onEnd = () => editable()?.removeAttribute("data-mg-composing");
     wrap.addEventListener("compositionstart", onStart);
     wrap.addEventListener("compositionend", onEnd);
     return () => {
@@ -371,24 +371,24 @@ function EditorPaneInner({
       if (!raw?.startsWith("attachment:")) return;
       const id = raw.slice("attachment:".length);
       if (!/^[0-9a-fA-F-]{36,64}$/.test(id)) return;
-      if (el.dataset.xxAttPending === id) return;
-      el.dataset.xxAttPending = id;
-      el.dataset.xxAtt = id;
+      if (el.dataset.mgAttPending === id) return;
+      el.dataset.mgAttPending = id;
+      el.dataset.mgAtt = id;
       void resolve(id).then((url) => {
-        delete el.dataset.xxAttPending;
+        delete el.dataset.mgAttPending;
         if (cancelled || !url || !el.isConnected) return;
         if (el.getAttribute(attr)?.startsWith("attachment:")) {
           el.setAttribute(attr, url);
         }
       });
-      if (el instanceof HTMLImageElement && !el.dataset.xxAttFallback) {
-        el.dataset.xxAttFallback = "1";
+      if (el instanceof HTMLImageElement && !el.dataset.mgAttFallback) {
+        el.dataset.mgAttFallback = "1";
         el.addEventListener("error", () => {
-          const attId = el.dataset.xxAtt;
+          const attId = el.dataset.mgAtt;
           // attachment: 占位 src 本身会触发 error，那不是外链失败
           if (!/^https?:\/\//.test(el.getAttribute("src") ?? "")) return;
-          if (!attId || el.dataset.xxAttLocalTried) return;
-          el.dataset.xxAttLocalTried = "1";
+          if (!attId || el.dataset.mgAttLocalTried) return;
+          el.dataset.mgAttLocalTried = "1";
           void resolveLocalRef.current?.(attId).then((url) => {
             if (url && el.isConnected) el.setAttribute("src", url);
           });
@@ -494,7 +494,7 @@ function EditorPaneInner({
       "csharp", "go", "rust", "sql", "bash", "json", "yaml", "html",
       "css", "markdown", "php", "ruby", "swift", "kotlin",
     ];
-    let lineNumbers = localStorage.getItem("xx-code-line-numbers") === "1";
+    let lineNumbers = localStorage.getItem("migu-code-line-numbers") === "1";
     type Hljs = {
       highlight: (code: string, opts: { language: string }) => { value: string };
       getLanguage: (name: string) => unknown;
@@ -595,8 +595,8 @@ function EditorPaneInner({
           }
           hlPre.scrollLeft = content.scrollLeft;
           gutter.scrollTop = content.scrollTop;
-          if (!content.dataset.xxScrollBound) {
-            content.dataset.xxScrollBound = "1";
+          if (!content.dataset.mgScrollBound) {
+            content.dataset.mgScrollBound = "1";
             content.addEventListener("scroll", schedule, { passive: true });
           }
           /* ---- 控件层：语言选择 / 行号 / 复制 ---- */
@@ -631,7 +631,7 @@ function EditorPaneInner({
             lnBtn.title = "显示/隐藏行号";
             lnBtn.addEventListener("click", () => {
               lineNumbers = !lineNumbers;
-              localStorage.setItem("xx-code-line-numbers", lineNumbers ? "1" : "0");
+              localStorage.setItem("migu-code-line-numbers", lineNumbers ? "1" : "0");
               schedule();
             });
             const btn = document.createElement("button");
@@ -1311,7 +1311,7 @@ const SegmentEditor = memo(
     return (
       <div
         ref={divRef}
-        className="xx-segment"
+        className="mg-segment"
         data-segment={p.segmentKey}
         onFocusCapture={() => p.onActivate(p.segmentKey)}
         onPointerDownCapture={() => p.onActivate(p.segmentKey)}
@@ -1527,7 +1527,7 @@ function SegmentedEditor(props: Props) {
     [],
   );
 
-  /* 版本恢复/日记追加（非联机路径的 xx-restore-doc）：整页重切段，
+  /* 版本恢复/日记追加（非联机路径的 mg-restore-doc）：整页重切段，
      epoch 递增强制段实例重建，缓存全清，外发合并稿保存。 */
   useEffect(() => {
     const onRestore = (e: Event) => {
@@ -1548,8 +1548,8 @@ function SegmentedEditor(props: Props) {
       emitHeadings();
       propsRef.current.onChange(mergeSegments(segmentsRef.current));
     };
-    window.addEventListener("xx-restore-doc", onRestore);
-    return () => window.removeEventListener("xx-restore-doc", onRestore);
+    window.addEventListener("migu-restore-doc", onRestore);
+    return () => window.removeEventListener("migu-restore-doc", onRestore);
   }, [emitHeadings]);
 
   /* 块定位（大纲/评论引用）：目标段未挂载时先设为光标段常驻挂载，
@@ -1583,16 +1583,16 @@ function SegmentedEditor(props: Props) {
         );
         if (el) {
           el.scrollIntoView({ behavior: "smooth", block: "center" });
-          el.classList.add("xx-block-flash");
-          window.setTimeout(() => el.classList.remove("xx-block-flash"), 1800);
+          el.classList.add("mg-block-flash");
+          window.setTimeout(() => el.classList.remove("mg-block-flash"), 1800);
           return;
         }
         if (++tries < 20) window.setTimeout(seek, 50);
       };
       window.setTimeout(seek, 30);
     };
-    window.addEventListener("xx-locate-block", onLocate);
-    return () => window.removeEventListener("xx-locate-block", onLocate);
+    window.addEventListener("migu-locate-block", onLocate);
+    return () => window.removeEventListener("migu-locate-block", onLocate);
   }, [heightOf]);
 
   /* 跨段降级明示：选择跨段时复制/剪切会拿到不完整内容（段外是
@@ -1752,7 +1752,7 @@ function SegmentedEditor(props: Props) {
   return (
     <>
       {!bannerDismissed && (
-        <div className="xx-large-banner" data-testid="large-page-banner">
+        <div className="mg-large-banner" data-testid="large-page-banner">
           <span>
             大页模式：选择、拖拽、撤销以段为界。
           </span>
@@ -1766,12 +1766,12 @@ function SegmentedEditor(props: Props) {
         </div>
       )}
       {notice && (
-        <div className="xx-large-notice" role="status" data-testid="large-page-notice">
+        <div className="mg-large-notice" role="status" data-testid="large-page-notice">
           {notice}
         </div>
       )}
       <div
-        className="xx-large-page"
+        className="migu-large-page"
         data-testid="large-page-editor"
         data-segment-count={segments.length}
         data-mounted-segments={mountedCount}
@@ -1809,7 +1809,7 @@ function SegmentedEditor(props: Props) {
           ) : (
             <div
               key={`${epoch}-${segment.key}`}
-              className="xx-segment-placeholder"
+              className="mg-segment-placeholder"
               data-segment-placeholder={segment.key}
               style={{ height: heights[i] }}
               aria-hidden="true"
@@ -1832,7 +1832,7 @@ export default function EditorPane(props: Props) {
       ) : (
         <>
           {large && props.collab && (
-            <div className="xx-large-banner" data-testid="large-page-collab-banner">
+            <div className="mg-large-banner" data-testid="large-page-collab-banner">
               <span>
                 联机大页打开与滚动可能较慢。
               </span>

@@ -1,6 +1,6 @@
 // 块 ↔ Markdown（服务端 MCP 用）。
 // 与客户端 apps/client/src/io/markdown.ts 同一套块模型与子集规则；
-// 服务端不引 @xingxing/core 运行时代码（core 以 TS 源码发布，dist 无法直引），
+// 服务端不引 @migu/core 运行时代码（core 以 TS 源码发布，dist 无法直引），
 // 故此处保留一份服务端实现，规则变更时两边同步。
 import { randomUUID } from "node:crypto";
 

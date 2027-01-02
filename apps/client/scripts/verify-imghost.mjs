@@ -29,7 +29,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const shots = path.join(root, "docs/m0-screenshots");
 const BASE = "http://127.0.0.1:4173";
 
-const BUCKET = "xx-test";
+const BUCKET = "migu-test";
 const ACCESS = "test-access-key";
 const SECRET = "test-secret-key-do-not-upload";
 const REGION = "us-east-1";
@@ -327,7 +327,7 @@ try {
   await page.waitForSelector(".empty-state img");
 
   const seed = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const mk = async (title, visibility) => {
       const p = await storage.createPage({
@@ -376,7 +376,7 @@ try {
   check("S3 测试连接真实上传/核对/删除", true);
   check(
     "S3 测试对象已清理",
-    ![...s3Objects.keys()].some((k) => k.includes("xingxing-test")),
+    ![...s3Objects.keys()].some((k) => k.includes("migu-test")),
   );
   await page.click("[data-testid='imghost-save']");
   await page.waitForSelector("[data-testid='imghost-card-s3']");
@@ -407,13 +407,13 @@ try {
         bytes.set(PNG);
         bytes.fill(fill, PNG.length);
         const file = new Blob([bytes], { type: "image/png" });
-        return window.__xxImgHost.upload(wsId, file, visibility);
+        return window.__mgImgHost.upload(wsId, file, visibility);
       },
       { fill, visibility, wsId: seed.wsId },
     );
   const recordOf = (id) =>
     page.evaluate(
-      async (id) => window.__xxImgHost.store.getAttachmentRecord(id),
+      async (id) => window.__mgImgHost.store.getAttachmentRecord(id),
       id,
     );
 
@@ -438,7 +438,7 @@ try {
     up1again.id === up1.id && putsAfter === putsBefore,
   );
   const displayUrl = await page.evaluate(
-    async (id) => window.__xxImgHost.resolveDisplayUrl(id),
+    async (id) => window.__mgImgHost.resolveDisplayUrl(id),
     up1.id,
   );
   check(
@@ -455,7 +455,7 @@ try {
   /* 正文 attachment:<id> 渲染 */
   await page.evaluate(
     async ({ pageId, ref }) => {
-      const storage = window.__xxStorage;
+      const storage = window.__mgStorage;
       await storage.savePageDoc({
         pageId,
         content: [
@@ -493,7 +493,7 @@ try {
     editorImgSrc.slice(0, 60),
   );
   const docAfterRender = await page.evaluate(async (pageId) => {
-    const doc = await window.__xxStorage.getPageDoc(pageId);
+    const doc = await window.__mgStorage.getPageDoc(pageId);
     return JSON.stringify(doc.content);
   }, seed.normalId);
   check(
@@ -503,14 +503,14 @@ try {
   await page.screenshot({ path: path.join(shots, "imghost-editor.png") });
 
   /* 清缓存后离线不可看、回源可读 */
-  const cleared = await page.evaluate(async () => window.__xxImgHost.clearCache());
+  const cleared = await page.evaluate(async () => window.__mgImgHost.clearCache());
   const recAfterClear = await recordOf(up1.id);
   check(
     "清本地缓存副本",
     cleared.count >= 1 && recAfterClear.hasLocalBytes === false,
   );
   const bytesBack = await page.evaluate(async (id) => {
-    const buf = await window.__xxImgHost.getBytes(id);
+    const buf = await window.__mgImgHost.getBytes(id);
     return buf ? buf.byteLength : 0;
   }, up1.id);
   check("清缓存后可回源 S3 取字节并回填", bytesBack > 1000);
@@ -527,7 +527,7 @@ try {
       recFail.hasLocalBytes === true,
   );
   failS3Put = false;
-  const retry = await page.evaluate(async () => window.__xxImgHost.retryPending());
+  const retry = await page.evaluate(async () => window.__mgImgHost.retryPending());
   const recRetried = await recordOf(upFail.id);
   check(
     "待同步重试补传成功",
@@ -568,7 +568,7 @@ try {
     recLsky.externalUrl,
   );
   const lskyDisplay = await page.evaluate(
-    async (id) => window.__xxImgHost.resolveDisplayUrl(id),
+    async (id) => window.__mgImgHost.resolveDisplayUrl(id),
     upLsky.id,
   );
   check("外链读取原样输出 URL", lskyDisplay === recLsky.externalUrl);
@@ -591,7 +591,7 @@ try {
   const upLskyFail = await upload(55, "workspace");
   check("兰空失败回退本地待同步", upLskyFail.pending === true);
   failLsky = false;
-  await page.evaluate(async () => window.__xxImgHost.retryPending());
+  await page.evaluate(async () => window.__mgImgHost.retryPending());
   check(
     "兰空待同步补传后变 external",
     (await recordOf(upLskyFail.id)).backend === "external",
@@ -600,7 +600,7 @@ try {
   /* ---------- 自定义接口 ---------- */
   await page.evaluate(
     ({ mock, key }) => {
-      const settings = JSON.parse(localStorage.getItem("xx-imghost-config"));
+      const settings = JSON.parse(localStorage.getItem("migu-imghost-config"));
       settings.profiles.push({
         id: "custom-test-profile",
         name: "测试自定义",
@@ -617,7 +617,7 @@ try {
       });
       const wsId = Object.keys(settings.defaultByWorkspace)[0];
       settings.defaultByWorkspace[wsId] = "custom-test-profile";
-      localStorage.setItem("xx-imghost-config", JSON.stringify(settings));
+      localStorage.setItem("migu-imghost-config", JSON.stringify(settings));
     },
     { mock: MOCK, key: CUSTOM_KEY },
   );
@@ -632,16 +632,16 @@ try {
 
   /* ---------- PicGo 本地服务（三期） ---------- */
   const availability = await page.evaluate(() => ({
-    desktop: window.__xxImgHost.picgoAvailability({
+    desktop: window.__mgImgHost.picgoAvailability({
       tauri: true, hostname: "tauri.localhost", userAgent: "Mozilla/5.0",
     }),
-    loopback: window.__xxImgHost.picgoAvailability({
+    loopback: window.__mgImgHost.picgoAvailability({
       tauri: false, hostname: "127.0.0.1", userAgent: "Mozilla/5.0",
     }),
-    webLinked: window.__xxImgHost.picgoAvailability({
+    webLinked: window.__mgImgHost.picgoAvailability({
       tauri: false, hostname: "notes.example.com", userAgent: "Mozilla/5.0",
     }),
-    mobile: window.__xxImgHost.picgoAvailability({
+    mobile: window.__mgImgHost.picgoAvailability({
       tauri: true, hostname: "tauri.localhost", userAgent: "Mozilla/5.0 (iPhone)",
     }),
   }));
@@ -683,9 +683,9 @@ try {
     picgoTestText.trim().slice(0, 60),
   );
   const picgoDown = await page.evaluate(async () => {
-    const settings = window.__xxImgHost.loadSettings();
+    const settings = window.__mgImgHost.loadSettings();
     const base = settings.profiles[0];
-    return window.__xxImgHost.testConnection({
+    return window.__mgImgHost.testConnection({
       ...base,
       id: "picgo-down",
       kind: "picgo",
@@ -724,7 +724,7 @@ try {
     recPicgo.externalUrl,
   );
   const picgoDisplay = await page.evaluate(
-    async (id) => window.__xxImgHost.resolveDisplayUrl(id),
+    async (id) => window.__mgImgHost.resolveDisplayUrl(id),
     upPicgo.id,
   );
   check("PicGo 外链读取原样输出 URL", picgoDisplay === recPicgo.externalUrl);
@@ -738,7 +738,7 @@ try {
     const file = new Blob([new Uint8Array(512).fill(7)], {
       type: "application/pdf",
     });
-    return window.__xxImgHost.upload(wsId, file, "workspace");
+    return window.__mgImgHost.upload(wsId, file, "workspace");
   }, seed.wsId);
   check(
     "非图片不走 PicGo 外链（分流本地）",
@@ -758,7 +758,7 @@ try {
     recPicgoFail.lastError ?? "",
   );
   failPicgo = false;
-  await page.evaluate(async () => window.__xxImgHost.retryPending());
+  await page.evaluate(async () => window.__mgImgHost.retryPending());
   check(
     "PicGo 待同步补传后变 external",
     (await recordOf(upPicgoFail.id)).backend === "external",
@@ -767,7 +767,7 @@ try {
   /* 把外链图放进正文，供导出验证 */
   await page.evaluate(
     async ({ pageId, refs }) => {
-      const storage = window.__xxStorage;
+      const storage = window.__mgStorage;
       await storage.savePageDoc({
         pageId,
         content: refs.map((ref, i) => ({
@@ -805,7 +805,7 @@ try {
     return parts.join("\n");
   };
   const expDefault = await page.evaluate(
-    async () => window.__xxImgHost.exportWorkspace(false),
+    async () => window.__mgImgHost.exportWorkspace(false),
   );
   const zipText = unzipText(expDefault.zipBase64);
   check(
@@ -817,7 +817,7 @@ try {
     `packaged=${expDefault.attachmentsPackaged}`,
   );
   const expKeep = await page.evaluate(
-    async () => window.__xxImgHost.exportWorkspace(true),
+    async () => window.__mgImgHost.exportWorkspace(true),
   );
   const zipKeepText = unzipText(expKeep.zipBase64);
   check(
@@ -827,10 +827,10 @@ try {
       zipKeepText.includes("/picgo/img/"),
   );
   // 外链失效 + 清本地副本 → 打包失败逐项报告
-  await page.evaluate(async () => window.__xxImgHost.clearCache());
+  await page.evaluate(async () => window.__mgImgHost.clearCache());
   externalGone = true;
   const expFail = await page.evaluate(
-    async () => window.__xxImgHost.exportWorkspace(false),
+    async () => window.__mgImgHost.exportWorkspace(false),
   );
   externalGone = false;
   check(
@@ -842,7 +842,7 @@ try {
 
   /* ---------- 迁移：本地↔图床 / 旧内嵌图 / 失败续跑 ---------- */
   // 先迁回本地（外链/S3 记录全回 local，图床原件不删）
-  const migLocal = await page.evaluate(async () => window.__xxImgHost.migrate(null));
+  const migLocal = await page.evaluate(async () => window.__mgImgHost.migrate(null));
   const recLocal = await recordOf(upLsky.id);
   check(
     "迁移回本地（哈希校验后切换）",
@@ -857,7 +857,7 @@ try {
   const inlinePng = pngOf(77).toString("base64");
   await page.evaluate(
     async ({ pageId, dataUrl }) => {
-      const storage = window.__xxStorage;
+      const storage = window.__mgStorage;
       const doc = await storage.getPageDoc(pageId);
       doc.content.push({
         id: "inline1",
@@ -879,12 +879,12 @@ try {
     },
   );
   const lskyProfileId = await page.evaluate(() => {
-    const settings = JSON.parse(localStorage.getItem("xx-imghost-config"));
+    const settings = JSON.parse(localStorage.getItem("migu-imghost-config"));
     return settings.profiles.find((p) => p.kind === "lsky").id;
   });
   failLsky = true;
   const migFail = await page.evaluate(
-    async (id) => window.__xxImgHost.migrate(id),
+    async (id) => window.__mgImgHost.migrate(id),
     lskyProfileId,
   );
   check(
@@ -895,11 +895,11 @@ try {
   );
   failLsky = false;
   const migLsky = await page.evaluate(
-    async (id) => window.__xxImgHost.migrate(id),
+    async (id) => window.__mgImgHost.migrate(id),
     lskyProfileId,
   );
   const docAfterMig = await page.evaluate(async (pageId) => {
-    const doc = await window.__xxStorage.getPageDoc(pageId);
+    const doc = await window.__mgStorage.getPageDoc(pageId);
     return JSON.stringify(doc.content);
   }, seed.normalId);
   check(
@@ -913,7 +913,7 @@ try {
   // 私有页引用图不迁外链
   await page.evaluate(
     async ({ pageId, ref }) => {
-      const storage = window.__xxStorage;
+      const storage = window.__mgStorage;
       await storage.savePageDoc({
         pageId,
         content: [
@@ -931,9 +931,9 @@ try {
     },
     { pageId: seed.privateId, ref: upPrivate.ref },
   );
-  await page.evaluate(async () => window.__xxImgHost.migrate(null));
+  await page.evaluate(async () => window.__mgImgHost.migrate(null));
   await page.evaluate(
-    async (id) => window.__xxImgHost.migrate(id),
+    async (id) => window.__mgImgHost.migrate(id),
     lskyProfileId,
   );
   check(
@@ -943,11 +943,11 @@ try {
 
   /* 迁移往 PicGo：沿 external 路径，私有页引用图仍不走外链 */
   const picgoProfileId = await page.evaluate(() => {
-    const settings = JSON.parse(localStorage.getItem("xx-imghost-config"));
+    const settings = JSON.parse(localStorage.getItem("migu-imghost-config"));
     return settings.profiles.find((p) => p.kind === "picgo").id;
   });
   const migPicgo = await page.evaluate(
-    async (id) => window.__xxImgHost.migrate(id),
+    async (id) => window.__mgImgHost.migrate(id),
     picgoProfileId,
   );
   const recMigPicgo = await recordOf(upLsky.id);
@@ -963,7 +963,7 @@ try {
 
   /* ---------- 凭据不上传断言 ---------- */
   const bindPayload = await page.evaluate(async () => {
-    const payload = await window.__xxImgHost.collectBindPayload();
+    const payload = await window.__mgImgHost.collectBindPayload();
     return JSON.stringify(payload);
   });
   check(
@@ -979,7 +979,7 @@ try {
         r.includes(SECRET) || r.includes(LSKY_TOKEN) || r.includes(CUSTOM_KEY),
     ),
   );
-  const stats = await page.evaluate(async () => window.__xxImgHost.stats());
+  const stats = await page.evaluate(async () => window.__mgImgHost.stats());
   check(
     "附件分布统计",
     stats.backends.external.count >= 1 && stats.pending.count === 0,

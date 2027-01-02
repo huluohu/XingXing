@@ -2,7 +2,7 @@
 //
 // 一条命令：
 //   node apps/server/dist/migrate-to-pg.js \
-//     --to postgres://user:pass@host:5432/xingxing \
+//     --to postgres://user:pass@host:5432/migu \
 //     [--from-pglite ./data/pglite] [--attachments ./data/attachments]
 //     [--backup-dir ./data/backup-<时间>] [--force]
 //     [--allow-missing-attachments]
@@ -24,8 +24,8 @@
 // 迁移期间请先停服（源库单写者，工具不做在线双写）。
 //
 // 测试钩子（verify-perf3 故障注入用，生产勿设）：
-//   XINGXING_MIGRATE_FAIL_AFTER=<table>   复制该表后抛错
-//   XINGXING_MIGRATE_SLEEP_AFTER=<table>:<ms> 复制该表后停留（模拟中断）
+//   MIGU_MIGRATE_FAIL_AFTER=<table>   复制该表后抛错
+//   MIGU_MIGRATE_SLEEP_AFTER=<table>:<ms> 复制该表后停留（模拟中断）
 import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -197,8 +197,10 @@ export async function migrateToPg(args: Args): Promise<Record<string, unknown>> 
     const tableCounts: Record<string, number> = {};
 
     // 4) 单事务复制（失败/中断整体回滚）
-    const failAfter = process.env.XINGXING_MIGRATE_FAIL_AFTER;
-    const sleepSpec = process.env.XINGXING_MIGRATE_SLEEP_AFTER;
+    const failAfter =
+      process.env.MIGU_MIGRATE_FAIL_AFTER;
+    const sleepSpec =
+      process.env.MIGU_MIGRATE_SLEEP_AFTER;
     await target.tx(async (tx) => {
       if (args.force) {
         const wipe = [...ordered].reverse()

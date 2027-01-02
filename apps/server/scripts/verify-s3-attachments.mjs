@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const PORT = 33247;
 const BASE = `http://127.0.0.1:${PORT}`;
-const BUCKET = "xx-test";
+const BUCKET = "migu-test";
 const ACCESS = "test-access-key";
 const SECRET = "test-secret-key-do-not-log";
 const REGION = "us-east-1";
@@ -163,7 +163,7 @@ await new Promise((r) => article.listen(0, "127.0.0.1", r));
 const ARTICLE = `http://127.0.0.1:${article.address().port}`;
 
 /* ---------- 服务端进程管理 ---------- */
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-s3-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-s3-"));
 const attachDir = path.join(dataDir, "attachments");
 let server = null;
 let serverLog = "";
@@ -177,8 +177,8 @@ function startServer(extraEnv) {
       PGLITE_DATA_DIR: path.join(dataDir, "pglite"),
       ATTACHMENT_DIR: attachDir,
       ALLOW_REGISTRATION: "true", LOG_LEVEL: "silent",
-      XX_CLIP_TEST_ORIGIN: ARTICLE,
-      XX_ATTACHMENT_RETRY_INTERVAL_MS: "3600000",
+      MIGU_CLIP_TEST_ORIGIN: ARTICLE,
+      MIGU_ATTACHMENT_RETRY_INTERVAL_MS: "3600000",
       ...extraEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -540,7 +540,7 @@ console.log(JSON.stringify({
   startServer({
     ...s3Env,
     S3_PUBLIC_URL: `${MOCK}/public`,
-    XX_ATTACHMENT_RETRY_INTERVAL_MS: "1000",
+    MIGU_ATTACHMENT_RETRY_INTERVAL_MS: "1000",
   });
   await waitHealth();
   const pubUrl = await api("GET", `/api/attachments/${img1.id}/url`, { token: A.token });

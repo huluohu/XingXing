@@ -62,7 +62,7 @@ export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
     desc: "今天发生了什么，留给往后的自己",
     title: "{date} 日记",
     blocks: () => [
-      quote("记往事，通往来。"),
+      quote("佩之不迷，存得下，找得回。"),
       h(2, "今天"),
       p("发生了什么、见了谁、有什么感受，想到哪写到哪。"),
       h(2, "三件小事"),

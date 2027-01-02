@@ -7,14 +7,14 @@
 // tools/list、tools/call 与 server/discover 探活同样可用。
 // 响应一律 application/json（不提供 SSE 流；GET/DELETE 回 405，规范允许）。
 //
-// 鉴权：Bearer API Key（复用 M2c xxk_ Key，scope read/write + 工作区限定）。
+// 鉴权：Bearer API Key（复用 M2c mgk_ Key，scope read/write + 工作区限定）。
 // 权限与 REST 一致：工作区角色 + 页面级权限（private/restricted 不可见、
 // 祖先链更严者）；只读 Key 写操作拒绝。写操作强制打版本快照
 // （update 存改前版、create 存初始版），AI 改坏了能从版本历史回滚。
 // 集成不锁付费墙：自托管与官方云同一端点、同一工具集。
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { Backlink, PageMeta, PageVersionMeta, SearchHit } from "@xingxing/core";
+import type { Backlink, PageMeta, PageVersionMeta, SearchHit } from "@migu/core";
 import type { Db } from "./db.js";
 import { blocksToMarkdown, parseMarkdown } from "./markdown.js";
 import { contentChars } from "./search.js";
@@ -69,9 +69,9 @@ export interface McpContext {
 
 const SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const LATEST_HANDSHAKE = SUPPORTED_VERSIONS[0];
-const SERVER_INFO = { name: "xingxing", title: "狌狌 Xingxing", version: "0.1.2" };
+const SERVER_INFO = { name: "migu", title: "迷谷 MIGU", version: "0.1.2" };
 const INSTRUCTIONS =
-  "狌狌 Xingxing 知识库。先用 search_pages / list_pages 找到页面，再 get_page 读 Markdown；" +
+  "迷谷 MIGU 知识库。先用 search_pages / list_pages 找到页面，再 get_page 读 Markdown；" +
   "写入用 create_page / update_page（append 追加、replace 替换）/ append_blocks（文末追加块）/ " +
   "update_block（按 blockId 改单块）/ create_database_row（给数据库加行），正文为 Markdown，" +
   "[[页面标题]] 双链命中已有页时自动成链。所有写入进版本历史可回滚。" +
@@ -252,9 +252,9 @@ export function registerMcp(app: FastifyInstance, ctx: McpContext): void {
   async function authenticate(req: FastifyRequest): Promise<McpUser> {
     const auth = req.headers.authorization ?? "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    const user = token.startsWith("xxk_") ? await ctx.verifyApiKey(token) : null;
+    const user = token.startsWith("mgk_") ? await ctx.verifyApiKey(token) : null;
     if (!user?.apiKey) {
-      throw Object.assign(new Error("需要有效的 API Key（Bearer xxk_…）"), {
+      throw Object.assign(new Error("需要有效的 API Key（Bearer mgk_…）"), {
         statusCode: 401,
       });
     }
@@ -982,7 +982,7 @@ export function registerMcp(app: FastifyInstance, ctx: McpContext): void {
         .send({
           jsonrpc: "2.0",
           id: null,
-          error: { code: -32001, message: "需要有效的 API Key（Bearer xxk_…）" },
+          error: { code: -32001, message: "需要有效的 API Key（Bearer mgk_…）" },
         });
     }
     const body = req.body as RpcMessage | RpcMessage[] | null;

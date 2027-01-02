@@ -13,7 +13,7 @@ const PORT = 33221;
 const UPSTREAM_PORT = 34571;
 const BASE = `http://127.0.0.1:${PORT}`;
 const UPSTREAM = `http://127.0.0.1:${UPSTREAM_PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-ai-proxy-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-ai-proxy-"));
 
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -87,10 +87,10 @@ const server = spawn("node", ["apps/server/dist/index.js"], {
     ALLOW_REGISTRATION: "true",
     LOG_LEVEL: "silent",
     // 验收专用：精确放行 mock 上游 origin（生产不设，SSRF 校验照常）
-    XX_AI_PROXY_TEST_ORIGIN: UPSTREAM,
+    MIGU_AI_PROXY_TEST_ORIGIN: UPSTREAM,
     // 超时验收：首包/空闲都压到 900ms（生产默认 15s/60s）
-    XX_AI_PROXY_FIRST_BYTE_MS: "900",
-    XX_AI_PROXY_IDLE_MS: "900",
+    MIGU_AI_PROXY_FIRST_BYTE_MS: "900",
+    MIGU_AI_PROXY_IDLE_MS: "900",
   },
   stdio: ["ignore", "pipe", "pipe"],
 });
@@ -161,7 +161,7 @@ try {
   );
   check("流式不缓冲（首包早于上游第二包）", firstChunkMs !== null && firstChunkMs < 140, `${firstChunkMs}ms`);
   check("Key 透传到上游", lastAuth === "Bearer sk-zhipu-test", String(lastAuth));
-  check("上游状态头", streamResp.headers.get("x-xx-ai-upstream") === "200");
+  check("上游状态头", streamResp.headers.get("x-migu-ai-upstream") === "200");
 
   const badKey = await proxy(token, {
     url: `${UPSTREAM}/v1/chat/completions`,
@@ -172,7 +172,7 @@ try {
   check(
     "供应商 401 原样透传（区别于登录 401）",
     badKey.status === 401 &&
-      badKey.headers.get("x-xx-ai-upstream") === "401" &&
+      badKey.headers.get("x-migu-ai-upstream") === "401" &&
       badKeyBody.includes("invalid api key"),
   );
 
@@ -181,7 +181,7 @@ try {
     apiKey: "sk-test",
     payload: { model: "no-model", messages: [] },
   });
-  check("供应商 404 透传", noModel.status === 404 && noModel.headers.get("x-xx-ai-upstream") === "404");
+  check("供应商 404 透传", noModel.status === 404 && noModel.headers.get("x-migu-ai-upstream") === "404");
 
   const embed = await proxy(token, {
     url: `${UPSTREAM}/v1/embeddings`,
@@ -196,7 +196,7 @@ try {
     apiKey: "sk-test",
     payload: { model: "x", messages: [] },
   });
-  check("SSRF 内网拒绝", ssrf.status === 400 && !ssrf.headers.get("x-xx-ai-upstream"), String(ssrf.status));
+  check("SSRF 内网拒绝", ssrf.status === 400 && !ssrf.headers.get("x-migu-ai-upstream"), String(ssrf.status));
 
   const badPath = await proxy(token, {
     url: `${UPSTREAM}/v1/models`,
@@ -238,7 +238,7 @@ try {
   });
   check(
     "上游不可达分类 502/422/400/504（首包超时）",
-    [400, 422, 502, 504].includes(unreachable.status) && !unreachable.headers.get("x-xx-ai-upstream"),
+    [400, 422, 502, 504].includes(unreachable.status) && !unreachable.headers.get("x-migu-ai-upstream"),
     String(unreachable.status),
   );
 } catch (e) {

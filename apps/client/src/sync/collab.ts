@@ -45,7 +45,7 @@ export function openPageCollab(
   } = {},
 ): PageCollab {
   const doc = new Y.Doc();
-  const persistence = new IndexeddbPersistence(`xx-yjs-${pageId}`, doc);
+  const persistence = new IndexeddbPersistence(`migu-yjs-${pageId}`, doc);
   const user: CollabUser = {
     name: session.email.split("@")[0] || session.email,
     color: userColor(session.email),
@@ -135,7 +135,7 @@ export function connectEvents(
         opts.onEvent(JSON.parse(e.data as string) as MetaEventMsg);
       } catch (e) {
         /* 忽略坏帧，debug 留痕不刷屏 */
-        console.debug("[xingxing] 忽略无法解析的同步帧", e);
+        console.debug("[migu] 忽略无法解析的同步帧", e);
       }
     };
     ws.onclose = () => {

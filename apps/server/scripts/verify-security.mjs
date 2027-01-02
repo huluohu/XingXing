@@ -74,7 +74,7 @@ check("sourceUrl 只收 http/https",
 
 /* ---------- 单元：客户端纯函数（tsx 载入 TS 源） ---------- */
 {
-  const unitFile = path.join(tmpdir(), `xx-sec-unit-${process.pid}.mts`);
+  const unitFile = path.join(tmpdir(), `migu-sec-unit-${process.pid}.mts`);
   writeFileSync(unitFile, `
 import { toCsv } from ${JSON.stringify(path.join(root, "apps/client/src/io/markdown.ts"))};
 import { safeName } from ${JSON.stringify(path.join(root, "apps/client/src/io/transfer.ts"))};
@@ -199,8 +199,8 @@ const reg = (api, name) =>
     body: { email: `${name}@sec.dev`, password: "password-123", name },
   });
 
-const dirA = mkdtempSync(path.join(tmpdir(), "xx-sec-a-"));
-const dirB = mkdtempSync(path.join(tmpdir(), "xx-sec-b-"));
+const dirA = mkdtempSync(path.join(tmpdir(), "migu-sec-a-"));
+const dirB = mkdtempSync(path.join(tmpdir(), "migu-sec-b-"));
 let srvA, srvB;
 try {
   srvA = startServer(33241, dirA, { ALLOW_REGISTRATION: "1" });

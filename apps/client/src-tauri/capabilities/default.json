@@ -1,6 +1,6 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
-  "description": "狌狌主窗口默认权限",
+  "description": "迷谷主窗口默认权限",
   "identifier": "default",
   "permissions": [
     "core:default",
@@ -19,7 +19,7 @@
       "identifier": "opener:allow-open-url",
       "allow": [
         {
-          "url": "https://github.com/huluohu/XingXing/*"
+          "url": "https://github.com/huluohu/Migu/*"
         }
       ]
     },

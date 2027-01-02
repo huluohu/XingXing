@@ -118,6 +118,6 @@ export function humanizeError(e: unknown, fallback?: string): string {
 
 /** 静默降级统一日志：不打扰用户，但控制台留痕可查（错误审计口径）。 */
 export function logDegraded(scope: string, e?: unknown): void {
-  if (e === undefined) console.warn(`[xingxing] ${scope}`);
-  else console.warn(`[xingxing] ${scope}`, e);
+  if (e === undefined) console.warn(`[migu] ${scope}`);
+  else console.warn(`[migu] ${scope}`, e);
 }
