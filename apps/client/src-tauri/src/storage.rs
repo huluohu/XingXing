@@ -132,8 +132,17 @@ pub fn resolve_data_dir(app: &AppHandle) -> Result<DataDirInfo, String> {
         let unusable = match std::fs::create_dir_all(&resolved.current_dir) {
             Err(e) => Some(format!("{e}")),
             Ok(()) => match db_file_state(&custom_db) {
+                DbFileState::Usable => None,
+                // 配置里有自定义目录却没库/只有空壳：同样是异常（目录
+                // 被移动/硬盘未挂载/库被删），不能在那里新建空库把真
+                // 数据孤立掉，与坏库同走只读回退。
+                DbFileState::Missing => {
+                    Some("数据库不存在（migu.db 缺失）".into())
+                }
+                DbFileState::Empty => {
+                    Some("数据库为空（migu.db 没有数据）".into())
+                }
                 DbFileState::Invalid(reason) => Some(format!("数据库{reason}")),
-                _ => None,
             },
         };
         if let Some(reason) = unusable {
@@ -178,6 +187,20 @@ pub fn resolve_data_dir(app: &AppHandle) -> Result<DataDirInfo, String> {
             .current_dir
             .join(format!("{DB_FILE_NAME}.broken-{}", now_ms()));
         if std::fs::rename(&bad, &kept).is_ok() {
+            // -wal/-shm 一并改名留底：旧日志留在原地会污染随后新建的空库
+            let stamp = kept
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            for suffix in ["-wal", "-shm"] {
+                let from = resolved.current_dir.join(format!("{DB_FILE_NAME}{suffix}"));
+                if from.exists() {
+                    let _ = std::fs::rename(
+                        &from,
+                        resolved.current_dir.join(format!("{stamp}{suffix}")),
+                    );
+                }
+            }
             let note = format!(
                 "默认位置的 migu.db 已损坏，已改名保留为 {} 并新建空库；如需抢救旧数据请保留该文件。",
                 kept.display()
@@ -346,6 +369,11 @@ pub fn import_legacy_data(state: State<'_, DbState>) -> CmdResult<()> {
     let db_path = info.current_dir.join(DB_FILE_NAME);
     let backup = info.current_dir.join(format!("{DB_FILE_NAME}.pre-import"));
     let mut conn = lock(&state)?;
+    // 复制期间另一路迁移可能已冻结：持锁后再查门禁，不许整库替换
+    if let Err(e) = check_write_gate(&state.2) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     // 先关当前连接再换文件（Windows 上开着的文件不能改名覆盖）
     let old = std::mem::replace(
@@ -471,6 +499,19 @@ pub fn set_data_location(
     if state.2.frozen_for_restart.load(Ordering::SeqCst) {
         return Err("数据位置已更改并等待重启生效，请先重启应用再做其他更改。".into());
     }
+    // 只读回退期禁用 migrate：当前打开的是回退库（甚至内存空库），
+    // 把它的快照迁走并改指针会丢掉自定义目录里的真数据。只许 adopt
+    // 指向已有库（修好的自定义目录/默认位置已有库），或修复后重启。
+    let check_read_only_migrate = |state: &State<'_, DbState>| -> CmdResult<()> {
+        if mode == "migrate" && state.2.read_only.load(Ordering::SeqCst) {
+            return Err(
+                "当前为只读模式（自定义数据目录不可用），不能迁移数据，以免覆盖自定义目录里的真数据；请修复该目录后重启，或选择「指向已有数据目录」。"
+                    .into(),
+            );
+        }
+        Ok(())
+    };
+    check_read_only_migrate(&state)?;
     let info = &state.1;
     let target = PathBuf::from(path.trim());
     if !target.is_absolute() {
@@ -487,6 +528,12 @@ pub fn set_data_location(
     let target_db = target.join(DB_FILE_NAME);
     // 持锁完成快照/校验/落位/写配置/冻结，中间不放锁、不留写窗口。
     let conn = lock(&state)?;
+    // 抢锁后再查一遍：堵在锁上期间另一路迁移可能已完成并冻结，
+    // 不能再改一次指针覆盖它（与 lock_write 同一竞态）。
+    if state.2.frozen_for_restart.load(Ordering::SeqCst) {
+        return Err("数据位置已更改并等待重启生效，请先重启应用再做其他更改。".into());
+    }
+    check_read_only_migrate(&state)?;
     match mode.as_str() {
         "migrate" => {
             match db_file_state(&target_db) {
@@ -640,25 +687,35 @@ fn lock<'a>(state: &'a State<'_, DbState>) -> CmdResult<std::sync::MutexGuard<'a
     state.0.lock().map_err(|_| "db lock poisoned".to_string())
 }
 
-/// 写命令专用锁：迁移待重启冻结期 / 只读回退期一律拒绝写入并说明，
-/// 防止编辑写进旧库（重启后消失）或回退库（与真数据分叉）。
-fn lock_write<'a>(
-    state: &'a State<'_, DbState>,
-) -> CmdResult<std::sync::MutexGuard<'a, Connection>> {
+/// 写门禁检查（冻结待重启 / 只读回退）。调用方必须已持有 DB 锁，
+/// 或只作快速预检——预检通过不算数，最终以持锁后的检查为准。
+fn check_write_gate(gate: &WriteGate) -> CmdResult<()> {
     use std::sync::atomic::Ordering;
-    if state.2.frozen_for_restart.load(Ordering::SeqCst) {
+    if gate.frozen_for_restart.load(Ordering::SeqCst) {
         return Err(
             "数据位置已更改，正在等待重启生效；为防重启后编辑丢失，重启前不能再修改数据，请立即重启应用。"
                 .into(),
         );
     }
-    if state.2.read_only.load(Ordering::SeqCst) {
+    if gate.read_only.load(Ordering::SeqCst) {
         return Err(
-            "自定义数据目录不可用，本次为只读模式，不能修改数据；请修复该目录后重启，或在设置 → 存储里重新选择数据位置。"
+            "自定义数据目录不可用，本次为只读模式，不能修改数据；请修复该目录后重启，或在设置 → 存储里指向已有数据目录。"
                 .into(),
         );
     }
-    lock(state)
+    Ok(())
+}
+
+/// 写命令专用锁：迁移待重启冻结期 / 只读回退期一律拒绝写入并说明，
+/// 防止编辑写进旧库（重启后消失）或回退库（与真数据分叉）。
+/// 必须先抢锁再查门禁：迁移全程持锁并在锁内冻结，若先查门禁再抢锁，
+/// 写命令会在迁移期间堵在锁上、迁移完成放锁后照样写进旧库。
+fn lock_write<'a>(
+    state: &'a State<'_, DbState>,
+) -> CmdResult<std::sync::MutexGuard<'a, Connection>> {
+    let conn = lock(state)?;
+    check_write_gate(&state.2)?;
+    Ok(conn)
 }
 
 #[tauri::command]
@@ -2885,6 +2942,40 @@ mod data_dir_tests {
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
         drop(conn);
         assert_eq!(db_file_state(&path), DbFileState::Usable);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn db_file_state_wal_does_not_bypass_main_validation() {
+        let dir = std::env::temp_dir().join(format!("migu-dbstate-wal-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DB_FILE_NAME);
+        let wal = dir.join(format!("{DB_FILE_NAME}-wal"));
+        // 垃圾主库 + 非空 WAL：不能判 Usable
+        std::fs::write(&path, b"not a sqlite database at all........").unwrap();
+        std::fs::write(&wal, b"junk wal content").unwrap();
+        assert!(matches!(db_file_state(&path), DbFileState::Invalid(_)));
+        // 0 字节主库 + 非空 WAL：异常残留，不是空壳
+        std::fs::write(&path, b"").unwrap();
+        assert!(matches!(db_file_state(&path), DbFileState::Invalid(_)));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&wal).unwrap();
+        // 有效空壳库带未合并 WAL：仍是 Empty，不被 WAL 抬成 Usable
+        let conn = open_db_at(&path).unwrap();
+        assert!(
+            std::fs::metadata(&wal).map(|m| m.len() > 0).unwrap_or(false),
+            "前置条件：WAL 应非空"
+        );
+        assert_eq!(db_file_state(&path), DbFileState::Empty);
+        // 建工作区（只进 WAL、未 checkpoint）：可用
+        conn.execute(
+            "INSERT INTO workspaces (id, name, created_at, updated_at, sync_state)
+             VALUES ('w1', 'ws', 0, 0, 'local')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(db_file_state(&path), DbFileState::Usable);
+        drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

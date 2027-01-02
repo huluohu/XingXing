@@ -105,8 +105,12 @@ pub enum DbFileState {
     Usable,
 }
 
-/// 只读校验库文件，不改它。带非空 WAL 时只读打开可能因缺 -shm 失败，
-/// 那是正常崩溃残留、正式打开会恢复，按 Usable 处理不误判坏库。
+/// 只读校验库文件，不改它。WAL 非空不能跳过主库校验：主库文件头
+/// 先单独验（垃圾主库 + 真 WAL 时 quick_check 会被 WAL 页掩盖成 ok），
+/// 再照常打开做完整性/workspaces 校验。唯一例外是只读打开因缺 -shm
+/// 之类打不开 WAL（正常崩溃残留、正式打开会恢复），且主库头已验过，
+/// 才按 Usable 处理不误判坏库；校验明确报坏（完整性不过/不是迷谷库/
+/// 空壳）时一律以校验结果为准，WAL 救不回来。
 pub fn db_file_state(path: &Path) -> DbFileState {
     let Ok(meta) = std::fs::metadata(path) else {
         return DbFileState::Missing;
@@ -114,61 +118,89 @@ pub fn db_file_state(path: &Path) -> DbFileState {
     if !meta.is_file() {
         return DbFileState::Invalid("不是文件".into());
     }
-    if meta.len() == 0 {
-        return DbFileState::Empty;
-    }
     let wal = path.with_file_name(format!(
         "{}-wal",
         path.file_name().unwrap_or_default().to_string_lossy()
     ));
-    if std::fs::metadata(&wal).map(|m| m.len() > 0).unwrap_or(false) {
-        return DbFileState::Usable;
+    let wal_nonempty = std::fs::metadata(&wal).map(|m| m.len() > 0).unwrap_or(false);
+    if meta.len() == 0 {
+        // 0 字节主库 + 非空 WAL 不是「没建库的空壳」，是异常残留
+        return if wal_nonempty {
+            DbFileState::Invalid("主库为空但存在 WAL 日志".into())
+        } else {
+            DbFileState::Empty
+        };
     }
-    let conn = match Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
-        Ok(c) => c,
-        Err(e) => return DbFileState::Invalid(format!("打不开：{e}")),
-    };
-    let quick: Result<String, _> =
-        conn.query_row("PRAGMA quick_check", [], |r| r.get(0));
-    match quick {
-        Ok(s) if s == "ok" => {}
-        Ok(s) => return DbFileState::Invalid(format!("完整性校验未通过：{s}")),
-        Err(e) => return DbFileState::Invalid(format!("完整性校验失败：{e}")),
+    // 主库文件头：SQLite 固定 16 字节魔数，不受 WAL 内容影响
+    {
+        use std::io::Read;
+        let mut head = [0u8; 16];
+        let read_ok = std::fs::File::open(path)
+            .and_then(|mut f| f.read_exact(&mut head))
+            .is_ok();
+        if !read_ok || &head != b"SQLite format 3\0" {
+            return DbFileState::Invalid("不是 SQLite 数据库（文件头损坏）".into());
+        }
     }
-    let has_ws: Result<i64, _> = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='workspaces'",
-        [],
-        |r| r.get(0),
-    );
-    match has_ws {
-        Ok(0) => {
+    // 校验跑不起来（打开/查询直接报错）与校验明确报坏要分开：
+    // 前者带 WAL 时可能是缺 -shm 的只读打开限制，后者是真坏。
+    let validate = |conn: &Connection| -> Result<DbFileState, String> {
+        let quick: String = conn
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if quick != "ok" {
+            return Ok(DbFileState::Invalid(format!(
+                "完整性校验未通过：{quick}"
+            )));
+        }
+        let has_ws: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='workspaces'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if has_ws == 0 {
             let tables: i64 = conn
                 .query_row(
                     "SELECT count(*) FROM sqlite_master WHERE type='table'",
                     [],
                     |r| r.get(0),
                 )
-                .unwrap_or(0);
-            if tables == 0 {
+                .map_err(|e| e.to_string())?;
+            return Ok(if tables == 0 {
                 DbFileState::Empty
             } else {
                 DbFileState::Invalid("不是迷谷数据库（缺 workspaces 表）".into())
-            }
+            });
         }
-        Ok(_) => {
-            let n: i64 = conn
-                .query_row("SELECT count(*) FROM workspaces", [], |r| r.get(0))
-                .unwrap_or(0);
-            if n > 0 {
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM workspaces", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(if n > 0 {
+            DbFileState::Usable
+        } else {
+            DbFileState::Empty
+        })
+    };
+    let outcome = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())
+    .and_then(|conn| validate(&conn));
+    match outcome {
+        Ok(state) => state,
+        Err(e) => {
+            // 缺 -shm 时只读连接读不了 WAL 报 unable to open；主库头
+            // 已验过、正式读写打开会恢复，按可用处理。其余报错（盘面
+            // 损坏/not a database 等）是真坏，不被 WAL 掩盖。
+            if wal_nonempty && e.contains("unable to open database file") {
                 DbFileState::Usable
             } else {
-                DbFileState::Empty
+                DbFileState::Invalid(format!("校验失败：{e}"))
             }
         }
-        Err(e) => DbFileState::Invalid(format!("校验失败：{e}")),
     }
 }
 

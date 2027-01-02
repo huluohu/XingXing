@@ -100,6 +100,7 @@ import {
 import {
   FirstRunDataLocationDialog,
   HomeMigrationDialog,
+  ReadOnlyFallbackDialog,
 } from "./components/DataLocation";
 import PageTree, { buildTree } from "./components/PageTree";
 import type { MobileEditorApi } from "./components/EditorPane";
@@ -451,6 +452,8 @@ function MainApp() {
   const [quickOpen, setQuickOpen] = useState(false);
   const [firstRunLocation, setFirstRunLocation] = useState<DataLocation | null>(null);
   const [migrationLocation, setMigrationLocation] = useState<DataLocation | null>(null);
+  /* 只读回退且无工作区：不建工作区，弹引导（修复重启/指向已有目录） */
+  const [readOnlyLocation, setReadOnlyLocation] = useState<DataLocation | null>(null);
   const firstRunResolve = useRef<(() => void) | null>(null);
   const [diaryOpen, setDiaryOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -659,7 +662,11 @@ function MainApp() {
       else document.documentElement.dataset.theme = resolved;
     };
     apply();
-    localStorage.setItem("migu-theme", themeChoice);
+    try {
+      localStorage.setItem("migu-theme", themeChoice);
+    } catch (e) {
+      logDegraded("保存主题失败", e);
+    }
     if (themeChoice !== "system") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     mq.addEventListener("change", apply);
@@ -802,6 +809,12 @@ function MainApp() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Tab") { closeAllPops(); return; }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+      /* 焦点在输入框/文本域/可编辑区时不劫持：Home/End/方向键
+         是移光标，不是菜单移焦 */
+      const target = (e.target instanceof HTMLElement ? e.target : null) ??
+        (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" || target.isContentEditable)) return;
       const pop = document.querySelector<HTMLElement>("[data-pop]");
       if (!pop) return;
       const items = [...pop.querySelectorAll<HTMLElement>(
@@ -824,11 +837,33 @@ function MainApp() {
   /* 弹窗焦点管理（设置及其余 modal）：打开移焦首个可聚焦元素，
      Tab 在弹窗内循环（焦点陷阱），关闭回焦打开前的元素。
      以 DOM 中最后一个 .modal 为最上层，嵌套弹窗（设置里删确认等）自动接管。 */
+  /* 状态不在 App 的弹窗（公式/AiAssist/白板选页等，aria-modal 标记）
+     靠 DOM 探测纳入焦点陷阱；只在增删节点涉及弹窗时才重查，
+     编辑打字的普通 DOM 变更不触发全页查询。 */
+  const [domModalOpen, setDomModalOpen] = useState(false);
+  useEffect(() => {
+    const selector = "[aria-modal='true']";
+    const has = () => Boolean(document.querySelector(selector));
+    setDomModalOpen(has());
+    const involvesModal = (n: Node) =>
+      n instanceof Element && (n.matches(selector) || Boolean(n.querySelector(selector)));
+    const obs = new MutationObserver((records) => {
+      if (records.some((r) => r.type === "attributes" ||
+          [...r.addedNodes, ...r.removedNodes].some(involvesModal)))
+        setDomModalOpen(has());
+    });
+    obs.observe(document.body, {
+      childList: true, subtree: true,
+      attributes: true, attributeFilter: ["aria-modal"],
+    });
+    return () => obs.disconnect();
+  }, []);
   const anyModalOpen = Boolean(
     settingsOpen || importOpen || importReport || templatesOpen ||
     saveTplName !== null || versionPreview || deleteTarget || trashOpen ||
     diaryOpen || connectOpen || clipOpen || quickOpen || snapshotView ||
-    shareOpen || ragOpen || paletteOpen || mobileMeOpen || mobileFavOpen,
+    shareOpen || ragOpen || paletteOpen || mobileMeOpen || mobileFavOpen ||
+    firstRunLocation || migrationLocation || readOnlyLocation || domModalOpen,
   );
   const modalTriggerRef = useRef<HTMLElement | null>(null);
   const modalElRef = useRef<HTMLElement | null>(null);
@@ -845,7 +880,7 @@ function MainApp() {
     let tries = 0;
     const timer = window.setInterval(() => {
       const modals = document.querySelectorAll<HTMLElement>(
-        ".modal, .palette, .rag-panel, .share-pop, .mobile-me-sheet",
+        ".modal, .palette, .rag-panel, .share-pop, .mobile-me-sheet, [aria-modal='true']",
       );
       const top = modals[modals.length - 1];
       if (!top || top === modalElRef.current) {
@@ -889,7 +924,8 @@ function MainApp() {
   }, [anyModalOpen, settingsOpen, deleteTarget, importOpen, templatesOpen,
       trashOpen, versionPreview, saveTplName, importReport, diaryOpen,
       connectOpen, clipOpen, quickOpen, snapshotView, shareOpen, ragOpen,
-      paletteOpen, mobileMeOpen, mobileFavOpen]);
+      paletteOpen, mobileMeOpen, mobileFavOpen, firstRunLocation,
+      migrationLocation, readOnlyLocation, domModalOpen]);
 
   /* 图床二期：页面有效可见范围（祖先链任一私有/受限即受限，
      外链分流判定用）；单机新附件统一落附件记录 attachment:<id>。 */
@@ -1268,9 +1304,18 @@ function MainApp() {
       // 导入（选过位置但还没建工作区也弹，不静默丢旧数据）。
       if (isTauri() && !linkedStorage) {
         const loc = await getDataLocation().catch(() => null);
+        if (loc && !loc.mobile && loc.readOnly && !ws) {
+          // 只读回退且回退位置无工作区：跳过建工作区（写回退库会与
+          // 自定义目录真数据分叉，后端也会拒、init 会中断），弹引导
+          // 让用户修复目录重启或指向已有数据目录。
+          setReadOnlyLocation(loc);
+          return;
+        }
+        // 只读回退期不弹迁移/首启选择（迁移已被禁用，见 DataLocation）；
+        // 有工作区时照常只读查看，warning 在下方提示。
         // 旧默认位置有数据、默认已改 ~/Migu 且未处理：先弹迁移提示
         // （不静默搬家；暂不迁移记住已拒绝，不再反复弹）
-        if (loc && !loc.mobile && loc.migrationPending) {
+        if (loc && !loc.mobile && !loc.readOnly && loc.migrationPending) {
           await new Promise<void>((resolve) => {
             firstRunResolve.current = resolve;
             setMigrationLocation(loc);
@@ -1279,6 +1324,7 @@ function MainApp() {
         } else if (
           loc &&
           !loc.mobile &&
+          !loc.readOnly &&
           (!loc.chosen || (loc.legacyImportAvailable && !ws))
         ) {
           if (ws) {
@@ -3789,6 +3835,9 @@ function MainApp() {
           location={migrationLocation}
           onDone={() => firstRunResolve.current?.()}
         />
+      )}
+      {readOnlyLocation && (
+        <ReadOnlyFallbackDialog location={readOnlyLocation} />
       )}
       {quickOpen && (
         <Suspense fallback={null}>
