@@ -7,7 +7,27 @@
     <link rel="icon" type="image/png" href="/icon-512.png" />
     <!-- PWA（M3a） -->
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#007679" />
+    <meta name="theme-color" content="#D63A2A" />
+    <script>
+      // 主题防闪烁：首帧前按已存主题/Logo 配色设 data-theme 与 theme-color
+      (function () {
+        try {
+          var hex = { zhusha: "#D63A2A", shenqing: "#124D5C", mosong: "#183428", zanglan: "#1B2A52", nuancheng: "#D96C27", zitang: "#6B2D5B" };
+          var logo = localStorage.getItem("migu-logo-color");
+          if (!hex[logo]) logo = "zhusha";
+          var saved = localStorage.getItem("migu-theme");
+          var valid = ["system", "light", "dark", "warm", "eye"].indexOf(saved) >= 0 ||
+            (saved && saved.indexOf("brand-") === 0 && hex[saved.slice(6)]);
+          var choice = valid ? saved : saved === null ? "brand-" + logo : "system";
+          var resolved = choice === "system"
+            ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+            : choice;
+          if (resolved !== "light") document.documentElement.dataset.theme = resolved;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.content = hex[logo];
+        } catch (e) {}
+      })();
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <!-- iOS Safari 添加到主屏幕 -->
     <meta name="apple-mobile-web-app-capable" content="yes" />

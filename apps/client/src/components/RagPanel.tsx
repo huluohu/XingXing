@@ -366,10 +366,7 @@ export default function RagPanel(props: {
       )}
       {vectorMode && status && status.pages === 0 && !rebuilding && (
         <p className="rag-hint">
-          还没有向量索引，点「重建索引」把页面文本发往你配置的嵌入接口
-          {embedEndpoint ? `（${embedEndpoint.host}）` : ""}生成向量
-          {props.api ? "，向量与块文本存你的服务端" : "，向量只存本机"}；
-          之后保存页面会自动增量更新。
+          还没有向量索引，点「重建索引」生成。
         </p>
       )}
       {!vectorMode && aiReady && (

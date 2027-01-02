@@ -417,7 +417,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    * 附件/快照路由自带更严的 sandbox CSP，onSend 不覆盖已有头。 */
   const APP_CSP = [
     "default-src 'self'",
-    "script-src 'self'",
+    "script-src 'self' 'sha256-x1B8xQ0bON4/wioBvqM9UkidbqW/D/ByrWdCj4V0ags='",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https: http:",
     "media-src 'self' data: blob: https: http:",
@@ -550,7 +550,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   });
 
   /* ---------- M2b 同步基础设施：事件广播 + 附件存储 ---------- */
-  const events = new EventsHub();
+  const events = new EventsHub((msg, err) =>
+    app.log.warn(`${msg}：${err instanceof Error ? err.message : String(err)}`),
+  );
   /** REST 变更后广播元数据事件；origin 为发起端 clientId，客户端忽略回声。 */
   const emit = (req: FastifyRequest, workspaceId: string, kind: string, id?: string) => {
     const filter =
@@ -648,7 +650,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
               deliveryId,
             ],
           )
-          .catch(() => {});
+          .catch((err) =>
+            app.log.warn(`Webhook 投递记录更新失败（${deliveryId}）：${(err as Error).message}`),
+          );
         return deliveryId;
       }
     }
@@ -708,11 +712,15 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
               deliveryId,
             ],
           )
-          .catch(() => {});
+          .catch((err) =>
+            app.log.warn(`Webhook 投递记录更新失败（${deliveryId}）：${(err as Error).message}`),
+          );
         if (ok || exhausted) break;
         await new Promise((r) => setTimeout(r, delays[attempt - 1]));
       }
-    })().catch(() => {});
+    })().catch((err) =>
+      app.log.warn(`Webhook 投递失败（${deliveryId}）：${(err as Error).message}`),
+    );
     return deliveryId;
   }
 
@@ -730,10 +738,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       for (const hook of hooks) {
         const subscribed = asJson<string[]>(hook.events, []);
         if (!subscribed.includes(eventType)) continue;
-        await deliverWebhook(hook, eventType, data).catch(() => {});
+        await deliverWebhook(hook, eventType, data).catch((err) =>
+          app.log.warn(`Webhook 投递失败（${eventType}）：${(err as Error).message}`),
+        );
       }
-    } catch {
-      /* 派发失败绝不影响主请求 */
+    } catch (err) {
+      app.log.warn(`Webhook 派发失败（${eventType}）：${(err as Error).message}`);
     }
   }
   /** 路由成功后调用：fire-and-forget。 */
@@ -905,7 +915,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           now(),
         ],
       )
-      .catch(() => {});
+      .catch((err) =>
+        app.log.warn(`自动化日志写入失败（规则 ${rule.id}）：${(err as Error).message}`),
+      );
   }
 
   /** 行值变更后评估全部 enabled 规则；永不抛错（调用方 fire-and-forget）。 */
@@ -946,11 +958,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
         const wasHit = cellEquals(ctx.oldValues[propertyId], toValue, optionNameById);
         if (!hit || wasHit) continue;
         await executeAutomationRule(rule, ctx, optionIdByPropAndName).catch(
-          () => {},
+          (err) =>
+            app.log.warn(`自动化规则执行失败（规则 ${rule.id}）：${(err as Error).message}`),
         );
       }
-    } catch {
-      /* 自动化失败绝不影响主请求 */
+    } catch (err) {
+      app.log.warn(`自动化规则评估失败：${(err as Error).message}`);
     }
   }
 
@@ -4480,7 +4493,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       const bytes = await readLocalAttachment(sha);
       if (!bytes) throw new Error("本地文件缺失，无法迁移");
       if (createHash("sha256").update(bytes).digest("hex") !== sha) {
-        throw new Error("本地文件哈希与记录不一致，已跳过不切换");
+        throw new Error("本地文件校验不一致，已跳过");
       }
       const key =
         (att.object_key as string | null) ?? attachmentObjectKey(sha, mime);
@@ -4491,7 +4504,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
       // 切字段前回读校验：桶里字节哈希对上才算迁移成功
       const back = await s3.getObject(key);
       if (createHash("sha256").update(back).digest("hex") !== sha) {
-        throw new Error("S3 回读哈希不一致，已跳过不切换");
+        throw new Error("S3 文件校验不一致，已跳过");
       }
       await db.query(
         `UPDATE attachments SET backend='s3', object_key=$1,
@@ -4507,12 +4520,12 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (!s3 || !att.object_key) throw new Error("服务端未配置 S3，无法读回");
     const bytes = await s3.getObject(att.object_key as string);
     if (createHash("sha256").update(bytes).digest("hex") !== sha) {
-      throw new Error("S3 对象哈希与记录不一致，已跳过不切换");
+      throw new Error("S3 文件校验不一致，已跳过");
     }
     await writeLocalAttachment(sha, bytes);
     const back = await readLocalAttachment(sha);
     if (!back || createHash("sha256").update(back).digest("hex") !== sha) {
-      throw new Error("本地回读哈希不一致，已跳过不切换");
+      throw new Error("本地文件校验不一致，已跳过");
     }
     // object_key 保留：源对象不删，存储清理回收时凭它定位
     await db.query(
@@ -4642,7 +4655,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     const apiKey = typeof b.apiKey === "string" ? b.apiKey.slice(0, 500) : "";
     const payload = b.payload;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-      throw bad("payload 必须是对象");
+      throw bad("请求内容有误");
     }
     let target: URL;
     try {
@@ -4657,7 +4670,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     if (!/\/(chat\/completions|embeddings)$/.test(target.pathname)) {
       throw bad("只允许转发 OpenAI 兼容的 chat/completions 与 embeddings 接口");
     }
-    /* 超时三档（快速失败，不再干等 10 分钟）：
+    /* 超时三档（不再干等 10 分钟）：
      * - 首包（连接+响应头）：流式/embeddings 默认 15s；非流式 chat 上游
      *   常生成完才回头，默认 120s。MIGU_AI_PROXY_FIRST_BYTE_MS 覆盖两者。
      * - 流式空闲：相邻数据块间隔默认 60s（MIGU_AI_PROXY_IDLE_MS 覆盖），
@@ -4714,14 +4727,14 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           504,
           "ai_proxy_timeout",
           timeoutKind === "first-byte"
-            ? `供应商接口 ${Math.round(firstByteMs / 1000)} 秒内没响应，已快速失败，请检查接口地址或稍后再试`
-            : "供应商接口超时，服务端未等到响应",
+            ? `AI 接口 ${Math.round(firstByteMs / 1000)} 秒内没响应，检查接口地址或稍后再试`
+            : "AI 接口超时，稍后再试",
         );
       }
       throw new ApiError(
         502,
         "ai_proxy_unreachable",
-        `服务端无法连接供应商接口 ${target.host}，请检查接口地址`,
+        `连不上 AI 接口 ${target.host}，检查接口地址`,
       );
     }
     clearTimeout(firstByteTimer);
@@ -7254,11 +7267,14 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
         } catch (e) {
           const error =
             e instanceof S3Error ? e.summary() : (e as Error).message;
+          app.log.warn(`附件补传 S3 失败（${att.id}）：${error}`);
           await db.query(
             `UPDATE attachments SET sync_error=$1,
                sync_attempts=sync_attempts+1 WHERE id=$2`,
             [error.slice(0, 300), att.id],
-          ).catch(() => {});
+          ).catch((err) =>
+            app.log.warn(`附件补传状态回写失败（${att.id}）：${(err as Error).message}`),
+          );
         }
       }
     };

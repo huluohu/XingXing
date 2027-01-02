@@ -195,11 +195,10 @@ export default function ServerConnect({
                 `，评论 ${report.commentsCreated} 条`}
               。
               {report.conflicts.length > 0 &&
-                `其中 ${report.conflicts.length} 页与服务端同 id 内容不同，已生成冲突副本（${report.conflicts
+                `其中 ${report.conflicts.length} 页已生成冲突副本（${report.conflicts
                   .map((c) => c.title || "无标题")
-                  .join("、")}），服务端原页未被覆盖。`}
+                  .join("、")}）。`}
             </p>
-            <p>绑定后实时同步；解绑本地照常使用。</p>
             <div className="modal-actions">
               <button className="primary-btn" onClick={() => location.reload()}>
                 进入同步工作区
@@ -210,7 +209,7 @@ export default function ServerConnect({
           <>
             <p>
               {session.bound
-                ? `本地工作区已绑定 ${session.baseUrl}（${session.email}），改动实时同步，离线改动重连自动合并。解绑后本地数据完整保留，服务端数据不删。`
+                ? `本地工作区已绑定 ${session.baseUrl}（${session.email}），改动实时同步。`
                 : `已连接 ${session.baseUrl}（${session.email}）。`}
             </p>
             <div className="modal-actions">
@@ -235,8 +234,7 @@ export default function ServerConnect({
         ) : pending ? (
           <>
             <p>
-              选择服务端工作区：直接打开，或把这台设备上的本地工作区绑定上去
-              （全部页面上行合并，不迁移、不丢数据）。
+              选择工作区打开，或把本地工作区绑定上去。
             </p>
             <div className="connect-ws-list">
               {pending.workspaces.map((w) => (
@@ -276,8 +274,7 @@ export default function ServerConnect({
         ) : (
           <>
             <p>
-              连上你自托管的服务端后可多端同步、实时协作。本地工作区可直接
-              绑定上行，同一个工作区不用迁移；不连也功能完整。
+              连接服务端后可多端同步、实时协作。
             </p>
             <label className="connect-field">
               <span>服务器地址</span>
