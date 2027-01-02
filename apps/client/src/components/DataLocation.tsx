@@ -61,36 +61,50 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
     );
   }
 
-  const change = async (mode: "migrate" | "adopt") => {
-    setBusy(true);
+  /* setDataLocation 失败（被拒/校验不过）与重启失败必须分开：
+     前者位置没改成，不冒重启按钮；后者位置已改成、写入已冻结，
+     才留「立即重启生效」手动点。 */
+  const restartOrPending = async (doneMsg: string) => {
+    props.toast(doneMsg);
     try {
-      const dir = await pickDataDirectory();
-      if (!dir) {
-        setBusy(false);
-        return;
-      }
-      await setDataLocation(dir, mode);
-      // 成功后写入已冻结，必须立即重启；重启失败才留按钮手动点
-      props.toast("数据位置已更改，正在重启生效");
       await restartApp();
     } catch (e) {
-      props.toast(humanizeError(e, "更改数据位置失败"));
+      props.toast(humanizeError(e, "重启失败，请点「立即重启生效」手动重启"));
       setPendingRestart(true);
       void load();
       setBusy(false);
     }
   };
 
+  const change = async (mode: "migrate" | "adopt") => {
+    setBusy(true);
+    let dir: string | null;
+    try {
+      dir = await pickDataDirectory();
+      if (!dir) {
+        setBusy(false);
+        return;
+      }
+      await setDataLocation(dir, mode);
+    } catch (e) {
+      props.toast(humanizeError(e, "更改数据位置失败"));
+      void load();
+      setBusy(false);
+      return;
+    }
+    await restartOrPending("数据位置已更改，正在重启生效");
+  };
+
   const importLegacy = async () => {
     setBusy(true);
     try {
       await importLegacyData();
-      props.toast("旧版数据已导入，正在重启");
-      await restartApp();
     } catch (e) {
       props.toast(humanizeError(e, "导入旧版数据失败"));
       setBusy(false);
+      return;
     }
+    await restartOrPending("旧版数据已导入，正在重启");
   };
 
   const backToDefault = async () => {
@@ -100,14 +114,13 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
         loc.defaultDir,
         loc.defaultDbExists ? "adopt" : "migrate",
       );
-      props.toast("已切回默认位置，正在重启生效");
-      await restartApp();
     } catch (e) {
       props.toast(humanizeError(e, "切回默认位置失败"));
-      setPendingRestart(true);
       void load();
       setBusy(false);
+      return;
     }
+    await restartOrPending("已切回默认位置，正在重启生效");
   };
 
   return (
@@ -118,8 +131,9 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
       {loc.warning && <p className="clip-error" role="alert">{loc.warning}</p>}
       {loc.readOnly && (
         <p className="clip-error" role="alert">
-          当前为只读模式：可以查看和导出，不能编辑。修复自定义目录后重启，
-          或在下方重新选择数据位置。
+          当前为只读模式：可以查看和导出，不能编辑，也不能迁移数据
+          （当前打开的是回退数据，迁移会丢掉自定义目录里的真数据）。
+          修复自定义目录后重启，或在下方指向已有数据目录。
         </p>
       )}
       {loc.restartPending && (
@@ -157,7 +171,9 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
           <div className="storage-clean-opts">
             <button
               className="primary-btn small" data-testid="data-location-import-legacy"
-              disabled={busy} onClick={() => void importLegacy()}
+              disabled={busy || loc.readOnly || loc.restartPending}
+              title={loc.readOnly ? "只读模式不能导入，请修复自定义目录后重启" : undefined}
+              onClick={() => void importLegacy()}
             >
               <HardDrive size={14} /> 一键导入旧版数据
             </button>
@@ -175,7 +191,9 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
       <div className="storage-clean-opts">
         <button
           className="ghost-btn small" data-testid="data-location-migrate"
-          disabled={busy || loc.restartPending} onClick={() => void change("migrate")}
+          disabled={busy || loc.restartPending || loc.readOnly}
+          title={loc.readOnly ? "只读模式不能迁移数据，请修复自定义目录后重启，或指向已有数据目录" : undefined}
+          onClick={() => void change("migrate")}
         >
           <FolderOpen size={14} /> 迁移到其他目录…
         </button>
@@ -189,7 +207,11 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
           <button
             className={loc.usingLegacyDefault ? "primary-btn small" : "ghost-btn small"}
             data-testid="data-location-default"
-            disabled={busy} onClick={() => void backToDefault()}
+            disabled={busy || loc.restartPending || (loc.readOnly && !loc.defaultDbExists)}
+            title={loc.readOnly && !loc.defaultDbExists
+              ? "只读模式不能迁移数据，请修复自定义目录后重启，或指向已有数据目录"
+              : undefined}
+            onClick={() => void backToDefault()}
           >
             {loc.usingLegacyDefault ? "迁移到默认位置" : "恢复默认位置"}
           </button>
@@ -226,16 +248,28 @@ export function FirstRunDataLocationDialog(props: {
     }
   };
 
+  const [pendingRestart, setPendingRestart] = useState(false);
+  const restartOrPending = async () => {
+    try {
+      await restartApp();
+    } catch (e) {
+      setError(humanizeError(e, "已更改，重启失败，请点「立即重启生效」手动重启"));
+      setPendingRestart(true);
+      setBusy(false);
+    }
+  };
+
   const importLegacy = async () => {
     setBusy(true);
     setError("");
     try {
       await importLegacyData();
-      await restartApp();
     } catch (e) {
       setError(humanizeError(e, "导入旧版数据失败"));
       setBusy(false);
+      return;
     }
+    await restartOrPending();
   };
 
   const pickCustom = async () => {
@@ -248,11 +282,12 @@ export function FirstRunDataLocationDialog(props: {
         return;
       }
       await setDataLocation(dir, "migrate");
-      await restartApp();
     } catch (e) {
       setError(humanizeError(e, "更改数据位置失败"));
       setBusy(false);
+      return;
     }
+    await restartOrPending();
   };
 
   return (
@@ -282,11 +317,17 @@ export function FirstRunDataLocationDialog(props: {
             </p>
           </>
         )}
+        {props.location.readOnly && (
+          <p className="clip-error" role="alert">
+            当前为只读模式（自定义数据目录不可用），不能迁移或导入数据；
+            请修复该目录后重启。
+          </p>
+        )}
         {error && <p className="clip-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button
             className="ghost-btn" data-testid="first-run-pick-custom"
-            disabled={busy} onClick={() => void pickCustom()}
+            disabled={busy || props.location.readOnly} onClick={() => void pickCustom()}
           >
             <FolderOpen size={15} /> 选择其他文件夹…
           </button>
@@ -300,9 +341,17 @@ export function FirstRunDataLocationDialog(props: {
           {props.location.legacyImportAvailable && (
             <button
               className="primary-btn" data-testid="first-run-import-legacy"
-              disabled={busy} onClick={() => void importLegacy()}
+              disabled={busy || props.location.readOnly} onClick={() => void importLegacy()}
             >
               一键导入旧版数据
+            </button>
+          )}
+          {pendingRestart && (
+            <button
+              className="primary-btn" data-testid="first-run-restart"
+              onClick={() => void restartApp()}
+            >
+              立即重启生效
             </button>
           )}
         </div>
@@ -320,15 +369,23 @@ export function HomeMigrationDialog(props: {
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [pendingRestart, setPendingRestart] = useState(false);
 
   const migrate = async () => {
     setBusy(true);
     setError("");
     try {
       await setDataLocation(props.location.defaultDir, "migrate");
-      await restartApp();
     } catch (e) {
       setError(humanizeError(e, "迁移失败，数据仍在旧位置"));
+      setBusy(false);
+      return;
+    }
+    try {
+      await restartApp();
+    } catch (e) {
+      setError(humanizeError(e, "已迁移，重启失败，请点「立即重启生效」手动重启"));
+      setPendingRestart(true);
       setBusy(false);
     }
   };
@@ -365,6 +422,13 @@ export function HomeMigrationDialog(props: {
           现在迁移会把数据复制到新位置并校验，重启后生效。
           暂不迁移就继续用旧位置，之后也能在设置 → 存储里迁移。
         </p>
+        {props.location.readOnly && (
+          <p className="clip-error" role="alert">
+            当前为只读模式（自定义数据目录不可用），不能迁移数据，
+            以免丢掉自定义目录里的真数据；请修复该目录后重启，
+            或在设置 → 存储里指向已有数据目录。
+          </p>
+        )}
         {error && <p className="clip-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button
@@ -375,10 +439,96 @@ export function HomeMigrationDialog(props: {
           </button>
           <button
             className="primary-btn" data-testid="home-migration-migrate"
-            disabled={busy} onClick={() => void migrate()}
+            disabled={busy || props.location.readOnly} onClick={() => void migrate()}
           >
             迁移到默认位置
           </button>
+          {pendingRestart && (
+            <button
+              className="primary-btn" data-testid="home-migration-restart"
+              onClick={() => void restartApp()}
+            >
+              立即重启生效
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 只读回退且回退位置没有工作区：不建新工作区（会写回退库分叉），
+ * 直接给可走的路——修复自定义目录后重启，或指向已有数据目录。
+ * 设置页要工作区才进得去，所以入口必须在这里自带。 */
+export function ReadOnlyFallbackDialog(props: { location: DataLocation }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [pendingRestart, setPendingRestart] = useState(false);
+
+  const adopt = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const dir = await pickDataDirectory();
+      if (!dir) {
+        setBusy(false);
+        return;
+      }
+      await setDataLocation(dir, "adopt");
+    } catch (e) {
+      setError(humanizeError(e, "指向已有数据目录失败"));
+      setBusy(false);
+      return;
+    }
+    try {
+      await restartApp();
+    } catch (e) {
+      setError(humanizeError(e, "已更改，重启失败，请点「立即重启生效」手动重启"));
+      setPendingRestart(true);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop">
+      <div
+        className="modal quick-modal" role="dialog" aria-modal="true"
+        aria-label="数据目录不可用" data-testid="read-only-fallback-dialog"
+      >
+        <div className="share-head">
+          <span><HardDrive size={16} strokeWidth={1.9} /> 数据目录不可用</span>
+        </div>
+        {props.location.warning && (
+          <p className="clip-error" role="alert">{props.location.warning}</p>
+        )}
+        <p className="share-hint">
+          当前以只读方式打开，没有可用的工作区，所以先不新建数据，
+          以免与自定义目录里的真数据分叉。接上移动硬盘、恢复目录权限
+          或把数据放回原处后重启即可；也可以指向一个已有 migu.db
+          的数据目录。
+        </p>
+        {error && <p className="clip-error" role="alert">{error}</p>}
+        <div className="modal-actions">
+          <button
+            className="ghost-btn" data-testid="read-only-adopt"
+            disabled={busy} onClick={() => void adopt()}
+          >
+            <FolderOpen size={15} /> 指向已有数据目录…
+          </button>
+          <button
+            className="primary-btn" data-testid="read-only-restart"
+            disabled={busy} onClick={() => void restartApp()}
+          >
+            修复后重启
+          </button>
+          {pendingRestart && (
+            <button
+              className="primary-btn" data-testid="read-only-pending-restart"
+              onClick={() => void restartApp()}
+            >
+              立即重启生效
+            </button>
+          )}
         </div>
       </div>
     </div>

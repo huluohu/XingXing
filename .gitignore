@@ -6,3 +6,6 @@ target/
 .DS_Store
 apps/client/src-tauri/gen/schemas/
 .perf-tmp/
+
+# 验收脚本截图再生，不入仓
+docs/m0-screenshots/

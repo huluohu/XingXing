@@ -160,7 +160,10 @@ fn tools_list() -> Value {
 
 /* ---------- 路径 / 工作区 ---------- */
 
-fn default_db_path() -> PathBuf {
+/// 返回 (库路径, 是否配置里的自定义目录)。自定义目录却没库/空壳/坏库
+/// 时 run_stdio 拒绝打开——与 GUI 只读回退同口径，绝不在自定义目录
+/// 新建空库把真数据孤立掉；显式 --db/MIGU_DB 是用户当场指定的，不拦。
+fn default_db_path() -> (PathBuf, bool) {
     // 与 GUI 同口径：app_data_dir = data_dir / identifier(app.migu)，
     // 默认目录已改为 ~/Migu；旧数据未迁移、自定义目录都跟随 GUI。
     let base = if cfg!(target_os = "macos") {
@@ -228,25 +231,28 @@ fn default_db_path() -> PathBuf {
         custom_dir,
         home_migration_declined: declined,
     });
-    resolved.current_dir.join(crate::store_core::DB_FILE_NAME)
+    (
+        resolved.current_dir.join(crate::store_core::DB_FILE_NAME),
+        resolved.is_custom,
+    )
 }
 
-fn resolve_db_path(args: &[String]) -> PathBuf {
+fn resolve_db_path(args: &[String]) -> (PathBuf, bool) {
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--db" {
             if let Some(p) = args.get(i + 1) {
-                return PathBuf::from(p);
+                return (PathBuf::from(p), false);
             }
         }
         if let Some(p) = args[i].strip_prefix("--db=") {
-            return PathBuf::from(p);
+            return (PathBuf::from(p), false);
         }
         i += 1;
     }
     if let Ok(p) = std::env::var("MIGU_DB") {
         if !p.is_empty() {
-            return PathBuf::from(p);
+            return (PathBuf::from(p), false);
         }
     }
     default_db_path()
@@ -1503,7 +1509,19 @@ fn handle_rpc(conn: &mut Connection, msg: &Value) -> Option<Value> {
 /// `migu mcp [--db <path>]` 入口：stdin 逐行 JSON-RPC，stdout 逐行回。
 /// 日志只走 stderr，不污染协议通道。
 pub fn run_stdio(args: &[String]) -> i32 {
-    let db_path = resolve_db_path(args);
+    let (db_path, is_custom) = resolve_db_path(args);
+    if is_custom
+        && !matches!(
+            crate::store_core::db_file_state(&db_path),
+            crate::store_core::DbFileState::Usable
+        )
+    {
+        eprintln!(
+            "migu mcp: 自定义数据目录里的数据库不可用（{}），拒绝新建空库；请修复该目录，或先打开迷谷在设置 → 存储里处理。",
+            db_path.display()
+        );
+        return 1;
+    }
     let mut conn = match open_db_at(&db_path) {
         Ok(c) => c,
         Err(e) => {
