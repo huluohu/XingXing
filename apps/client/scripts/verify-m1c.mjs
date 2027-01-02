@@ -92,7 +92,7 @@ try {
         { id: "c", type: "checkListItem", props: { checked: true }, content: t("已完成事项"), children: [] },
         { id: "d", type: "checkListItem", props: { checked: false }, content: t("未完成事项"), children: [] },
         { id: "e", type: "codeBlock", props: { language: "typescript" }, content: t("const x = 1;"), children: [] },
-        { id: "f", type: "quote", props: {}, content: t("记往事，通往来"), children: [] },
+        { id: "f", type: "quote", props: {}, content: t("佩之不迷，存得下，找得回"), children: [] },
         {
           id: "g", type: "table", props: {}, children: [],
           content: {
@@ -144,7 +144,7 @@ try {
       md.includes("- [x] 已完成事项") &&
       md.includes("- [ ] 未完成事项") &&
       md.includes("```typescript") &&
-      md.includes("> 记往事，通往来") &&
+      md.includes("> 佩之不迷，存得下，找得回") &&
       md.includes("| 列甲 | 列乙 |") &&
       md.includes("![像素图](data:image/png"),
     mdDl.name,

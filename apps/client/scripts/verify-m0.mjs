@@ -64,7 +64,7 @@ try {
   await page.fill(".page-title", "迷谷第一页");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(400);
-  await page.keyboard.type("白耳猿，能言，知往事。这是 M0 骨架的第一段正文。");
+  await page.keyboard.type("迷谷，其华四照，佩之不迷。这是第一段正文。");
   await page.keyboard.press("Enter");
   await page.keyboard.type("/");
   await page.waitForTimeout(900);
@@ -90,7 +90,7 @@ try {
   check("刷新后标题仍在", titleAfter === "迷谷第一页", titleAfter);
   check(
     "刷新后正文仍在",
-    bodyAfter.includes("白耳猿") && bodyAfter.includes("刷新不丢"),
+    bodyAfter.includes("佩之不迷") && bodyAfter.includes("刷新不丢"),
   );
 
   // 新建子页并切换
@@ -110,7 +110,7 @@ try {
   const parentBody = await page.evaluate(() => document.body.innerText);
   check(
     "切回父页内容正确",
-    parentTitle === "迷谷第一页" && parentBody.includes("白耳猿"),
+    parentTitle === "迷谷第一页" && parentBody.includes("佩之不迷"),
     parentTitle,
   );
   const rows2 = await page.$$(".tree-row");

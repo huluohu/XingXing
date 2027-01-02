@@ -51,7 +51,7 @@ try {
   await enter();
   await type("[] 数据库表格视图");
   await enter(); await enter();
-  await type("> 记往事，通往来。");
+  await type("> 佩之不迷，存得下，找得回。");
   await enter();
   await type("这一段用来演示选中后的浮动工具栏，选中任意文字即可。");
   await page.waitForTimeout(1400);

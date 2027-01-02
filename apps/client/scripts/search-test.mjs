@@ -50,7 +50,7 @@ const SEED = [
   {
     title: "读书笔记",
     icon: "📚",
-    doc: [blk("paragraph", t("山海经里招摇之山有白耳猿，能言，知往事。"))],
+    doc: [blk("paragraph", t("山海经里招摇之山有迷谷，其华四照，佩之不迷。"))],
   },
   {
     title: "数据备份与迁移",

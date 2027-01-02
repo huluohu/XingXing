@@ -53,7 +53,7 @@ try {
   await enter();
   await type("[] 双链与反向链接");
   await enter(); await enter();
-  await type("> 记往事，通往来。");
+  await type("> 佩之不迷，存得下，找得回。");
   await page.waitForTimeout(1400);
 
   // 实测浮层切换：「更多」菜单 → 主题 → 选暖纸 → dataset 生效 + localStorage 持久
