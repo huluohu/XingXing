@@ -72,6 +72,8 @@ try {
   browser = await chromium.launch({ args: ["--enable-precise-memory-info"] });
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
+  // 导出优先 showSaveFilePicker 选位置；性能脚本量 ZIP 走下载降级路径
+  await page.addInitScript(() => { delete window.showSaveFilePicker; });
   page.setDefaultTimeout(240000);
   page.on("pageerror", (e) => log(`PAGEERROR ${e.message.slice(0, 200)}`));
 
