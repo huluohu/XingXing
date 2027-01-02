@@ -309,7 +309,7 @@ try {
   await p0.waitForSelector(".clip-modal");
   const clipGuide = await p0.textContent(".clip-modal");
   check("单机剪藏如实引导连接服务端",
-    (clipGuide ?? "").includes("连接") && (clipGuide ?? "").includes("CORS"),
+    (clipGuide ?? "").includes("连接") && (clipGuide ?? "").includes("剪藏需连接服务端"),
     (clipGuide ?? "").slice(0, 80));
   await p0.keyboard.press("Escape");
   await p0.waitForSelector(".clip-modal", { state: "detached" });
