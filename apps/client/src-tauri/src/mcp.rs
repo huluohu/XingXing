@@ -208,9 +208,17 @@ fn default_db_path() -> PathBuf {
     }
     let resolved = crate::store_core::resolve_data_dir_pure(&crate::store_core::DataDirInputs {
         mobile: false,
+        // 与 GUI 同口径：空/坏 migu.db 不算已有库，旧库不被空壳孤立
         home_db_exists: home_dir
             .as_ref()
-            .map(|h| h.join("Migu").join(crate::store_core::DB_FILE_NAME).is_file())
+            .map(|h| {
+                matches!(
+                    crate::store_core::db_file_state(
+                        &h.join("Migu").join(crate::store_core::DB_FILE_NAME)
+                    ),
+                    crate::store_core::DbFileState::Usable
+                )
+            })
             .unwrap_or(false),
         legacy_default_db_exists: app_data_dir
             .join(crate::store_core::DB_FILE_NAME)

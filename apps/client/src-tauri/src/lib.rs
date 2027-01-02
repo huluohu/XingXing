@@ -11,7 +11,7 @@ mod storage;
 mod store_core;
 
 use std::sync::Mutex;
-use storage::DbState;
+use storage::{DbState, WriteGate};
 use tauri::Manager;
 
 /// 本地 MCP stdio 服务（`migu mcp`），直连本地 SQLite，不起 GUI。
@@ -105,7 +105,12 @@ pub fn run() {
                 .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             let conn = storage::open_db(&info)
                 .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
-            app.manage(DbState(Mutex::new(conn), info));
+            let gate = WriteGate::default();
+            gate.read_only.store(
+                info.read_only_fallback,
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            app.manage(DbState(Mutex::new(conn), info, gate));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

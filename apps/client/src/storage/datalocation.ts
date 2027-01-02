@@ -19,6 +19,10 @@ export interface DataLocation {
   /** 当前正用旧默认目录（待迁移或已拒绝，设置里可迁）。 */
   usingLegacyDefault: boolean;
   warning: string | null;
+  /** 自定义目录不可用回退：本次只读，不能编辑。 */
+  readOnly: boolean;
+  /** 数据位置已更改、写入已冻结，必须重启生效。 */
+  restartPending: boolean;
   /** 检测到的旧版数据库路径（一次性导入用）；无旧数据为 null。 */
   legacyDbPath: string | null;
   /** 旧库存在且新库尚无页面时可一键导入。 */
@@ -39,7 +43,9 @@ export async function declineHomeMigration(): Promise<void> {
   await invoke("decline_home_migration");
 }
 
-/** mode=migrate 复制当前库到目标（目标已有库拒绝）；adopt 指向已有库。重启生效。 */
+/** mode=migrate 快照当前库到目标（目标已有可用库拒绝，空/坏文件改名
+ * 留底）；adopt 指向已有库。成功后写入冻结，必须立即重启生效——
+ * 重启前编辑会被拒绝，不会写进旧库后消失。 */
 export async function setDataLocation(
   path: string,
   mode: "migrate" | "adopt",

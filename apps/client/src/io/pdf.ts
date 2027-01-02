@@ -10,7 +10,8 @@
 // 用户在打印对话框选「另存为 PDF」。弹窗被拦时降级下载打印 HTML。
 import type { PageMeta, Storage } from "@migu/core";
 import { pageToHtml } from "./markdown";
-import { saveBlob, safeName, type SaveResult } from "./save";
+import { prepareSave, safeName, type PreparedSave, type SaveResult } from "./save";
+import { resolveAttachmentUrls, type ExportPageOptions } from "./transfer";
 
 export type PdfExportResult =
   | "print"
@@ -43,18 +44,35 @@ export async function pageToPrintHtml(
   storage: Storage,
   page: PageMeta,
   pages: PageMeta[],
+  exportOpts: ExportPageOptions = {},
 ): Promise<string> {
   const doc = await storage.getPageDoc(page.id);
   const byId = new Map(pages.map((p) => [p.id, p]));
   const renderMath = await loadMathRenderer();
-  return pageToHtml(page.title, doc?.content, {
+  // 本地附件内嵌 data URL：打印窗口里 attachment: 引用必然断链
+  const { urls, failures } = await resolveAttachmentUrls(
+    storage,
+    doc?.content,
+    exportOpts,
+  );
+  let html = pageToHtml(page.title, doc?.content, {
     pageTitle: (id) => {
       const target = byId.get(id);
       return target && target.deletedAt === null ? target.title || "无标题" : null;
     },
+    imageUrl: (url: string): string => {
+      const id = url.match(/^attachment:([0-9a-fA-F-]{36,64})$/)?.[1];
+      return (id && urls.get(id)) || url;
+    },
     renderMath,
     print: true,
   });
+  if (failures.length) {
+    html += `\n<p>⚠️ 以下附件未能内嵌（已删除或取不到）：${failures
+      .map((id) => `attachment:${id}`)
+      .join("、")}</p>\n`;
+  }
+  return html;
 }
 
 /**
@@ -68,21 +86,30 @@ export async function exportPagePdf(
   page: PageMeta,
   pages: PageMeta[],
   preopened?: Window | null,
+  exportOpts: ExportPageOptions & { prepared?: Promise<PreparedSave> } = {},
 ): Promise<PdfExportResult> {
   // 窗口须在点击的同步阶段打开（调用方传入），await 后再 open 会被
   // 浏览器弹窗拦截判为非用户手势；未传入时在此尝试打开。
   const win = preopened ?? window.open("", "_blank");
+  // 弹窗被拦要降级保存 HTML 时，保存位置同样先预取再生成内容
+  const preparedPromise = win
+    ? null
+    : (exportOpts.prepared ??
+      prepareSave(`${safeName(page.title)}-打印.html`));
   let html: string;
   try {
-    html = await pageToPrintHtml(storage, page, pages);
+    html = await pageToPrintHtml(storage, page, pages, exportOpts);
   } catch (e) {
     win?.close();
     throw e;
   }
   if (!win) {
-    const save = await saveBlob(
+    const prepared = await preparedPromise!;
+    if (prepared.cancelled) {
+      return { kind: "downloaded-html", save: { status: "cancelled" } };
+    }
+    const save = await prepared.save(
       new Blob([html], { type: "text/html;charset=utf-8" }),
-      `${safeName(page.title)}-打印.html`,
     );
     return { kind: "downloaded-html", save };
   }

@@ -23,7 +23,9 @@ pub struct DataDirInputs {
     /// 配置里的自定义目录（data-location.json 的 dataDir）。
     pub custom_dir: Option<String>,
     pub home_migration_declined: bool,
-    /// ~/Migu/migu.db 是否已存在。
+    /// ~/Migu/migu.db 是否存在且可用（有效迷谷库、已有工作区）。
+    /// 空文件/坏库/无工作区的空壳不算存在——否则旧默认目录的数据
+    /// 会被一个空壳静默孤立（见 db_file_state）。
     pub home_db_exists: bool,
     /// app_data_dir/migu.db 是否已存在（旧默认位置的数据）。
     pub legacy_default_db_exists: bool,
@@ -88,6 +90,85 @@ pub fn resolve_data_dir_pure(input: &DataDirInputs) -> ResolvedDataDir {
         migration_pending: false,
         using_legacy_default: false,
         is_custom: false,
+    }
+}
+
+/// 库文件状态：区分「没有 / 空壳 / 坏了 / 能用」，启动解析与迁移校验共用。
+#[derive(Debug, PartialEq)]
+pub enum DbFileState {
+    Missing,
+    /// 0 字节、或有效 SQLite 但无工作区（装上没建库就退出的空壳）。
+    Empty,
+    /// 打不开 / 完整性不过 / 不是迷谷库（有表但缺 workspaces）。
+    Invalid(String),
+    /// 有效迷谷库且已有工作区。
+    Usable,
+}
+
+/// 只读校验库文件，不改它。带非空 WAL 时只读打开可能因缺 -shm 失败，
+/// 那是正常崩溃残留、正式打开会恢复，按 Usable 处理不误判坏库。
+pub fn db_file_state(path: &Path) -> DbFileState {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return DbFileState::Missing;
+    };
+    if !meta.is_file() {
+        return DbFileState::Invalid("不是文件".into());
+    }
+    if meta.len() == 0 {
+        return DbFileState::Empty;
+    }
+    let wal = path.with_file_name(format!(
+        "{}-wal",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    if std::fs::metadata(&wal).map(|m| m.len() > 0).unwrap_or(false) {
+        return DbFileState::Usable;
+    }
+    let conn = match Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) {
+        Ok(c) => c,
+        Err(e) => return DbFileState::Invalid(format!("打不开：{e}")),
+    };
+    let quick: Result<String, _> =
+        conn.query_row("PRAGMA quick_check", [], |r| r.get(0));
+    match quick {
+        Ok(s) if s == "ok" => {}
+        Ok(s) => return DbFileState::Invalid(format!("完整性校验未通过：{s}")),
+        Err(e) => return DbFileState::Invalid(format!("完整性校验失败：{e}")),
+    }
+    let has_ws: Result<i64, _> = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='workspaces'",
+        [],
+        |r| r.get(0),
+    );
+    match has_ws {
+        Ok(0) => {
+            let tables: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if tables == 0 {
+                DbFileState::Empty
+            } else {
+                DbFileState::Invalid("不是迷谷数据库（缺 workspaces 表）".into())
+            }
+        }
+        Ok(_) => {
+            let n: i64 = conn
+                .query_row("SELECT count(*) FROM workspaces", [], |r| r.get(0))
+                .unwrap_or(0);
+            if n > 0 {
+                DbFileState::Usable
+            } else {
+                DbFileState::Empty
+            }
+        }
+        Err(e) => DbFileState::Invalid(format!("校验失败：{e}")),
     }
 }
 

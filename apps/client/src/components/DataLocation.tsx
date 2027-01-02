@@ -65,13 +65,18 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
     setBusy(true);
     try {
       const dir = await pickDataDirectory();
-      if (!dir) return;
+      if (!dir) {
+        setBusy(false);
+        return;
+      }
       await setDataLocation(dir, mode);
-      setPendingRestart(true);
-      props.toast("数据位置已更改，重启应用后生效（原目录数据保留未删）");
+      // 成功后写入已冻结，必须立即重启；重启失败才留按钮手动点
+      props.toast("数据位置已更改，正在重启生效（原目录数据保留未删）");
+      await restartApp();
     } catch (e) {
       props.toast(humanizeError(e, "更改数据位置失败"));
-    } finally {
+      setPendingRestart(true);
+      void load();
       setBusy(false);
     }
   };
@@ -95,11 +100,12 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
         loc.defaultDir,
         loc.defaultDbExists ? "adopt" : "migrate",
       );
-      setPendingRestart(true);
-      props.toast("已切回默认位置，重启应用后生效");
+      props.toast("已切回默认位置，正在重启生效");
+      await restartApp();
     } catch (e) {
       props.toast(humanizeError(e, "切回默认位置失败"));
-    } finally {
+      setPendingRestart(true);
+      void load();
       setBusy(false);
     }
   };
@@ -110,6 +116,17 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
         <span className="share-label">本地数据位置</span>
       </div>
       {loc.warning && <p className="clip-error" role="alert">{loc.warning}</p>}
+      {loc.readOnly && (
+        <p className="clip-error" role="alert">
+          当前为只读模式：可以查看和导出，不能编辑。修复自定义目录后重启，
+          或在下方重新选择数据位置。
+        </p>
+      )}
+      {loc.restartPending && (
+        <p className="clip-error" role="alert">
+          数据位置已更改，编辑已冻结，必须重启应用生效。
+        </p>
+      )}
       <p className="share-hint data-location-path">
         <HardDrive size={14} /> 当前目录：{loc.currentDir}
         {loc.isCustom
@@ -158,13 +175,13 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
       <div className="storage-clean-opts">
         <button
           className="ghost-btn small" data-testid="data-location-migrate"
-          disabled={busy} onClick={() => void change("migrate")}
+          disabled={busy || loc.restartPending} onClick={() => void change("migrate")}
         >
           <FolderOpen size={14} /> 迁移到其他目录…
         </button>
         <button
           className="ghost-btn small" data-testid="data-location-adopt"
-          disabled={busy} onClick={() => void change("adopt")}
+          disabled={busy || loc.restartPending} onClick={() => void change("adopt")}
         >
           <FolderOpen size={14} /> 指向已有数据目录…
         </button>
@@ -177,7 +194,7 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
             {loc.usingLegacyDefault ? "迁移到默认位置" : "恢复默认位置"}
           </button>
         )}
-        {pendingRestart && (
+        {(pendingRestart || loc.restartPending) && (
           <button
             className="primary-btn small" data-testid="data-location-restart"
             onClick={() => void restartApp()}
