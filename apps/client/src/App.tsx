@@ -271,7 +271,13 @@ const BASE_THEME_IDS = ["system", "light", "dark", "warm", "eye"] as const;
 /** 读已存主题：旧四主题/配色主题都认；从未选过（新装）默认朱砂配色主题，
  *  老用户已存的主题不被联动覆盖，联动只在选 Logo / 打开开关时生效。 */
 function loadThemeChoice(): ThemeChoice {
-  const saved = localStorage.getItem("migu-theme");
+  let saved: string | null;
+  try {
+    saved = localStorage.getItem("migu-theme");
+  } catch (e) {
+    logDegraded("读取已存主题失败", e);
+    return brandThemeId(loadLogoColor()) as ThemeChoice;
+  }
   if (
     saved === "system" ||
     (BASE_THEME_IDS as readonly string[]).includes(saved ?? "") ||
@@ -1276,7 +1282,9 @@ function MainApp() {
           (!loc.chosen || (loc.legacyImportAvailable && !ws))
         ) {
           if (ws) {
-            void confirmDefaultDataLocation().catch(() => {});
+            void confirmDefaultDataLocation().catch((e) =>
+              logDegraded("确认默认数据位置失败", e),
+            );
           } else {
             await new Promise<void>((resolve) => {
               firstRunResolve.current = resolve;
@@ -1312,7 +1320,7 @@ function MainApp() {
               orphanAttachments: true,
               orphanGraceHours: 24,
             })
-            .catch(() => {});
+            .catch((e) => logDegraded("单机自动清理失败", e));
         }
       }
       const first = list
@@ -3182,8 +3190,7 @@ function MainApp() {
                   </div>
                   {inboxEntries.length === 0 ? (
                     <p className="inbox-empty">
-                      还没有速记。按 Ctrl/Cmd+Alt+N，或点侧栏「速记」，
-                      想到什么先记下来。
+                      按 Ctrl/Cmd+Alt+N，或点侧栏「速记」，想到什么先记下来。
                     </p>
                   ) : (
                     inboxEntries.map((entry) => (
@@ -4499,7 +4506,7 @@ function MainApp() {
           <div className="modal" role="dialog" aria-modal="true" aria-label="回收站" onClick={(e) => e.stopPropagation()}>
             <h3>回收站</h3>
             {trashPages.length === 0 ? (
-              <p>回收站是空的。删除的页面会在这里{getTrashRetentionDays() > 0 ? `保留 ${getTrashRetentionDays()} 天，超期自动清理` : "一直保留（自动清理已关闭）"}。</p>
+              <p>回收站是空的。</p>
             ) : (
               <div className="trash-list">
                 {trashPages.map((p) => (

@@ -209,9 +209,9 @@ function networkError(host: string, transport: AiTransport, cause?: unknown): Ai
       "cors",
     );
   }
-  const raw = cause ? `原始错误：${((cause as Error)?.message ?? String(cause)).slice(0, 300)}。` : "";
+  if (cause) console.warn(`[migu] AI 接口连接失败（${host}）`, cause);
   return new AiRequestError(
-    `连不上 ${host}。${raw}${transport === "tauri" ? proxyHint() : ""}`,
+    `连不上 ${host}。${transport === "tauri" ? proxyHint() : ""}`,
     "network",
   );
 }

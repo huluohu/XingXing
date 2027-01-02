@@ -357,10 +357,7 @@ export default function StoragePane(props: {
       </div>
       {stats.tables && stats.dbTotalBytes != null && (
         <p className="share-hint">
-          服务端全库 {formatBytes(stats.dbTotalBytes)}；最大表：
-          {stats.tables.slice(0, 3)
-            .map((t) => `${t.name} ${formatBytes(t.totalBytes)}`)
-            .join("、")}
+          服务端全库 {formatBytes(stats.dbTotalBytes)}。
         </p>
       )}
 
@@ -372,7 +369,7 @@ export default function StoragePane(props: {
           <p className="share-hint" data-testid="storage-attachment-backends">
             {stats.attachmentBackends.s3Configured
               ? `S3 已启用${stats.attachmentBackends.s3PublicUrl ? "（公开直链）" : "（私有桶）"}。`
-              : "附件存服务端本地。配 S3_BUCKET 等环境变量启用 S3。"}
+              : "附件存服务端本地。"}
             {" "}本地 {stats.attachmentBackends.backends.local.count} 个（
             {formatBytes(stats.attachmentBackends.backends.local.bytes)}）、
             S3 {stats.attachmentBackends.backends.s3.count} 个（

@@ -2,9 +2,8 @@
  * 全局错误人话映射（P2 错误处理批）。
  *
  * 口径：英文原始错误（Failed to fetch / HTTP 状态 / 服务端英文 message /
- * 浏览器与第三方库报错）不直出 UI，一律映射成人话；错误码以
- * 「（错误码 XXX）」小字保留在句尾，方便报障时对照。已经是中文的
- * 业务错误原样保留（服务端 message 多为中文人话）。
+ * 浏览器与第三方库报错）不直出 UI，一律映射成人话；错误码只进控制台。
+ * 已经是中文的业务错误原样保留（服务端 message 多为中文人话）。
  *
  * 分类：网络 / 权限（未登录·无权）/ 不存在 / 冲突 / 校验 / 服务端 / 未知。
  */
@@ -94,11 +93,11 @@ export function humanizeError(e: unknown, fallback?: string): string {
       : err.code !== undefined && String(err.code).trim()
         ? String(err.code)
         : undefined;
-  const suffix = code ? `（错误码 ${code}）` : "";
+  if (code || raw) console.warn(`[migu] ${code ?? "错误"}`, raw || e);
 
-  // 已是中文人话：原样保留（已有错误码尾巴的不重复加）
+  // 已是中文人话：原样保留（旧文案带的错误码尾巴一并去掉）
   if (raw && hasCjk(raw)) {
-    return /错误码/.test(raw) ? raw : raw + suffix;
+    return raw.replace(/（错误码 [^）]*）$/, "");
   }
 
   const kind =
@@ -113,7 +112,7 @@ export function humanizeError(e: unknown, fallback?: string): string {
       ? fallback
       : `${fallback}：${human}`
     : human;
-  return base + suffix;
+  return base;
 }
 
 /** 静默降级统一日志：不打扰用户，但控制台留痕可查（错误审计口径）。 */

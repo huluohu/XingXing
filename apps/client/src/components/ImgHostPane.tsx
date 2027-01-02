@@ -692,13 +692,6 @@ export default function ImgHostPane(props: {
                     testId: "imghost-field-picgourl",
                   },
                 )}
-                {!picgoAvailability.available && (
-                  <p className="share-hint imghost-warn">
-                    <AlertTriangle size={14} />
-                    {picgoAvailability.reason}
-                    配置可以先保存，回桌面端即可使用。
-                  </p>
-                )}
               </>
             )}
             {draft.kind === "custom" && (

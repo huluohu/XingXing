@@ -363,9 +363,6 @@ export default function SettingsPanel(props: {
                 </button>
               ))}
             </div>
-            <p className="share-hint">
-              应用内的 Logo 和吉祥物围巾随配色切换；桌面图标（Dock / 任务栏 / 安装包）固定为朱砂版。
-            </p>
             <div className="follow-logo-row">
               <span className="follow-logo-text">主题跟随 Logo 配色</span>
               <button
@@ -590,9 +587,6 @@ export default function SettingsPanel(props: {
                 <Copy size={14} /> 复制配置
               </button>
             </div>
-            <p className="share-hint">
-              Skill 包在仓库 skills/migu/。
-            </p>
             <McpSettings toast={props.toast} />
           </div>
         )}

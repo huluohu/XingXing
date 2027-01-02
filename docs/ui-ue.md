@@ -1,7 +1,7 @@
 # 迷谷 UI/UE 设计
 
 依据：三份调研（research-competitors-global.md / research-competitors-cn.md /
-research-tech-stack.md）+ 品牌定版（深青底五叶红果图标、提灯叶精灵吉祥物）。
+research-tech-stack.md）+ 品牌定版（朱砂底五叶树图标、提灯叶精灵吉祥物）。
 
 ## 设计原则
 
@@ -109,7 +109,7 @@ research-tech-stack.md）+ 品牌定版（深青底五叶红果图标、提灯�
 | 同步完成/导入成功 | 庆祝 |
 | 绑定服务端引导 | 探头 |
 | 离线状态 | 思考 |
-| 加载中 | 螺旋耳转圈（图标动效） |
+| 加载中 | 提灯叶精灵提灯摇曳 |
 
 首启三步：建第一页 → 试斜杠菜单 → （可选）绑服务端同步。不注册也能走完
 前两步，第三步明确标注可选。

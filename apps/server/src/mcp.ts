@@ -939,7 +939,9 @@ export function registerMcp(app: FastifyInstance, ctx: McpContext): void {
                   detail.slice(0, 500), Date.now(),
                 ],
               )
-              .catch(() => {});
+              .catch((err) =>
+                app.log.warn(`MCP 审计日志写入失败（${name}）：${(err as Error).message}`),
+              );
           try {
             const { text, structured } = await callTool(req, user, name, args);
             audit("ok", "");

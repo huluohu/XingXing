@@ -71,7 +71,7 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
       }
       await setDataLocation(dir, mode);
       // 成功后写入已冻结，必须立即重启；重启失败才留按钮手动点
-      props.toast("数据位置已更改，正在重启生效（原目录数据保留未删）");
+      props.toast("数据位置已更改，正在重启生效");
       await restartApp();
     } catch (e) {
       props.toast(humanizeError(e, "更改数据位置失败"));
@@ -143,8 +143,8 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
         <p className="share-hint data-location-path">
           默认位置已改为用户目录下的 Migu：{loc.defaultDir}
           <br />
-          点「迁移到默认位置」会把数据复制过去并校验，重启后生效，
-          旧目录保留不删；不迁移就继续用当前旧位置。
+          点「迁移到默认位置」会把数据复制过去并校验，重启后生效；
+          不迁移就继续用当前旧位置。
         </p>
       )}
       {loc.legacyDbPath && loc.legacyImportAvailable && (
@@ -152,7 +152,7 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
           <p className="share-hint data-location-path">
             检测到旧版数据：{loc.legacyDbPath}
             <br />
-            一键导入会把它复制为当前目录的 migu.db，旧数据保留不删。
+            一键导入会把它复制为当前目录的 migu.db。
           </p>
           <div className="storage-clean-opts">
             <button
@@ -277,7 +277,7 @@ export function FirstRunDataLocationDialog(props: {
               检测到旧版数据：{props.location.legacyDbPath}
             </p>
             <p className="share-hint">
-              一键导入会把它复制为新目录的 migu.db，旧数据保留不删；
+              一键导入会把它复制为新目录的 migu.db；
               不导入则从空白知识库开始，之后也能在设置 → 存储里导入。
             </p>
           </>
@@ -362,7 +362,7 @@ export function HomeMigrationDialog(props: {
         </p>
         <p className="share-hint data-location-path">{props.location.currentDir}</p>
         <p className="share-hint">
-          现在迁移会把数据复制到新位置并校验，重启后生效，旧目录保留不删。
+          现在迁移会把数据复制到新位置并校验，重启后生效。
           暂不迁移就继续用旧位置，之后也能在设置 → 存储里迁移。
         </p>
         {error && <p className="clip-error" role="alert">{error}</p>}

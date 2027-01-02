@@ -150,7 +150,7 @@ export function MobileFavoritesSheet(props: {
         </div>
         {props.pages.length === 0 ? (
           <div className="mobile-fav-empty">
-            还没有收藏的页面。在页面右上角点星标，就能在这里快速打开。
+            在页面右上角点星标，就能在这里快速打开。
           </div>
         ) : (
           <div className="mobile-fav-list">

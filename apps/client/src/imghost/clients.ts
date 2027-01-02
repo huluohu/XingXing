@@ -386,7 +386,7 @@ export async function testProfileConnection(
     } catch (e) {
       return {
         ok: false,
-        detail: `PicGo 本地服务可达，但真上传小文件失败：${errorSummary(e)}`,
+        detail: `PicGo 上传失败：${errorSummary(e)}`,
       };
     }
     const url = outcome.externalUrl!;
@@ -395,14 +395,14 @@ export async function testProfileConnection(
       return {
         ok: false,
         detail:
-          "PicGo 服务可达、上传成功拿到外链，但带本站 Referer 加载失败：多半是 PicGo 所用图床的防盗链拦截，把本站域名加入白名单后再测。测试图已留在图床上。",
+          "PicGo 上传成功，但图片加载被防盗链拦截，把本站域名加入白名单后再测。",
         testUrl: url,
       };
     }
     return {
       ok: true,
       detail:
-        "PicGo 本地服务可达，真上传小文件与外链加载都正常（测试图会留在 PicGo 所用图床上，可到 PicGo 相册/图床后台删除）。",
+        "PicGo 正常。",
       testUrl: url,
     };
   }

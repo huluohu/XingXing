@@ -109,6 +109,10 @@ interface EventClient {
 export class EventsHub {
   private clients = new Set<EventClient>();
 
+  constructor(
+    private log: (msg: string, err?: unknown) => void = () => {},
+  ) {}
+
   add(ws: WebSocket, workspaceId: string, user: CollabUser, clientId: string) {
     const client: EventClient = { ws, workspaceId, user, clientId };
     this.clients.add(client);
@@ -126,8 +130,8 @@ export class EventsHub {
     if (ws.readyState === ws.OPEN) {
       try {
         ws.send(JSON.stringify(payload));
-      } catch {
-        /* 断开中的连接忽略 */
+      } catch (err) {
+        this.log("事件广播发送失败", err);
       }
     }
   }
@@ -148,7 +152,7 @@ export class EventsHub {
           .then((ok) => {
             if (ok) this.send(c.ws, payload);
           })
-          .catch(() => {});
+          .catch((err) => this.log("事件广播权限过滤失败", err));
       }
     }
   }
