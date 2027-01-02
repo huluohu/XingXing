@@ -176,7 +176,7 @@ export default function DiaryPanel({ pages, onOpenDate, onToggleTag, onClose }: 
     <div className="modal-backdrop" onClick={onClose}>
       <div
         className="modal diary-modal"
-        role="dialog"
+        role="dialog" aria-modal="true"
         aria-label="日记"
         onClick={(e) => e.stopPropagation()}
       >

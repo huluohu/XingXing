@@ -1202,7 +1202,7 @@ function EditorPaneInner({
         >
           <div
             className="modal math-dialog"
-            role="dialog"
+            role="dialog" aria-modal="true"
             aria-label="行内公式"
             data-testid="math-dialog"
             onClick={(e) => e.stopPropagation()}

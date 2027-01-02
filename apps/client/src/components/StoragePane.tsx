@@ -298,7 +298,7 @@ export default function StoragePane(props: {
       </div>
       {stats.statsAt != null && (
         <p className="share-hint" data-testid="storage-stats-at">
-          盘点于 {new Date(stats.statsAt).toLocaleString()}
+          盘点于 {new Date(stats.statsAt).toLocaleString("zh-CN")}
           {stats.statsStale ? "（刷新中）" : ""}
         </p>
       )}

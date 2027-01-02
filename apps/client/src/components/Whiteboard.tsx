@@ -841,7 +841,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
       >
         <defs>
           <pattern id="wb-grid" width={GRID} height={GRID} patternUnits="userSpaceOnUse">
-            <circle cx={1} cy={1} r={1} fill="rgba(55,53,47,.16)" />
+            <circle cx={1} cy={1} r={1} fill={dark ? "rgba(255,255,255,.22)" : "rgba(55,53,47,.16)"} />
           </pattern>
         </defs>
         <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
@@ -899,7 +899,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
       )}
 
       {pagePicker && (
-        <div className="wb-picker" role="dialog" aria-label="选择页面">
+        <div className="wb-picker" role="dialog" aria-modal="true" aria-label="选择页面">
           <div className="wb-picker-head">
             <span>拖入页面成卡片</span>
             <button aria-label="关闭" onClick={() => setPagePicker(false)}><X size={15} /></button>
@@ -955,7 +955,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
         <g transform={`translate(5,5) scale(${miniScale}) translate(${-bounds.x},${-bounds.y})`}>
           {elements.filter((e) => e.type !== "connector").map((e) => (
             <rect key={e.id} x={e.x} y={e.y} width={Math.max(e.w, 8)} height={Math.max(e.h, 8)}
-              fill={selected.has(e.id) ? "#d63a2a" : "rgba(55,53,47,.35)"} />
+              fill={selected.has(e.id) ? "#d63a2a" : dark ? "rgba(255,255,255,.45)" : "rgba(55,53,47,.35)"} />
           ))}
           <rect x={viewRect.x} y={viewRect.y} width={viewRect.w} height={viewRect.h}
             fill="none" stroke="#d63a2a" strokeWidth={1.5 / miniScale} />

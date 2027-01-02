@@ -63,6 +63,8 @@ export default function SettingsPanel(props: {
   onLogoColor?: (id: LogoColorId) => void;
   followLogo?: boolean;
   onFollowLogo?: (on: boolean) => void;
+  /** 自动化等需联机页的空状态「连接服务端」入口。 */
+  onConnect?: () => void;
 }) {
   const { api } = props;
   const [proxy, setProxy] = useState(loadProxySettings);
@@ -259,7 +261,7 @@ export default function SettingsPanel(props: {
 
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
-      <div className={"modal settings-modal" + (tab === "imghost" ? " settings-modal-wide" : "")} onClick={(e) => e.stopPropagation()}>
+      <div className={"modal settings-modal" + (tab === "imghost" ? " settings-modal-wide" : "")} role="dialog" aria-modal="true" aria-label="设置" onClick={(e) => e.stopPropagation()}>
         <div className="share-head">
           <span>设置</span>
           <button className="icon-btn" aria-label="关闭" onClick={props.onClose}><X size={16} /></button>
@@ -414,6 +416,7 @@ export default function SettingsPanel(props: {
 
         {tab === "about" && (
           <div className="about-pane">
+            <h4 className="settings-section-title">关于</h4>
             <img src={logoColorOf(props.logoColor ?? "zhusha").logo} alt="" className="about-icon" />
             <div className="about-name">{APP_NAME}</div>
             <div className="about-version">版本 {APP_VERSION} · {api ? "联机（已连接服务端）" : "单机（数据只在这台设备）"}</div>
@@ -458,10 +461,16 @@ export default function SettingsPanel(props: {
           </div>
         )}
 
-        {tab === "ai" && <AiSettingsPane toast={props.toast} />}
+        {tab === "ai" && (
+          <>
+            <h4 className="settings-section-title">AI</h4>
+            <AiSettingsPane toast={props.toast} />
+          </>
+        )}
 
         {tab === "clip" && (
           <div data-testid="clip-pane">
+            <h4 className="settings-section-title">剪藏</h4>
             <p className="share-hint">
               把网页和公众号文章剪进知识库。抓取在服务端完成，单机模式需先连接服务端。
             </p>
@@ -535,6 +544,7 @@ export default function SettingsPanel(props: {
 
         {tab === "integration" && (
           <div data-testid="mcp-pane">
+            <h4 className="settings-section-title">集成</h4>
             <p className="share-hint">
               让外部 AI（Claude Code、Cursor 等）通过 MCP 读写知识库。写入进版本历史，权限与页面权限一致。
             </p>
@@ -588,15 +598,20 @@ export default function SettingsPanel(props: {
         )}
 
         {tab === "automation" && (
+          <>
+            <h4 className="settings-section-title">自动化</h4>
           <AutomationPane
             api={api}
             workspaceId={props.workspaceId}
             toast={props.toast}
+            onConnect={props.onConnect}
           />
+          </>
         )}
 
         {tab === "account" && api && (
           <div data-testid="account-pane">
+            <h4 className="settings-section-title">账号</h4>
             <p className="share-hint">
               改后其他设备需重新登录。
             </p>
@@ -630,15 +645,19 @@ export default function SettingsPanel(props: {
           </div>
         )}
         {tab === "imghost" && (
+          <>
+          <h4 className="settings-section-title">图床</h4>
           <ImgHostPane
             linked={Boolean(api)}
             storage={props.storage}
             workspaceId={props.workspaceId}
             toast={props.toast}
           />
+          </>
         )}
         {tab === "storage" && (
           <>
+          <h4 className="settings-section-title">存储</h4>
           {!api && (
             <div data-testid="trash-retention">
               <label className="settings-author">
@@ -687,21 +706,21 @@ export default function SettingsPanel(props: {
               )}
             </p>
             <div className="invite-row">
-              <input placeholder="Key 名称，如：脚本备份" value={keyName}
+              <input aria-label="Key 名称" placeholder="Key 名称，如：脚本备份" value={keyName}
                 onChange={(e) => setKeyName(e.target.value)} />
-              <select value={keyScope} onChange={(e) => setKeyScope(e.target.value)}>
+              <select aria-label="Key 权限" value={keyScope} onChange={(e) => setKeyScope(e.target.value)}>
                 <option value="read">只读</option>
                 <option value="write">读写</option>
               </select>
               <label className="check-label">
-                <input type="checkbox" checked={keyWsOnly}
+                <input type="checkbox" aria-label="限本工作区" checked={keyWsOnly}
                   onChange={(e) => setKeyWsOnly(e.target.checked)} /> 限本工作区
               </label>
               <button className="primary-btn small" disabled={busy} onClick={() => void createKey()}>生成</button>
             </div>
             {newSecret && (
               <div className="link-row secret-row">
-                <input readOnly value={newSecret} />
+                <input readOnly aria-label="新生成的 API Key（只显示一次）" value={newSecret} />
                 <button className="ghost-btn small"
                   onClick={() => void navigator.clipboard.writeText(newSecret).then(() => props.toast("已复制"))}>
                   <Copy size={14} /> 复制
@@ -716,7 +735,7 @@ export default function SettingsPanel(props: {
                     <span className="member-email">
                       {k.scope === "write" ? "读写" : "只读"}
                       {k.workspaceId ? " · 限工作区" : " · 全部工作区"}
-                      {k.lastUsedAt ? ` · 最后使用 ${new Date(k.lastUsedAt).toLocaleString()}` : " · 未使用"}
+                      {k.lastUsedAt ? ` · 最后使用 ${new Date(k.lastUsedAt).toLocaleString("zh-CN")}` : " · 未使用"}
                       {k.revoked ? " · 已吊销" : ""}
                     </span>
                   </span>
@@ -735,6 +754,7 @@ export default function SettingsPanel(props: {
 
         {tab === "admin" && users && (
           <div>
+            <h4 className="settings-section-title">管理员</h4>
             <div className="share-label-row">
               <span className="share-label">开放注册</span>
               <button
@@ -815,7 +835,7 @@ export default function SettingsPanel(props: {
                       {e.userEmail}
                       {e.keyName ? ` · Key「${e.keyName}」` : ""}
                       {e.keyPrefix ? ` ${e.keyPrefix}…` : ""}
-                      {" · "}{new Date(e.createdAt).toLocaleString()}
+                      {" · "}{new Date(e.createdAt).toLocaleString("zh-CN")}
                       {e.detail ? ` · ${e.detail}` : ""}
                     </span>
                   </span>

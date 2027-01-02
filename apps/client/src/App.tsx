@@ -449,6 +449,16 @@ function MainApp() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [railPanel, setRailPanel] = useState<RailPanel>(null);
+  /* 评论是当前页的上下文：切页即关，不跨页残留（大纲/反链/历史同理只对本页，
+     但只有评论带输入草稿与抽屉形态，按缺陷只关评论）。 */
+  const railPageRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (railPageRef.current !== selectedId) {
+      railPageRef.current = selectedId;
+      setRailPanel((v) => (v === "comments" ? null : v));
+      setPendingBlock(null);
+    }
+  }, [selectedId]);
   const [headings, setHeadings] = useState<{ id: string; level: number; text: string }[]>([]);
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const [pageStats, setPageStats] = useState<PageStats>({ chars: 0, blocks: 0, docUpdatedAt: null });
@@ -494,7 +504,7 @@ function MainApp() {
     resolveTheme(loadThemeChoice()),
   );
   /* Logo 配色 + 主题联动：选 Logo 时若联动开，主题切到对应配色主题；
-     手动选别的主题则关联动（选的正是当前 Logo 的配色主题则保持）。 */
+     选配色主题则同步 Logo/吉祥物并打开联动；手动选非配色主题则关联动。 */
   const [logoColor, setLogoColor] = useState<LogoColorId>(loadLogoColor);
   const [followLogo, setFollowLogo] = useState<boolean>(loadFollowLogo);
   const pickLogoColor = useCallback(
@@ -508,7 +518,15 @@ function MainApp() {
   const pickTheme = useCallback(
     (id: ThemeChoice) => {
       setThemeChoice(id);
-      if (followLogo && id !== brandThemeId(logoColor)) {
+      if (isBrandTheme(id)) {
+        /* 选配色主题 = 选这套品牌色：Logo/吉祥物（同源 logoColor）同步，
+           跟随打开，之后改 Logo 主题继续跟。 */
+        const color = id.slice(6) as LogoColorId;
+        setLogoColor(color);
+        saveLogoColor(color);
+        setFollowLogo(true);
+        saveFollowLogo(true);
+      } else if (followLogo && id !== brandThemeId(logoColor)) {
         setFollowLogo(false);
         saveFollowLogo(false);
       }
@@ -527,6 +545,7 @@ function MainApp() {
     applyFavicon(logoColor);
   }, [logoColor]);
   const [themePop, setThemePop] = useState<{ x: number; y: number } | null>(null);
+  const [themePopScroll, setThemePopScroll] = useState<"more" | "end" | "none">("more");
   const [footMore, setFootMore] = useState<{ x: number; y: number } | null>(null);
   /* 侧栏改造：底部「新建」分体钮的菜单 + 收藏区折叠（持久化） */
   const [newMenu, setNewMenu] = useState<{ x: number; y: number } | null>(null);
@@ -697,14 +716,15 @@ function MainApp() {
         [clipOpen, () => setClipOpen(false)],
         [quickOpen, () => setQuickOpen(false)],
         [paletteOpen, () => setPaletteOpen(false)],
-        [mobileMeOpen, () => setMobileMeOpen(false)],
-        [mobileFavOpen, () => setMobileFavOpen(false)],
+        /* 浮层在弹层之上（如「我的」里开主题），Esc 先关浮层 */
         [Boolean(iconPicker), () => setIconPicker(null)],
         [Boolean(themePop), () => setThemePop(null)],
         [Boolean(footMore), () => setFootMore(null)],
         [Boolean(newMenu), () => setNewMenu(null)],
         [Boolean(coverPop), () => setCoverPop(null)],
         [Boolean(topMenu), () => setTopMenu(null)],
+        [mobileMeOpen, () => setMobileMeOpen(false)],
+        [mobileFavOpen, () => setMobileFavOpen(false)],
         [drawerOpen, () => setDrawerOpen(false)],
       ];
       const hit = closers.find(([open]) => open);
@@ -736,6 +756,133 @@ function MainApp() {
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, [iconPicker, topMenu, themePop, coverPop, footMore, newMenu]);
+
+  /* 浮层菜单键盘（新建/更多/主题/顶栏/封面/图标）：打开移焦入菜单
+     （主题落在当前项），↑↓/Home/End 移焦，Tab 穿出即关，
+     Esc 关闭后焦点回触发元素（全局 Esc 处理器负责关，这里负责回焦）。 */
+  const popKey = newMenu ? "new" : footMore ? "foot" : themePop ? "theme"
+    : topMenu ? "top" : coverPop ? "cover" : iconPicker ? "icon" : null;
+  const popTriggerRef = useRef<HTMLElement | null>(null);
+  const popPrevKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prevKey = popPrevKeyRef.current;
+    popPrevKeyRef.current = popKey;
+    if (popKey && popKey !== prevKey) {
+      const active = document.activeElement as HTMLElement | null;
+      /* 从另一个菜单跳过来时（如更多→主题）触发元素已卸载，保留原触发 */
+      if (active && active !== document.body && !active.closest("[data-pop]"))
+        popTriggerRef.current = active;
+      const pop = document.querySelector<HTMLElement>("[data-pop]");
+      const target =
+        pop?.querySelector<HTMLElement>("[data-pop-current='true']") ??
+        pop?.querySelector<HTMLElement>("button:not(:disabled), input, [tabindex]");
+      target?.focus();
+      target?.scrollIntoView({ block: "nearest" });
+    }
+    if (!popKey && prevKey) {
+      const active = document.activeElement;
+      if (!active || active === document.body)
+        popTriggerRef.current?.focus?.();
+      popTriggerRef.current = null;
+    }
+  }, [popKey]);
+  useEffect(() => {
+    if (!popKey) return;
+    const closeAllPops = () => {
+      setIconPicker(null); setTopMenu(null); setThemePop(null);
+      setCoverPop(null); setFootMore(null); setNewMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Tab") { closeAllPops(); return; }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+      const pop = document.querySelector<HTMLElement>("[data-pop]");
+      if (!pop) return;
+      const items = [...pop.querySelectorAll<HTMLElement>(
+        "button:not(:disabled), input:not([type='file'])",
+      )].filter((el) => el.offsetParent !== null);
+      if (!items.length) return;
+      e.preventDefault();
+      const i = items.indexOf(document.activeElement as HTMLElement);
+      const next = e.key === "Home" ? 0
+        : e.key === "End" ? items.length - 1
+        : e.key === "ArrowDown" ? (i + 1) % items.length
+        : (i - 1 + items.length) % items.length;
+      items[next].focus();
+      items[next].scrollIntoView({ block: "nearest" });
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [popKey]);
+
+  /* 弹窗焦点管理（设置及其余 modal）：打开移焦首个可聚焦元素，
+     Tab 在弹窗内循环（焦点陷阱），关闭回焦打开前的元素。
+     以 DOM 中最后一个 .modal 为最上层，嵌套弹窗（设置里删确认等）自动接管。 */
+  const anyModalOpen = Boolean(
+    settingsOpen || importOpen || importReport || templatesOpen ||
+    saveTplName !== null || versionPreview || deleteTarget || trashOpen ||
+    diaryOpen || connectOpen || clipOpen || quickOpen || snapshotView ||
+    shareOpen || ragOpen || paletteOpen || mobileMeOpen || mobileFavOpen,
+  );
+  const modalTriggerRef = useRef<HTMLElement | null>(null);
+  const modalElRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!anyModalOpen) {
+      modalElRef.current = null;
+      const active = document.activeElement;
+      if ((!active || active === document.body) && modalTriggerRef.current?.isConnected)
+        modalTriggerRef.current.focus();
+      modalTriggerRef.current = null;
+      return;
+    }
+    /* 懒加载弹窗（设置/剪藏等 Suspense）可能晚一帧挂载，轮询等它出现 */
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      const modals = document.querySelectorAll<HTMLElement>(
+        ".modal, .palette, .rag-panel, .share-pop, .mobile-me-sheet",
+      );
+      const top = modals[modals.length - 1];
+      if (!top || top === modalElRef.current) {
+        if (++tries > 40) window.clearInterval(timer);
+        return;
+      }
+      window.clearInterval(timer);
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active !== document.body && !top.contains(active) &&
+          !modalElRef.current?.contains(active))
+        modalTriggerRef.current = active;
+      modalElRef.current = top;
+      if (!top.contains(document.activeElement)) {
+        const first = top.querySelector<HTMLElement>(
+          "input:not([type='file']):not([hidden]), textarea, select, button:not(:disabled), a[href], [tabindex]:not([tabindex='-1'])",
+        );
+        (first ?? top).focus();
+      }
+    }, 50);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const top = modalElRef.current;
+      if (!top || !top.isConnected) return;
+      const items = [...top.querySelectorAll<HTMLElement>(
+        "button:not(:disabled), input:not([type='file']):not([hidden]), textarea, select, a[href], [tabindex]:not([tabindex='-1'])",
+      )].filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (!items.length) { e.preventDefault(); return; }
+      const first = items[0], last = items[items.length - 1];
+      const active = document.activeElement as HTMLElement;
+      if (e.shiftKey && (active === first || !top.contains(active))) {
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && (active === last || !top.contains(active))) {
+        e.preventDefault(); first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [anyModalOpen, settingsOpen, deleteTarget, importOpen, templatesOpen,
+      trashOpen, versionPreview, saveTplName, importReport, diaryOpen,
+      connectOpen, clipOpen, quickOpen, snapshotView, shareOpen, ragOpen,
+      paletteOpen, mobileMeOpen, mobileFavOpen]);
 
   /* 图床二期：页面有效可见范围（祖先链任一私有/受限即受限，
      外链分流判定用）；单机新附件统一落附件记录 attachment:<id>。 */
@@ -1047,27 +1194,55 @@ function MainApp() {
     (pageId: string) => {
       focusEditorFor.current = pageId;
       if (focusEditorTimer.current) window.clearInterval(focusEditorTimer.current);
-      let tries = 0;
-      const tick = () => {
-        // 用户已主动点去别处（焦点不在标题上）就不再抢焦点
-        if (
-          focusEditorFor.current !== pageId ||
-          (document.activeElement !== titleRef.current &&
-            document.activeElement !== document.body)
-        ) {
-          if (focusEditorTimer.current) window.clearInterval(focusEditorTimer.current);
-          focusEditorTimer.current = null;
-          return;
-        }
-        if (tryFocusEditor() || ++tries > 100) {
-          focusEditorFor.current = null;
-          if (focusEditorTimer.current) window.clearInterval(focusEditorTimer.current);
-          focusEditorTimer.current = null;
+      /* 焦点转移是异步的（编辑器懒加载/文档挂载）：等待期间快打的字
+         若还落在标题里会串进标题。先把标题失焦并拦截可打印键缓冲，
+         编辑器聚焦成功后把缓冲文字补插到正文；用户点去别处则放弃缓冲。 */
+      let buffered = "";
+      let done = false;
+      const cleanup = () => {
+        window.removeEventListener("keydown", onKey, true);
+        if (focusEditorTimer.current) window.clearInterval(focusEditorTimer.current);
+        focusEditorTimer.current = null;
+        if (focusEditorFor.current === pageId) focusEditorFor.current = null;
+      };
+      const onKey = (e: KeyboardEvent) => {
+        if (done || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key.length === 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          buffered += e.key;
+        } else if (e.key === "Backspace") {
+          e.preventDefault();
+          e.stopPropagation();
+          buffered = buffered.slice(0, -1);
         }
       };
+      let tries = 0;
+      const tick = () => {
+        if (done) return;
+        const active = document.activeElement;
+        if (
+          focusEditorFor.current !== pageId ||
+          (active !== titleRef.current && active !== document.body &&
+            !active?.closest?.("[data-testid='editor']"))
+        ) {
+          done = true;
+          cleanup();
+          return;
+        }
+        if (tryFocusEditor()) {
+          done = true;
+          cleanup();
+          if (buffered) document.execCommand("insertText", false, buffered);
+          return;
+        }
+        if (++tries > 200) { done = true; cleanup(); }
+      };
       tick();
-      if (focusEditorFor.current === pageId) {
-        focusEditorTimer.current = window.setInterval(tick, 100);
+      if (!done) {
+        titleRef.current?.blur();
+        window.addEventListener("keydown", onKey, true);
+        focusEditorTimer.current = window.setInterval(tick, 16);
       }
     },
     [tryFocusEditor],
@@ -3553,6 +3728,7 @@ function MainApp() {
           <div
             className="modal snapshot-modal"
             role="dialog"
+            aria-modal="true"
             aria-label="原文快照"
             onClick={(e) => e.stopPropagation()}
           >
@@ -3612,6 +3788,7 @@ function MainApp() {
       {newMenu && (
         <div
           className="foot-more-menu new-menu"
+          data-pop="new"
           role="menu"
           aria-label="新建"
           style={{
@@ -3643,6 +3820,7 @@ function MainApp() {
       {footMore && (
         <div
           className="foot-more-menu"
+          data-pop="foot"
           role="menu"
           aria-label="更多"
           style={{
@@ -3690,10 +3868,30 @@ function MainApp() {
       {/* 主题选择浮层 */}
       {themePop && (
         <div
-          className="theme-pop"
+          className={
+            "theme-pop" +
+            (themePopScroll === "end" ? " at-end" : themePopScroll === "none" ? " no-scroll" : "")
+          }
+          data-pop="theme"
+          role="menu"
+          aria-label="选择主题"
+          ref={(el) => {
+            if (el) {
+              const next = el.scrollHeight <= el.clientHeight + 1 ? "none"
+                : el.scrollTop + el.clientHeight >= el.scrollHeight - 4 ? "end" : "more";
+              if (next !== themePopScroll) setThemePopScroll(next);
+            }
+          }}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            setThemePopScroll(
+              el.scrollHeight <= el.clientHeight + 1 ? "none"
+              : el.scrollTop + el.clientHeight >= el.scrollHeight - 4 ? "end" : "more",
+            );
+          }}
           style={{
-            left: Math.min(themePop.x, window.innerWidth - 264),
-            bottom: window.innerHeight - themePop.y,
+            left: Math.max(8, Math.min(themePop.x, window.innerWidth - 268)),
+            bottom: Math.max(8, window.innerHeight - themePop.y),
           }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -3701,6 +3899,9 @@ function MainApp() {
           {THEME_OPTIONS.map((t) => (
             <button
               key={t.id}
+              role="menuitemradio"
+              aria-checked={themeChoice === t.id}
+              data-pop-current={themeChoice === t.id ? "true" : undefined}
               className="theme-option"
               onClick={() => {
                 pickTheme(t.id);
@@ -3732,9 +3933,18 @@ function MainApp() {
       {coverPop && selected && (
         <div
           className="cover-pop"
+          data-pop="cover"
+          role="menu"
+          aria-label="选择封面"
           style={{
-            left: Math.max(8, Math.min(coverPop.x, window.innerWidth - 356)),
-            top: Math.min(coverPop.y, window.innerHeight - 340),
+            left: Math.max(
+              12,
+              Math.min(
+                coverPop.x,
+                window.innerWidth - Math.min(340, window.innerWidth - 24) - 12,
+              ),
+            ),
+            top: Math.max(8, Math.min(coverPop.y, window.innerHeight - 340)),
           }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -3789,9 +3999,12 @@ function MainApp() {
       {iconPicker && selected && (
         <div
           className="icon-picker"
+          data-pop="icon"
+          role="menu"
+          aria-label="选择页面图标"
           style={{
-            left: Math.min(iconPicker.x, window.innerWidth - 330),
-            top: Math.min(iconPicker.y, window.innerHeight - 260),
+            left: Math.max(8, Math.min(iconPicker.x, window.innerWidth - 330)),
+            top: Math.max(8, Math.min(iconPicker.y, window.innerHeight - 260)),
           }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -3816,7 +4029,10 @@ function MainApp() {
       {topMenu && selected && (
         <div
           className="context-menu"
-          style={{ left: topMenu.x, top: topMenu.y, transformOrigin: "top right" }}
+          data-pop="top"
+          role="menu"
+          aria-label="页面更多操作"
+          style={{ left: Math.max(8, Math.min(topMenu.x, window.innerWidth - 208)), top: Math.max(8, Math.min(topMenu.y, window.innerHeight - 320)), transformOrigin: "top right" }}
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -3945,6 +4161,10 @@ function MainApp() {
           onFollowLogo={toggleFollowLogo}
           pageCount={alivePages.length}
           trashCount={trashPages.length}
+          onConnect={() => {
+            setSettingsOpen(false);
+            setConnectOpen(true);
+          }}
           onClose={() => setSettingsOpen(false)}
           toast={showToast}
         />
@@ -3954,7 +4174,7 @@ function MainApp() {
       {/* 导入：MD 文件 / 文件夹 / Notion 导出包 */}
       {importOpen && (
         <div className="modal-backdrop" onClick={() => setImportOpen(false)}>
-          <div className="modal import-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal import-modal" role="dialog" aria-modal="true" aria-label="导入" onClick={(e) => e.stopPropagation()}>
             <h3>导入</h3>
             <p>把已有笔记带进来。</p>
             <div className="import-options">
@@ -4047,7 +4267,7 @@ function MainApp() {
       {/* 导入对账报告 */}
       {importReport && (
         <div className="modal-backdrop" onClick={() => setImportReport(null)}>
-          <div className="modal report-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal report-modal" role="dialog" aria-modal="true" aria-label="导入完成" onClick={(e) => e.stopPropagation()}>
             <h3>导入完成{importReport.source ? `（${importReport.source}）` : ""}</h3>
             <div className="report-stats">
               <span>
@@ -4098,7 +4318,7 @@ function MainApp() {
       {/* 模板库 */}
       {templatesOpen && (
         <div className="modal-backdrop" onClick={() => setTemplatesOpen(false)}>
-          <div className="modal templates-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal templates-modal" role="dialog" aria-modal="true" aria-label="模板" onClick={(e) => e.stopPropagation()}>
             <h3>模板</h3>
             <p>选模板新建页面。</p>
             <div className="template-grid">
@@ -4155,7 +4375,7 @@ function MainApp() {
       {/* 存为模板 */}
       {saveTplName !== null && (
         <div className="modal-backdrop" onClick={() => setSaveTplName(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="存为模板" onClick={(e) => e.stopPropagation()}>
             <h3>存为模板</h3>
             <p>当前页存入模板库。</p>
             <input
@@ -4185,7 +4405,7 @@ function MainApp() {
       {/* 版本预览（只读） */}
       {versionPreview && (
         <div className="modal-backdrop" onClick={() => setVersionPreview(null)}>
-          <div className="modal version-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal version-modal" role="dialog" aria-modal="true" aria-label="版本预览" onClick={(e) => e.stopPropagation()}>
             <h3>
               {versionPreview.title || "无标题"}
               <span className="version-when">
@@ -4238,7 +4458,7 @@ function MainApp() {
       {/* 删除确认 */}
       {deleteTarget && (
         <div className="modal-backdrop" onClick={() => setDeleteTarget(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal" role="alertdialog" aria-modal="true" aria-label="删除页面确认" onClick={(e) => e.stopPropagation()}>
             <h3>删除「{deleteTarget.title || "无标题"}」？</h3>
             <p>页面及其子页面会移入回收站，{getTrashRetentionDays() > 0 ? `${getTrashRetentionDays()} 天内可恢复，超期自动清理` : "可随时恢复（自动清理已关闭）"}。</p>
             <div className="modal-actions">
@@ -4256,7 +4476,7 @@ function MainApp() {
       {/* 回收站 */}
       {trashOpen && (
         <div className="modal-backdrop" onClick={() => setTrashOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="回收站" onClick={(e) => e.stopPropagation()}>
             <h3>回收站</h3>
             {trashPages.length === 0 ? (
               <p>回收站是空的。删除的页面会在这里{getTrashRetentionDays() > 0 ? `保留 ${getTrashRetentionDays()} 天，超期自动清理` : "一直保留（自动清理已关闭）"}。</p>

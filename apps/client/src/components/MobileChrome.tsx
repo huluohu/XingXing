@@ -138,7 +138,7 @@ export function MobileFavoritesSheet(props: {
     <div className="mobile-me-backdrop" onClick={props.onClose}>
       <div
         className="mobile-me-sheet mobile-fav-sheet"
-        role="dialog"
+        role="dialog" aria-modal="true"
         aria-label="收藏"
         onClick={(e) => e.stopPropagation()}
       >
@@ -357,7 +357,7 @@ export function MobileMeSheet(props: {
     <div className="mobile-me-backdrop" onClick={props.onClose}>
       <div
         className="mobile-me-sheet"
-        role="dialog"
+        role="dialog" aria-modal="true"
         aria-label="我的"
         onClick={(e) => e.stopPropagation()}
       >

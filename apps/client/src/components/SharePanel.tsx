@@ -170,7 +170,7 @@ export default function SharePanel(props: {
   };
 
   return (
-    <div className="share-pop" role="dialog" aria-label="分享">
+    <div className="share-pop" role="dialog" aria-modal="true" aria-label="分享">
       <div className="share-head">
         <span>分享「{page.title || "无标题"}」</span>
         <button className="icon-btn" aria-label="关闭" onClick={props.onClose}><X size={16} /></button>
@@ -230,7 +230,7 @@ export default function SharePanel(props: {
         {shareOn && (
           <>
             <div className="link-row">
-              <input readOnly value={shareUrl || "链接已生成"} />
+              <input readOnly aria-label="公开分享链接" value={shareUrl || "链接已生成"} />
               {shareUrl ? (
                 <button className="ghost-btn small" onClick={() => void copy(shareUrl, "share")}>
                   {copied === "share" ? <Check size={14} /> : <Copy size={14} />} 复制
@@ -275,9 +275,9 @@ export default function SharePanel(props: {
       <div className="share-section">
         <div className="share-label"><Mail size={14} /> 邀请加入工作区</div>
         <div className="invite-row">
-          <input placeholder="邮箱（可选，填了尝试发邮件）" value={inviteEmail}
+          <input aria-label="邀请邮箱" placeholder="邮箱（可选，填了尝试发邮件）" value={inviteEmail}
             onChange={(e) => setInviteEmail(e.target.value)} />
-          <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
+          <select aria-label="邀请角色" value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
             <option value="viewer">只读</option>
             <option value="member">成员</option>
             <option value="admin">管理员</option>
@@ -288,7 +288,7 @@ export default function SharePanel(props: {
         </div>
         {inviteLink && (
           <div className="link-row">
-            <input readOnly value={inviteLink} />
+            <input readOnly aria-label="邀请链接" value={inviteLink} />
             <button className="ghost-btn small" onClick={() => void copy(inviteLink, "invite")}>
               {copied === "invite" ? <Check size={14} /> : <Copy size={14} />} 复制
             </button>

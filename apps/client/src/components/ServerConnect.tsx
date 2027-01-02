@@ -177,7 +177,7 @@ export default function ServerConnect({
     <div className="modal-backdrop" onClick={onClose}>
       <div
         className="modal connect-modal"
-        role="dialog"
+        role="dialog" aria-modal="true"
         aria-label="连接服务端"
         onClick={(e) => e.stopPropagation()}
       >
