@@ -7,7 +7,7 @@
 //! 协议协商同远程：握手版 2024-11-05…2025-11-25，无握手直调亦可。
 //!
 //! 数据库路径解析顺序：--db <path> > 环境变量 MIGU_DB >
-//! Tauri app_data_dir（identifier app.xingxing）下的 xingxing.db。
+//! Tauri app_data_dir（identifier app.migu）下的 migu.db。
 
 use crate::markdown::{blocks_to_markdown, parse_markdown};
 use crate::store_core::{
@@ -160,7 +160,7 @@ fn tools_list() -> Value {
 /* ---------- 路径 / 工作区 ---------- */
 
 fn default_db_path() -> PathBuf {
-    // 与 Tauri app_data_dir 同口径：data_dir / identifier(app.xingxing)
+    // 与 Tauri app_data_dir 同口径：data_dir / identifier(app.migu)
     let base = if cfg!(target_os = "macos") {
         std::env::var_os("HOME")
             .map(|h| PathBuf::from(h).join("Library/Application Support"))
@@ -173,8 +173,8 @@ fn default_db_path() -> PathBuf {
     };
     let default = base
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("app.xingxing")
-        .join("xingxing.db");
+        .join("app.migu")
+        .join("migu.db");
     // 用户在设置里改过本地数据位置时，配置在 app_config_dir 下
     // data-location.json（mac/win 与 app_data 同基目录，Linux 为
     // XDG_CONFIG_HOME 或 ~/.config），MCP 必须跟随同一份数据。
@@ -182,7 +182,7 @@ fn default_db_path() -> PathBuf {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .map(|b| b.join("app.xingxing"))
+            .map(|b| b.join("app.migu"))
     } else {
         default.parent().map(|p| p.to_path_buf())
     };
@@ -191,7 +191,7 @@ fn default_db_path() -> PathBuf {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                 if let Some(custom) = v.get("dataDir").and_then(|d| d.as_str()) {
                     if !custom.trim().is_empty() {
-                        return PathBuf::from(custom).join("xingxing.db");
+                        return PathBuf::from(custom).join("migu.db");
                     }
                 }
             }
@@ -213,12 +213,9 @@ fn resolve_db_path(args: &[String]) -> PathBuf {
         }
         i += 1;
     }
-    // MIGU_DB 优先，旧名 XINGXING_DB 保留兼容
-    for key in ["MIGU_DB", "XINGXING_DB"] {
-        if let Ok(p) = std::env::var(key) {
-            if !p.is_empty() {
-                return PathBuf::from(p);
-            }
+    if let Ok(p) = std::env::var("MIGU_DB") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
         }
     }
     default_db_path()

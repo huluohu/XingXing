@@ -12,7 +12,7 @@ import { isTauri } from "../storage/tauri";
 export type ProxyMode = "system" | "manual" | "direct";
 export interface ProxySettings { mode: ProxyMode; url: string }
 
-const KEY = "xx-proxy-settings";
+const KEY = "migu-proxy-settings";
 export function loadProxySettings(): ProxySettings {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || "{}") as Partial<ProxySettings>;

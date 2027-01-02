@@ -131,7 +131,7 @@ mod tests {
     use super::*;
 
     fn fake_server_script() -> std::path::PathBuf {
-        let path = std::env::temp_dir().join("xx-fake-mcp-server.cjs");
+        let path = std::env::temp_dir().join("migu-fake-mcp-server.cjs");
         std::fs::write(
             &path,
             r#"
@@ -181,7 +181,7 @@ rl.on("line", (line) => {
     #[test]
     fn stdio_bad_command_errors() {
         let err = mcp_stdio(
-            "xx-no-such-command-xyz".to_string(),
+            "migu-no-such-command-xyz".to_string(),
             vec![],
             vec![serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize"})],
             Some(5_000),

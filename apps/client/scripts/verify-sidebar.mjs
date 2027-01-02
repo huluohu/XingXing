@@ -128,7 +128,7 @@ try {
   const seed = buildSeed();
   await page.evaluate(async (seed) => {
     const db = await new Promise((res, rej) => {
-      const req = indexedDB.open("xingxing");
+      const req = indexedDB.open("migu");
       req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error);
     });
     const ws = await new Promise((res, rej) => {
@@ -141,7 +141,7 @@ try {
       for (const d of seed.docs) tx.objectStore("docs").put(d);
       tx.oncomplete = res; tx.onerror = () => rej(tx.error);
     });
-    localStorage.setItem("xx-favorites", JSON.stringify(seed.favIds));
+    localStorage.setItem("migu-favorites", JSON.stringify(seed.favIds));
   }, seed);
   await page.reload({ waitUntil: "load" });
   await page.waitForSelector(".page-title");

@@ -211,7 +211,7 @@ try {
 
   // 刷新持久化：封面/标签/双链都在（恢复目标页后查元数据）
   const meta = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const pages = await storage.listPages(ws.id);
     const target = pages.find((p) => p.title === "产品思考 v2");

@@ -15,8 +15,8 @@ export const RELEASES_MANIFEST =
 export const RELEASES_PAGE =
   "https://github.com/huluohu/Migu/releases/latest";
 
-const AUTO_KEY = "xx-update-auto";
-const SKIP_KEY = "xx-update-skip";
+const AUTO_KEY = "migu-update-auto";
+const SKIP_KEY = "migu-update-skip";
 
 // ---------- 纯逻辑（verify-update 以 mock API + UA 模拟覆盖） ----------
 
@@ -466,7 +466,7 @@ export function UpdateSidebarHint(props: { onOpen: () => void }) {
           width: 7,
           height: 7,
           borderRadius: "50%",
-          background: "var(--xx-cinnabar)",
+          background: "var(--mg-cinnabar)",
           marginLeft: 2,
           flexShrink: 0,
         }}
@@ -526,7 +526,7 @@ export function UpdateSettingsPane(props: {
         }}
       >
         <strong style={{ fontSize: 14 }}>版本更新</strong>
-        <span style={{ color: "var(--xx-ink-soft)", fontSize: 13 }}>
+        <span style={{ color: "var(--mg-ink-soft)", fontSize: 13 }}>
           {release && s.hasUpdate && `最新 v${release.version}`}
           {release && !s.hasUpdate && "已是最新版"}
           {!release && "启动时自动检查，也可手动查"}
@@ -552,17 +552,17 @@ export function UpdateSettingsPane(props: {
       {release && s.hasUpdate && (
         <div
           style={{
-            border: "1px solid var(--xx-border)",
-            borderRadius: "var(--xx-radius)",
+            border: "1px solid var(--mg-border)",
+            borderRadius: "var(--mg-radius)",
             padding: "10px 12px",
             marginBottom: 10,
-            background: "var(--xx-bg-panel)",
+            background: "var(--mg-bg-panel)",
           }}
         >
           <div style={{ fontWeight: 600, marginBottom: 6 }}>
             {release.name}
             {isSkipped && (
-              <span style={{ color: "var(--xx-ink-soft)", fontWeight: 400 }}>
+              <span style={{ color: "var(--mg-ink-soft)", fontWeight: 400 }}>
                 （已跳过此版本）
               </span>
             )}
@@ -574,7 +574,7 @@ export function UpdateSettingsPane(props: {
                 whiteSpace: "pre-wrap",
                 fontSize: 13,
                 lineHeight: 1.6,
-                color: "var(--xx-ink-soft)",
+                color: "var(--mg-ink-soft)",
                 maxHeight: 180,
                 overflowY: "auto",
                 marginBottom: 10,
@@ -685,9 +685,9 @@ export function UpdateSettingsPane(props: {
             <code
               data-testid="update-docker-cmd"
               style={{
-                background: "var(--xx-bg-code)",
-                border: "1px solid var(--xx-border)",
-                borderRadius: "var(--xx-radius-sm)",
+                background: "var(--mg-bg-code)",
+                border: "1px solid var(--mg-border)",
+                borderRadius: "var(--mg-radius-sm)",
                 padding: "6px 10px",
                 fontSize: 13,
                 overflowX: "auto",

@@ -210,7 +210,7 @@ export async function exportWorkspace(
       url.match(/\/api\/attachments\/([0-9a-fA-F-]{36})/)?.[1];
     if (!attId) return url; // 外链图片保持原链接
     placeholderSeq += 1;
-    const token = `xx-export-attachment-${placeholderSeq}`;
+    const token = `migu-export-attachment-${placeholderSeq}`;
     const entry = pendingAttachments.get(attId) ?? {
       original: url,
       placeholders: [],

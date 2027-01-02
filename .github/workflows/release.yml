@@ -298,8 +298,6 @@ jobs:
           tags: |
             ghcr.io/huluohu/migu:${{ env.TAG }}
             ghcr.io/huluohu/migu:latest
-            ghcr.io/huluohu/xingxing:${{ env.TAG }}
-            ghcr.io/huluohu/xingxing:latest
 
   publish-release:
     name: 转正式发布（全部资产就绪后）

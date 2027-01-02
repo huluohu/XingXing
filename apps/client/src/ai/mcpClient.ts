@@ -33,8 +33,8 @@ export interface McpTool {
   inputSchema: Record<string, unknown>;
 }
 
-const MCP_SERVERS_KEY = "xx-mcp-servers";
-const MCP_SERVERS_EVENT = "xx-mcp-servers-changed";
+const MCP_SERVERS_KEY = "migu-mcp-servers";
+const MCP_SERVERS_EVENT = "migu-mcp-servers-changed";
 
 export function loadMcpServers(): McpServerConfig[] {
   try {

@@ -259,7 +259,7 @@ export async function aiFetch(
         signal,
       });
       // 无上游头 = 代理自身错误（登录过期/SSRF 拒绝/服务端够不到供应商）
-      if (!resp.ok && !resp.headers.get("x-xx-ai-upstream")) {
+      if (!resp.ok && !resp.headers.get("x-migu-ai-upstream")) {
         const detail = await readErrorDetail(resp);
         if (resp.status === 401) {
           throw new AiRequestError(

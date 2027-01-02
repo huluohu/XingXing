@@ -14,7 +14,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const shots = path.join(root, "docs/m0-screenshots");
 const PORT = 33234;
 const BASE = `http://127.0.0.1:${PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-storage-web-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-storage-web-"));
 
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -70,7 +70,7 @@ try {
   await page.waitForSelector(".empty-state img");
   // 经真实存储接口造数据：正文页 + 回收站页 + 孤儿附件 + 被引用附件
   const seeded = await page.evaluate(async () => {
-    const s = window.__xxStorage;
+    const s = window.__mgStorage;
     const ws = await s.getWorkspace();
     const mk = async (title, text) => {
       const p = await s.createPage({ workspaceId: ws.id, parentId: null, title });
@@ -124,7 +124,7 @@ try {
     { timeout: 15000 },
   );
   const after = await page.evaluate(async (wsId) => {
-    const s = window.__xxStorage;
+    const s = window.__mgStorage;
     return s.storageStats(wsId);
   }, seeded.wsId);
   check("单机一键清理后回收站与孤儿归零",

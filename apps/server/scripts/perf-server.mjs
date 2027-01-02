@@ -35,7 +35,7 @@ const lay = layout(PAGES);
 // 数据目录放仓库磁盘：PGlite 全量语料数 GB，/tmp 可能是小 tmpfs 会写爆。
 const perfTmpBase = process.env.PERF_TMP || path.join(root, ".perf-tmp");
 mkdirSync(perfTmpBase, { recursive: true });
-const dataDir = mkdtempSync(path.join(perfTmpBase, "xx-perf-server-"));
+const dataDir = mkdtempSync(path.join(perfTmpBase, "migu-perf-server-"));
 const pgliteDir = path.join(dataDir, "pglite");
 const attachDir = path.join(dataDir, "attachments");
 

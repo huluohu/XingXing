@@ -23,7 +23,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const shots = path.join(root, "docs/m0-screenshots");
 const PORT = 33214;
 const BASE = `http://127.0.0.1:${PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-p2b-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-p2b-"));
 const results = [];
 const check = (name, ok, detail = "") => {
   results.push({ name, ok });
@@ -306,11 +306,11 @@ try {
   await p0.screenshot({ path: path.join(shots, "33-comments.png") });
   /* 引用点击定位高亮 */
   await p0.click(".comment-quote");
-  await p0.waitForFunction(() => document.querySelector(".xx-block-flash"), { timeout: 5000 });
+  await p0.waitForFunction(() => document.querySelector(".mg-block-flash"), { timeout: 5000 });
   check("块引用点击定位高亮", true);
   /* 删块 → 孤立态（经存储删块后重开页面） */
   await p0.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const wsLocal = await storage.getWorkspace();
     const pages = await storage.listPages(wsLocal.id);
     const target = pages.find((x) => x.title === "单机评论页");

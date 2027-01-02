@@ -23,7 +23,7 @@ const ROWS = 5000;
 const lay = layout(PAGES);
 const perfTmpBase = process.env.PERF_TMP || path.join(root, ".perf-tmp");
 mkdirSync(perfTmpBase, { recursive: true });
-const dataDir = mkdtempSync(path.join(perfTmpBase, "xx-perf-storage-"));
+const dataDir = mkdtempSync(path.join(perfTmpBase, "migu-perf-storage-"));
 const pgliteDir = path.join(dataDir, "pglite");
 const attachDir = path.join(dataDir, "attachments");
 mkdirSync(attachDir, { recursive: true });

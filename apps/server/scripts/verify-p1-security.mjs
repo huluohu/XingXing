@@ -101,8 +101,8 @@ const receiver = createServer((req, res) => {
 });
 await new Promise((r) => receiver.listen(HOOK_PORT, "127.0.0.1", r));
 
-const dirA = mkdtempSync(path.join(tmpdir(), "xx-p1a-"));
-const dirB = mkdtempSync(path.join(tmpdir(), "xx-p1b-"));
+const dirA = mkdtempSync(path.join(tmpdir(), "migu-p1a-"));
+const dirB = mkdtempSync(path.join(tmpdir(), "migu-p1b-"));
 let srvA, srvB;
 try {
   /* ---------- 实例 A：默认安全姿态（无 ALLOW_* 环境变量） ---------- */

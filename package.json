@@ -9,7 +9,7 @@
     "dev:server": "npm run dev -w @migu/server",
     "start:server": "npm run start -w @migu/server"
   },
-  "version": "0.1.5",
+  "version": "0.2.0",
   "workspaces": [
     "apps/client",
     "apps/server",

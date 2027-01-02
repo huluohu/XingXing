@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const PORT = 33231;
 const BASE = `http://127.0.0.1:${PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-storage-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-storage-"));
 const attachDir = path.join(dataDir, "attachments");
 
 const results = [];

@@ -13,7 +13,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const shots = path.join(root, "docs/m0-screenshots");
 const PORT = 33214;
 const BASE = `http://127.0.0.1:${PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-m2c-shot-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-m2c-shot-"));
 const server = spawn("node", ["apps/server/dist/index.js"], {
   cwd: root,
   env: {
@@ -69,7 +69,7 @@ try {
   const pg = await ctx.newPage();
   await pg.goto(BASE);
   await pg.evaluate((session) => {
-    localStorage.setItem("xx-server-session", JSON.stringify(session));
+    localStorage.setItem("migu-server-session", JSON.stringify(session));
   }, {
     baseUrl: BASE, email: "owner@test.dev",
     accessToken: token, refreshToken: reg.data.tokens.refreshToken, workspaceId: ws,

@@ -1,6 +1,6 @@
 [package]
 name = "migu"
-version = "0.1.5"
+version = "0.2.0"
 description = "迷谷 MIGU — 本地优先知识库"
 edition = "2021"
 

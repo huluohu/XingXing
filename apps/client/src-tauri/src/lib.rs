@@ -3,6 +3,7 @@
 //! 页内 HTML5 DnD、块拖拽排序全失效；文件拖入路径 M1 用 Pointer Events
 //! 自研方案解决（见 docs/research-tech-stack.md 拖拽节）。
 
+mod legacy_import;
 mod markdown;
 mod mcp;
 mod mcp_client;
@@ -157,6 +158,7 @@ pub fn run() {
             storage::get_data_location,
             storage::confirm_default_data_location,
             storage::set_data_location,
+            storage::import_legacy_data,
             storage::restart_app,
             mcp_client::mcp_stdio,
             get_system_proxy,

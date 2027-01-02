@@ -39,14 +39,14 @@ export interface ServerSession {
 
 /** 本端标识：元数据事件回声过滤 + 离线队列归属。 */
 export const CLIENT_ID =
-  localStorage.getItem("xx-client-id") ??
+  localStorage.getItem("migu-client-id") ??
   (() => {
     const id = crypto.randomUUID();
-    localStorage.setItem("xx-client-id", id);
+    localStorage.setItem("migu-client-id", id);
     return id;
   })();
 
-const SESSION_KEY = "xx-server-session";
+const SESSION_KEY = "migu-server-session";
 
 export function loadServerSession(): ServerSession | null {
   try {
@@ -93,7 +93,7 @@ async function rawRequest<T>(
     headers: {
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
-      "x-xx-client": CLIENT_ID,
+      "x-migu-client": CLIENT_ID,
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -142,7 +142,7 @@ interface QueuedWrite {
   body?: unknown;
   at: number;
 }
-const QUEUE_KEY = "xx-offline-queue";
+const QUEUE_KEY = "migu-offline-queue";
 
 export class ApiStorage implements Storage {
   private session: ServerSession;
@@ -413,7 +413,7 @@ export class ApiStorage implements Storage {
         headers: {
           authorization: `Bearer ${this.session.accessToken}`,
           "content-type": file.type || "application/octet-stream",
-          "x-xx-client": CLIENT_ID,
+          "x-migu-client": CLIENT_ID,
         },
         body: file,
       },

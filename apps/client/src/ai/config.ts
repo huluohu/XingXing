@@ -37,8 +37,8 @@ export interface AiConfig {
   privacyAcked: boolean;
 }
 
-export const AI_CONFIG_KEY = "xx-ai-config";
-const AI_CONFIG_EVENT = "xx-ai-config-changed";
+export const AI_CONFIG_KEY = "migu-ai-config";
+const AI_CONFIG_EVENT = "migu-ai-config-changed";
 
 export const DEFAULT_AI_CONFIG: AiConfig = {
   enabled: true,

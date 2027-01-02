@@ -3,16 +3,35 @@
 版本号全仓统一（根/client/server/core 的 package.json、src-tauri 的
 Cargo.toml 与 tauri.conf.json、前端 `src/version.ts`），发版时一起改。
 
-## 未发布 — 改名迷谷 MIGU
+## 0.2.0 — 未发布（改名迷谷 MIGU 收尾）
 
 - 全局改名：原「狌狌 Xingxing」→「迷谷 MIGU」（《山海经·南山经》
   招摇之山发光之木，佩之不迷）。代码、界面、app 名称、图标
-  （深青底五叶红果）、吉祥物（提灯叶精灵）、仓库
-  （huluohu/Migu）、Docker 镜像（ghcr.io/huluohu/migu）全换。
-- 数据零迁移：包名 app.xingxing、本地数据库文件 xingxing.db、
-  IndexedDB 库名、API Key 前缀 xxk_ 保留不变，升级直接用旧数据；
-  Webhook 新旧签名头双发，MIGU_DB/MIGU_MIGRATE_* 环境变量
-  兼容旧名；Docker 旧镜像名同步推送过渡。
+  （D 五叶树）、吉祥物（提灯叶精灵）、仓库（huluohu/Migu）、
+  Docker 镜像（ghcr.io/huluohu/migu）全换。Logo 六种配色
+  （朱砂/深青/墨松/藏蓝/暖橙/紫棠）设置里可选，配色主题与之
+  一一对应、主题跟随默认开；系统图标固定朱砂版。
+- **与旧版完全不混杂，不保留任何兼容别名**，不兼容清单：
+  - identifier / Android applicationId 改 `app.migu`（旧
+    `app.xingxing`）；桌面与 Android 均为全新应用，与旧版并存。
+  - 本地库改 `migu.db`（旧 `xingxing.db`）；IndexedDB 库名改
+    `migu` / `migu-rag`，localStorage 键全改 `migu-*` 前缀，
+    旧键不再读取（主题/收藏/AI 配置等本机设置需重新设置）。
+  - API Key 前缀改 `mgk_` 且只认 `mgk_`，旧 `xxk_` Key 全部
+    失效，升级后在设置里重新生成；Webhook 只发 `x-migu-*` 头，
+    旧 `x-xingxing-*` 头停发，接收端验签请改新头。
+  - 环境变量只认 `MIGU_*`（`MIGU_DB`、`MIGU_MIGRATE_*`、
+    `MIGU_AI_PROXY_*`、`MIGU_CLIP_TEST_ORIGIN` 等），旧
+    `XINGXING_*` / `XX_*` 不再读取。
+  - Docker 只推 `ghcr.io/huluohu/migu`，旧镜像名停推；
+    命令只有 `migu`（含 `migu mcp`），无旧命令别名。
+  - 更新检查指向 huluohu/Migu 的 latest.json。
+- 旧数据一次性迁移（不静默丢数据）：桌面端首次启动自动检测旧
+  数据目录，弹窗一键导入（复制为新目录的 migu.db，旧目录
+  原样保留不删；新版已有页面时拒绝整库覆盖，设置 → 存储里
+  仍有入口与旧路径提示）。Android 跨包名读不到旧版沙盒：
+  先在旧版「导出工作区」存 ZIP，再到新版「导入」选择该 ZIP。
+  Web 版同理走导出 ZIP → 导入（新库名不读旧 IndexedDB）。
 
 ## 0.1.5 — 2027-01-01
 

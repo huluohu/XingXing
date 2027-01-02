@@ -1,6 +1,6 @@
 # 迷谷自托管：docker compose up -d --build
-# （原名狌狌 Xingxing 改名而来；已有 scale 部署的 POSTGRES_DB/USER、
-#   DATABASE_URL、S3 桶名保持原值不要改，数据目录 ./data 不变。）
+# （已有 scale 部署的 POSTGRES_DB/USER、DATABASE_URL、S3 桶名
+#   保持原值不要改，数据目录 ./data 不变。）
 #
 # 默认零外部依赖：单服务 app，数据库用内嵌 PGlite（嵌入式真 Postgres），
 # 数据与附件都落在 ./data/ 绑定挂载目录，备份拷走整个 data 即可。

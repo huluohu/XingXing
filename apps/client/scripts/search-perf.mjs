@@ -79,7 +79,7 @@ try {
   const avgChars = Math.round(seed.reduce((a, p) => a + p.chars, 0) / seed.length);
   await page.evaluate(async (seedPages) => {
     const db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open("xingxing");
+      const req = indexedDB.open("migu");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -117,10 +117,10 @@ try {
   // 等 Worker 建索引完成（searchPages 内部也会等 ready）
   const firstHit = await page.evaluate(async () => {
     const t0 = performance.now();
-    const hits = await window.__xxStorage.searchPages("紫石英137号");
+    const hits = await window.__mgStorage.searchPages("紫石英137号");
     return { ms: performance.now() - t0, hits: hits.length, title: hits[0]?.title };
   });
-  const stats = await page.evaluate(() => window.__xxSearchStats ?? null);
+  const stats = await page.evaluate(() => window.__mgSearchStats ?? null);
   console.log("index stats:", JSON.stringify(stats));
   console.log(`reload→first search ready: ${Date.now() - reloadStart}ms, first query ${firstHit.ms.toFixed(1)}ms hits=${firstHit.hits} ${firstHit.title}`);
 
@@ -134,7 +134,7 @@ try {
     const out = [];
     for (const q of qs) {
       const t0 = performance.now();
-      const hits = await window.__xxStorage.searchPages(q);
+      const hits = await window.__mgStorage.searchPages(q);
       out.push({ q, ms: performance.now() - t0, hits: hits.length });
     }
     return out;
@@ -147,7 +147,7 @@ try {
 
   const sizes = await page.evaluate(async () => {
     const db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open("xingxing");
+      const req = indexedDB.open("migu");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -178,7 +178,7 @@ try {
 
   // 增量重索引耗时：改一页正文后立刻搜新词（flush 含防抖外的工作量）
   const inc = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const pages = await storage.listPages(ws.id);
     const target = pages[0];

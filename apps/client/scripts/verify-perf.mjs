@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const args = new Set(process.argv.slice(2));
-const tmp = mkdtempSync(path.join(tmpdir(), "xx-verify-perf-"));
+const tmp = mkdtempSync(path.join(tmpdir(), "migu-verify-perf-"));
 
 const results = [];
 const check = (name, ok, detail = "") => {

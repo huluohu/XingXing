@@ -169,7 +169,7 @@ try {
     null, { timeout: 10000 },
   );
   const backlink = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const pages = await storage.listPages(ws.id);
     const pdf = pages.find((p) => p.kind === "pdf");
@@ -180,7 +180,7 @@ try {
 
   /* 附件去重：同字节两次 put 同 id */
   const dedup = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const bytes = new TextEncoder().encode("same-pdf-bytes").buffer;
     const a = await storage.putAttachment(bytes, "application/pdf");
     const b = await storage.putAttachment(bytes.slice(0), "application/pdf");
@@ -190,7 +190,7 @@ try {
 
   /* 500 条批注：增量渲染量测 */
   await page.evaluate(async (pdfId) => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     for (let i = 0; i < 500; i++) {
       await storage.createAnnotation({
         pageId: pdfId, pdfPage: (i % 12) + 1, color: "yellow",

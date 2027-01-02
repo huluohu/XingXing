@@ -38,7 +38,7 @@ const check = (name, ok, detail = "") => {
 const uid = (n) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-perf3-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-perf3-"));
 const pgliteDir = path.join(dataDir, "pglite");
 const attachDir = path.join(dataDir, "attachments");
 let preview = null;
@@ -260,9 +260,9 @@ try {
     page = await browser.newPage();
     await page.goto(BASE, { waitUntil: "networkidle", timeout: 60000 });
   }
-  await page.waitForFunction(() => Boolean(window.__xxStorage), null, { timeout: 30000 });
+  await page.waitForFunction(() => Boolean(window.__mgStorage), null, { timeout: 30000 });
   const winRes = await page.evaluate(async () => {
-    const s = window.__xxStorage;
+    const s = window.__mgStorage;
     let ws;
     try { ws = await s.getWorkspace(); } catch {}
     if (!ws) ws = await s.createWorkspace("三期验收");
@@ -273,7 +273,7 @@ try {
     const propId = def.def.properties[0].id;
     // 直灌 1200 行页 + row_values（绕逐行创建，量窗口语义）
     const idb = await new Promise((resolve, reject) => {
-      const req = indexedDB.open("xingxing");
+      const req = indexedDB.open("migu");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });

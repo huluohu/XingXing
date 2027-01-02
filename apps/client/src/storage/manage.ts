@@ -94,7 +94,7 @@ export function hasLocalStorageOps(s: unknown): s is LocalStorageOps {
     && typeof o.storageCleanup === "function");
 }
 
-const LOCAL_SETTINGS_KEY = "xx-storage-settings";
+const LOCAL_SETTINGS_KEY = "migu-storage-settings";
 export function loadLocalStorageSettings(): StorageSettings {
   try {
     const raw = JSON.parse(localStorage.getItem(LOCAL_SETTINGS_KEY) ?? "{}") as
@@ -157,7 +157,7 @@ export function withTimeout<T>(
   ]);
 }
 
-/** 本机向量库（xingxing-rag 独立 IDB）占用估算；库不存在返回零，
+/** 本机向量库（migu-rag 独立 IDB）占用估算；库不存在返回零，
  * 不为盘点而新建空库。每步带超时+onblocked，盘点不被它拖死。 */
 export async function localVectorStats(): Promise<{ count: number; bytes: number }> {
   try {
@@ -166,13 +166,13 @@ export async function localVectorStats(): Promise<{ count: number; bytes: number
       3000,
       "读取本机数据库列表",
     ).catch(() => undefined);
-    if (dbs && !dbs.some((d) => d.name === "xingxing-rag")) {
+    if (dbs && !dbs.some((d) => d.name === "migu-rag")) {
       return { count: 0, bytes: 0 };
     }
     if (!dbs) return { count: 0, bytes: 0 };
     const db = await withTimeout(
       new Promise<IDBDatabase>((resolve, reject) => {
-        const req = indexedDB.open("xingxing-rag");
+        const req = indexedDB.open("migu-rag");
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
         req.onblocked = () => reject(new Error("向量库被其他连接占用"));
@@ -207,7 +207,7 @@ export async function localVectorStats(): Promise<{ count: number; bytes: number
 export async function clearLocalVectorIndex(): Promise<number> {
   const before = await localVectorStats();
   await new Promise<void>((resolve) => {
-    const req = indexedDB.deleteDatabase("xingxing-rag");
+    const req = indexedDB.deleteDatabase("migu-rag");
     req.onsuccess = () => resolve();
     req.onerror = () => resolve();
     req.onblocked = () => resolve();

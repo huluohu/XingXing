@@ -4,8 +4,8 @@
    - 同源静态资源（带 hash 的 JS/CSS、图标、图片）cache-first + 后台更新；
    - /api/、/s/（分享）、/invite/（邀请）与跨源请求一律直通网络，
      绝不缓存接口数据与含 token 的页面（同步/权限实时性）。 */
-// 缓存名随版本号：构建时注入 package.json 版本（vite xx-sw-version 插件）
-const CACHE = "xx-shell-v__XX_VERSION__";
+// 缓存名随版本号：构建时注入 package.json 版本（vite mg-sw-version 插件）
+const CACHE = "migu-shell-v__MIGU_VERSION__";
 const SHELL = [
   "/",
   "/index.html",

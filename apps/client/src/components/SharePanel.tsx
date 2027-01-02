@@ -58,7 +58,7 @@ export default function SharePanel(props: {
       setAllowComments(Boolean(sh.share?.allowComments));
       setHasPassword(Boolean(sh.share?.hasPassword));
       if (sh.share?.expiresAt) setExpiry(new Date(sh.share.expiresAt).toISOString().slice(0, 10));
-      setShareUrl(localStorage.getItem(`xx-share-url-${page.id}`) ?? "");
+      setShareUrl(localStorage.getItem(`migu-share-url-${page.id}`) ?? "");
     } catch (e) {
       props.toast(humanizeError(e));
     }
@@ -108,7 +108,7 @@ export default function SharePanel(props: {
         if (r.path) {
           const url = r.url ?? props.baseUrl + r.path;
           setShareUrl(url);
-          localStorage.setItem(`xx-share-url-${page.id}`, url);
+          localStorage.setItem(`migu-share-url-${page.id}`, url);
         }
       }
     } catch (e) { props.toast(humanizeError(e)); } finally { setBusy(false); }
@@ -128,7 +128,7 @@ export default function SharePanel(props: {
       if (r.path) {
         const url = r.url ?? props.baseUrl + r.path;
         setShareUrl(url);
-        localStorage.setItem(`xx-share-url-${page.id}`, url);
+        localStorage.setItem(`migu-share-url-${page.id}`, url);
       }
       props.toast("分享设置已保存");
     } catch (e) { props.toast(humanizeError(e)); } finally { setBusy(false); }
@@ -242,7 +242,7 @@ export default function SharePanel(props: {
                       if (r.path) {
                         const url = r.url ?? props.baseUrl + r.path;
                         setShareUrl(url);
-                        localStorage.setItem(`xx-share-url-${page.id}`, url);
+                        localStorage.setItem(`migu-share-url-${page.id}`, url);
                       }
                     }).catch((e) => props.toast(humanizeError(e)))}>
                   重新生成

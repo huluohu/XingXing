@@ -1,6 +1,8 @@
 # Android 构建说明
 
-包名 `app.xingxing`，应用名「迷谷」，minSdk 24 / targetSdk 34
+包名 `app.migu`（0.2.0 起全新包名，与旧版并存安装、互不读数据；
+旧版数据迁移走旧版「导出工作区」ZIP → 新版「导入」，界面与
+README 均有说明），应用名「迷谷」，minSdk 24 / targetSdk 34
 （`src-tauri/gen/android/app/build.gradle.kts`，Tauri 生成默认 37，
 本机 SDK 只有 platform-34 故降到 34；CI 的 setup-android 可装 37 后改回）。
 

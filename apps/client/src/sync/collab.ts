@@ -45,7 +45,7 @@ export function openPageCollab(
   } = {},
 ): PageCollab {
   const doc = new Y.Doc();
-  const persistence = new IndexeddbPersistence(`xx-yjs-${pageId}`, doc);
+  const persistence = new IndexeddbPersistence(`migu-yjs-${pageId}`, doc);
   const user: CollabUser = {
     name: session.email.split("@")[0] || session.email,
     color: userColor(session.email),

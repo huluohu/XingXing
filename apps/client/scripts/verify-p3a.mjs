@@ -51,7 +51,7 @@ try {
 
   /* 种子：公式页（50 块公式 + 行内 + 错误公式 + Mermaid + 代码块） */
   const seed = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const text = (t) => [{ type: "text", text: t, styles: {} }];
     const blocks = [
@@ -132,14 +132,14 @@ try {
   await page.selectOption(".code-lang-select", "python");
   for (let i = 0; i < 6; i++) {
     const v = await page.evaluate(async (pageId) => {
-      const doc = await window.__xxStorage.getPageDoc(pageId);
+      const doc = await window.__mgStorage.getPageDoc(pageId);
       return doc.content.find((b) => b.type === "codeBlock")?.props?.language;
     }, seed);
     if (v === "python") break;
     await page.waitForTimeout(500);
   }
   const langSaved = await page.evaluate(async (pageId) => {
-    const doc = await window.__xxStorage.getPageDoc(pageId);
+    const doc = await window.__mgStorage.getPageDoc(pageId);
     const code = doc.content.find((b) => b.type === "codeBlock");
     return code?.props?.language;
   }, seed);
@@ -164,7 +164,7 @@ try {
 
   /* 搜索索引含公式源码 */
   const searchHit = await page.evaluate(async () => {
-    const hits = await window.__xxStorage.searchPages("mc^2");
+    const hits = await window.__mgStorage.searchPages("mc^2");
     return hits.length;
   });
   check("搜索索引含公式源码", searchHit >= 1, `${searchHit} 条`);
@@ -180,7 +180,7 @@ try {
     { timeout: 10000 },
   );
   const diaryMeta = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const pages = await storage.listPages(ws.id);
     const diary = pages.find((p) => (p.tags ?? []).includes("日记") && /\d{4}-\d{2}-\d{2}/.test((p.tags ?? []).join(" ")));
@@ -203,7 +203,7 @@ try {
   await page.click(".diary-habit:has-text('阅读')");
   await page.waitForTimeout(500);
   const checkin = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const pages = await storage.listPages(ws.id);
     const diary = pages.find((p) => (p.tags ?? []).includes("日记") && /\d{4}-\d{2}-\d{2}/.test((p.tags ?? []).join(" ")));
@@ -227,7 +227,7 @@ try {
 
   /* 365 天日记量测：批量种子后重开面板量日历渲染 */
   await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const pages = await storage.listPages(ws.id);
     const root = pages.find((p) => p.title === "日记" && p.parentId === null);
@@ -258,7 +258,7 @@ try {
   await page.waitForTimeout(1200);
   await page.keyboard.press("Escape");
   const appended = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const pages = await storage.listPages(ws.id);
     const now = new Date();

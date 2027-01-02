@@ -29,14 +29,14 @@ Claude Code / Cursor 等通用 `mcpServers` 配置：
     "migu": {
       "type": "http",
       "url": "https://你的服务端域名/mcp",
-      "headers": { "Authorization": "Bearer xxk_你的APIKey" }
+      "headers": { "Authorization": "Bearer mgk_你的APIKey" }
     }
   }
 }
 ```
 
 Claude Code 也可一条命令添加：
-`claude mcp add --transport http migu https://你的服务端域名/mcp --header "Authorization: Bearer xxk_你的APIKey"`
+`claude mcp add --transport http migu https://你的服务端域名/mcp --header "Authorization: Bearer mgk_你的APIKey"`
 
 ### 本地（桌面端 stdio）
 

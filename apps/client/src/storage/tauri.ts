@@ -394,7 +394,7 @@ export class TauriStorage implements Storage, LocalStorageOps, AttachmentRecordS
         ? this.statsCache : null;
       if (!cached) {
         try {
-          const raw = localStorage.getItem("xx-storage-stats-cache");
+          const raw = localStorage.getItem("migu-storage-stats-cache");
           const parsed = raw ? JSON.parse(raw) : null;
           if (parsed?.workspaceId === workspaceId && parsed.stats) {
             cached = parsed;
@@ -419,7 +419,7 @@ export class TauriStorage implements Storage, LocalStorageOps, AttachmentRecordS
       const at = Date.now();
       this.statsCache = { workspaceId, stats, at };
       try {
-        localStorage.setItem("xx-storage-stats-cache",
+        localStorage.setItem("migu-storage-stats-cache",
           JSON.stringify(this.statsCache));
       } catch { /* 配额满只留内存 */ }
       return { ...stats, statsAt: at, statsStale: false };

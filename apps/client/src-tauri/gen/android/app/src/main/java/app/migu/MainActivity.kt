@@ -1,4 +1,4 @@
-package app.xingxing
+package app.migu
 
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge

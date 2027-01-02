@@ -14,7 +14,7 @@
 - **服务端可自托管**：部署在自己的服务器上，多用户、多端同步、分享协作，同样完整。
 - **单机与联机是同一个工作区**：先单机用，之后绑上服务端就开启同步，不迁移、不重建；解绑后本地照常独立使用。
 
-名字出自《山海经·南山经》招摇之山：「有木焉，其状如谷而黑理，其华四照，其名曰迷谷，佩之不迷。」发光之木，佩之不迷——存得下，找得回，正是迷谷。（原名「狌狌 Xingxing」，2027-01 改名，数据与账号不变。）
+名字出自《山海经·南山经》招摇之山：「有木焉，其状如谷而黑理，其华四照，其名曰迷谷，佩之不迷。」发光之木，佩之不迷——存得下，找得回，正是迷谷。
 
 ## 能做什么
 
@@ -37,20 +37,20 @@
 | ![搜索](docs/screenshots/search.png) **搜索**：`Ctrl/Cmd+K` 唤起，中文、拼音都能找 | ![移动端](docs/screenshots/mobile.png) **移动端**：底部五槽导航，速记、搜索、新建一指直达 |
 | ![AI 写作](docs/screenshots/ai-assist.png) **AI 写作**：选中文本润色/扩写/翻译，流式预览再落文 | ![评论](docs/screenshots/comments.png) **评论**：页面与块级评论，@成员、解决/重开 |
 
-浅色 / 深色 / 暖纸 / 护眼四套主题，可跟随系统。
+浅色 / 深色 / 暖纸 / 护眼四套主题可跟随系统；另有朱砂 / 深青 / 墨松 / 藏蓝 / 暖橙 / 紫棠六种 Logo 配色与对应配色主题，设置里可选，主题默认跟随 Logo 配色。
 
 ## 下载与安装
 
-最新版在 [GitHub Releases](https://github.com/huluohu/Migu/releases/latest)（当前 v0.1.5）：
+最新版在 [GitHub Releases](https://github.com/huluohu/Migu/releases/latest)（当前 v0.2.0）：
 
 | 平台 | 下载 | 安装 |
 |---|---|---|
-| Windows | `migu_0.1.5_x64-setup.exe`（推荐）或 `migu_0.1.5_x64_zh-CN.msi` | 双击安装。暂未做代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」 |
-| macOS | `migu_0.1.5_universal.dmg`（Intel + Apple Silicon 通用） | 拖入「应用程序」。暂未 Apple 公证，首次被拦时右键点应用 →「打开」，或到「系统设置 → 隐私与安全性」点「仍要打开」 |
-| Linux | `migu_0.1.5_amd64.AppImage` / `migu_0.1.5_amd64.deb` | AppImage：`chmod +x` 后直接运行；deb：`sudo dpkg -i` |
-| Android | `migu_0.1.5_arm64-v8a.apk`（绝大多数手机）或 `migu_0.1.5_x86_64.apk` | 直接安装（允许「安装未知应用」）。正式签名；从 v0.1.0 debug 签名版升级需先卸载，卸载前先导出工作区 |
+| Windows | `migu_0.2.0_x64-setup.exe`（推荐）或 `migu_0.2.0_x64_zh-CN.msi` | 双击安装。暂未做代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」 |
+| macOS | `migu_0.2.0_universal.dmg`（Intel + Apple Silicon 通用） | 拖入「应用程序」。暂未 Apple 公证，首次被拦时右键点应用 →「打开」，或到「系统设置 → 隐私与安全性」点「仍要打开」 |
+| Linux | `migu_0.2.0_amd64.AppImage` / `migu_0.2.0_amd64.deb` | AppImage：`chmod +x` 后直接运行；deb：`sudo dpkg -i` |
+| Android | `migu_0.2.0_arm64-v8a.apk`（绝大多数手机）或 `migu_0.2.0_x86_64.apk` | 直接安装（允许「安装未知应用」）。正式签名。0.2.0 起为全新包名（app.migu），与旧版并存安装、读不到旧版数据：先在旧版「导出工作区」存 ZIP，再到新版「导入」选择该 ZIP |
 | iOS | 暂无安装包，用 PWA | Safari 打开你自托管的 Web 版（或任意迷谷 Web 地址）→ 分享 → 添加到主屏幕，即可全屏使用 |
-| Web / 自托管 | Docker 镜像 `ghcr.io/huluohu/migu` 或 `migu-web-v0.1.5.tar.gz` | 见下方「自托管部署」 |
+| Web / 自托管 | Docker 镜像 `ghcr.io/huluohu/migu` 或 `migu-web-v0.2.0.tar.gz` | 见下方「自托管部署」 |
 
 ## 自托管部署
 

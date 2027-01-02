@@ -158,10 +158,10 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  *   拼音 bigram 以 \u0002P 前缀并入同一倒排作候选生成）
  * - search_pages：单页索引记录（正文纯文本/拼音字段），供摘要、加分与增量删旧
  * - 全量建索引走 Web Worker 分片（1024 页/片）逐片落库，首片完成搜索
- *   即可用（结果随构建补全），进度经 xx-index-progress 事件上报；
+ *   即可用（结果随构建补全），进度经 mg-index-progress 事件上报；
  *   之后保存/改名/删除增量更新单页。
  */
-const DB_NAME = "xingxing"; // 改名前库名，保留兼容旧数据
+const DB_NAME = "migu";
 const DB_VERSION = 12;
 
 interface TermRecord {
@@ -455,9 +455,9 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       termCount: done ? this.indexTermCount : undefined,
       workerCount: this.indexWorkerCount,
     };
-    (window as unknown as { __xxSearchStats?: unknown }).__xxSearchStats = stats;
+    (window as unknown as { __mgSearchStats?: unknown }).__mgSearchStats = stats;
     window.dispatchEvent(
-      new CustomEvent("xx-index-progress", { detail: stats }),
+      new CustomEvent("migu-index-progress", { detail: stats }),
     );
   }
   private indexBuildMs = 0;
@@ -1242,7 +1242,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
   async getWorkspace(): Promise<Workspace | null> {
     const all = (await this.store.getAll("workspaces")) as Workspace[];
     // 绑定镜像与原本地工作区并存时，以活跃标记为准（解绑后继续用镜像那份）
-    const activeId = localStorage.getItem("xx-active-workspace");
+    const activeId = localStorage.getItem("migu-active-workspace");
     return all.find((w) => w.id === activeId) ?? all[0] ?? null;
   }
 
@@ -1250,7 +1250,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
 
   async mirrorWorkspace(ws: Workspace): Promise<void> {
     await this.store.put("workspaces", ws);
-    localStorage.setItem("xx-active-workspace", ws.id);
+    localStorage.setItem("migu-active-workspace", ws.id);
   }
   async mirrorPages(pages: PageMeta[]): Promise<void> {
     const tx = this.store.transaction("pages", "readwrite");
@@ -2400,7 +2400,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
   private readStatsCache(workspaceId: string) {
     if (this.statsCache?.workspaceId === workspaceId) return this.statsCache;
     try {
-      const raw = localStorage.getItem("xx-storage-stats-cache");
+      const raw = localStorage.getItem("migu-storage-stats-cache");
       if (!raw) return null;
       const parsed = JSON.parse(raw) as {
         workspaceId: string; stats: StorageStats; at: number;
@@ -2419,7 +2419,7 @@ export class IdbStorage implements Storage, LocalStorageOps, AttachmentRecordSto
       const at = Date.now();
       this.statsCache = { workspaceId, stats, at };
       try {
-        localStorage.setItem("xx-storage-stats-cache",
+        localStorage.setItem("migu-storage-stats-cache",
           JSON.stringify(this.statsCache));
       } catch { /* 配额满则只留内存缓存 */ }
       return { ...stats, statsAt: at, statsStale: false };

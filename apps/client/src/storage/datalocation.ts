@@ -13,6 +13,10 @@ export interface DataLocation {
   mobile: boolean;
   defaultDbExists: boolean;
   warning: string | null;
+  /** 检测到的旧版数据库路径（一次性导入用）；无旧数据为 null。 */
+  legacyDbPath: string | null;
+  /** 旧库存在且新库尚无页面时可一键导入。 */
+  legacyImportAvailable: boolean;
 }
 
 export async function getDataLocation(): Promise<DataLocation | null> {
@@ -30,6 +34,11 @@ export async function setDataLocation(
   mode: "migrate" | "adopt",
 ): Promise<void> {
   await invoke("set_data_location", { path, mode });
+}
+
+/** 一键导入旧版数据到新目录（复制为 migu.db，旧数据保留不删）。 */
+export async function importLegacyData(): Promise<void> {
+  await invoke("import_legacy_data");
 }
 
 export async function restartApp(): Promise<void> {

@@ -1,4 +1,4 @@
-# 迷谷 MIGU v0.1.5
+# 迷谷 MIGU v0.2.0
 
 类 Notion 的知识库：**客户端独立完整、不依赖服务端，装上就能用、
 不注册不联网功能不阉割**；服务端同样完整，多用户、权限、分享、
@@ -21,18 +21,18 @@
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `migu_0.1.5_x64-setup.exe` | NSIS 安装包，推荐 |
-| Windows | `migu_0.1.5_x64_zh-CN.msi` | MSI 安装包 |
-| macOS | `migu_0.1.5_universal.dmg` | 通用版 |
-| macOS | `migu_0.1.5_aarch64.dmg` | Apple Silicon |
-| macOS | `migu_0.1.5_x64.dmg` | Intel |
-| Linux | `migu_0.1.5_amd64.AppImage` | 免安装，运行前 `chmod +x` |
-| Linux | `migu_0.1.5_amd64.deb` | Debian/Ubuntu |
-| Android | `migu_0.1.5_arm64-v8a.apk` | 绝大多数手机选这个 |
-| Android | `migu_0.1.5_x86_64.apk` | x86_64 设备/模拟器 |
-| Web / 自托管 | `migu-web-v0.1.5.tar.gz` | 服务端 + Web 客户端 |
+| Windows | `migu_0.2.0_x64-setup.exe` | NSIS 安装包，推荐 |
+| Windows | `migu_0.2.0_x64_zh-CN.msi` | MSI 安装包 |
+| macOS | `migu_0.2.0_universal.dmg` | 通用版 |
+| macOS | `migu_0.2.0_aarch64.dmg` | Apple Silicon |
+| macOS | `migu_0.2.0_x64.dmg` | Intel |
+| Linux | `migu_0.2.0_amd64.AppImage` | 免安装，运行前 `chmod +x` |
+| Linux | `migu_0.2.0_amd64.deb` | Debian/Ubuntu |
+| Android | `migu_0.2.0_arm64-v8a.apk` | 绝大多数手机选这个 |
+| Android | `migu_0.2.0_x86_64.apk` | x86_64 设备/模拟器 |
+| Web / 自托管 | `migu-web-v0.2.0.tar.gz` | 服务端 + Web 客户端 |
 
-Docker 镜像：`ghcr.io/huluohu/migu:v0.1.5`（同时更新 `latest`）。
+Docker 镜像：`ghcr.io/huluohu/migu:v0.2.0`（同时更新 `latest`）。
 
 ## 安装与签名说明（如实）
 

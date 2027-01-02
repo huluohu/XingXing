@@ -244,7 +244,7 @@ try {
 
   /* 落库核对 */
   const stored = await page.evaluate(async () => {
-    const storage = window.__xxStorage;
+    const storage = window.__mgStorage;
     const ws = await storage.getWorkspace();
     const pages = await storage.listPages(ws.id);
     const db = pages.find((p) => p.kind === "database");

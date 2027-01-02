@@ -202,7 +202,7 @@ try {
     await page.reload({ waitUntil: "domcontentloaded" });
     await sleep(AUTO_WAIT);
     check("跳过版本持久化（刷新仍不提示）", (await page.$("[data-testid='update-hint']")) === null);
-    const skipped = await page.evaluate(() => localStorage.getItem("xx-update-skip"));
+    const skipped = await page.evaluate(() => localStorage.getItem("migu-update-skip"));
     check("跳过版本号已持久化", skipped === NEXT, String(skipped));
     await ctx.close();
   }
@@ -233,7 +233,7 @@ try {
   {
     const { ctx, page, hits } = await openPage(browser, {
       mock: mockRelease(NEXT),
-      preset: { "xx-update-auto": "0" },
+      preset: { "migu-update-auto": "0" },
     });
     await sleep(AUTO_WAIT);
     check("关闭自动检查启动不发请求", hits() === 0, `hits=${hits()}`);
@@ -245,7 +245,7 @@ try {
     const sw = await page.$eval("[data-testid='update-auto']", (e) => e.getAttribute("aria-checked"));
     check("自动开关反映关闭状态", sw === "false", String(sw));
     await page.click("[data-testid='update-auto']");
-    const stored = await page.evaluate(() => localStorage.getItem("xx-update-auto"));
+    const stored = await page.evaluate(() => localStorage.getItem("migu-update-auto"));
     check("自动开关持久化", stored === "1", String(stored));
     await ctx.close();
   }

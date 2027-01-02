@@ -65,7 +65,7 @@ async function waitPreview() {
 const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 let browser;
 let page;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-perf2-srv-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-perf2-srv-"));
 let srv = null;
 try {
   await waitPreview();
@@ -79,12 +79,12 @@ try {
     }
   });
   await page.goto(BASE, { waitUntil: "commit" });
-  await page.waitForFunction(() => window.__xxStorage, null, { timeout: 60000 });
+  await page.waitForFunction(() => window.__mgStorage, null, { timeout: 60000 });
 
   /* ---------- 单机增量保存 + 版本压缩 ---------- */
   const local = await page.evaluate(async (uidFn) => {
     const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-    const s = window.__xxStorage;
+    const s = window.__mgStorage;
     let ws = null;
     for (let i = 0; i < 100 && !ws; i++) {
       try { ws = await s.getWorkspace(); } catch {}
@@ -101,7 +101,7 @@ try {
     let content = Array.from({ length: N }, (_, i) => block(i));
     await s.savePageDoc({ pageId: pageMeta.id, content, yjsState: null, updatedAt: Date.now() });
     const idb = await new Promise((resolve, reject) => {
-      const req = indexedDB.open("xingxing");
+      const req = indexedDB.open("migu");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -217,10 +217,10 @@ try {
 
   /* ---------- 索引并行 + 最近优先 ---------- */
   const indexRes = await page.evaluate(async ({ wsId }) => {
-    const s = window.__xxStorage;
+    const s = window.__mgStorage;
     const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
     const idb = await new Promise((resolve, reject) => {
-      const req = indexedDB.open("xingxing");
+      const req = indexedDB.open("migu");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -256,7 +256,7 @@ try {
     const t0 = performance.now();
     const rebuilt = await s.rebuildSearchIndex(wsId);
     const buildMs = performance.now() - t0;
-    const stats = window.__xxSearchStats;
+    const stats = window.__mgSearchStats;
     const recentHit = await s.searchPages("索引页2499", 5);
     const oldHit = await s.searchPages("索引页0", 5);
     const pyHit = await s.searchPages("suoyinye", 5);
@@ -297,7 +297,7 @@ try {
 
   /* ---------- 盘点缓存 + 孤儿清理不误删 ---------- */
   const statsRes = await page.evaluate(async ({ wsId, pageId }) => {
-    const s = window.__xxStorage;
+    const s = window.__mgStorage;
     const orphanId = await s.putAttachment(new TextEncoder().encode("orphan-bytes").buffer, "text/plain");
     const refId = await s.putAttachment(new TextEncoder().encode("referenced-bytes").buffer, "text/plain");
     // 把引用写进大页一块（增量保存）

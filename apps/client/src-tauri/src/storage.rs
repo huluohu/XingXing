@@ -32,7 +32,12 @@ pub struct DataDirInfo {
     pub config_path: PathBuf,
     pub chosen: bool,
     pub warning: Option<String>,
+    /// 一次性旧数据导入检测结果（见 legacy_import.rs）；移动端恒 None。
+    pub legacy_db: Option<PathBuf>,
 }
+
+/// 本地库文件名（新名唯一，不保留旧名别名）。
+pub const DB_FILE_NAME: &str = "migu.db";
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -87,21 +92,28 @@ pub fn resolve_data_dir(app: &AppHandle) -> Result<DataDirInfo, String> {
         }
         _ => default_dir.clone(),
     };
+    // 一次性旧数据检测（桌面端）：旧目录有库则首次启动提供一键导入
+    let legacy_db = if cfg!(mobile) {
+        None
+    } else {
+        crate::legacy_import::detect_legacy_db(&default_dir, &config_dir, &current_dir)
+    };
     Ok(DataDirInfo {
         current_dir,
         default_dir,
         config_path,
+        legacy_db,
         // 移动端沙盒目录由系统管理，不弹选择、不允许改
         chosen: cfg.chosen || cfg!(mobile),
         warning,
     })
 }
 
-/// 打开数据库并跑迁移。附件字节也在库内，迁移只需搬 xingxing.db。
+/// 打开数据库并跑迁移。附件字节也在库内，迁移只需搬 migu.db。
 pub fn open_db(info: &DataDirInfo) -> Result<Connection, String> {
     std::fs::create_dir_all(&info.current_dir)
         .map_err(|e| format!("创建数据目录失败：{e}"))?;
-    open_db_at(&info.current_dir.join("xingxing.db"))
+    open_db_at(&info.current_dir.join(DB_FILE_NAME))
 }
 
 #[derive(Serialize)]
@@ -116,12 +128,27 @@ pub struct DataLocationOut {
     pub mobile: bool,
     pub default_db_exists: bool,
     pub warning: Option<String>,
+    /// 检测到的旧版数据库路径（一次性导入用，见 legacy_import.rs）。
+    pub legacy_db_path: Option<String>,
+    /// 旧库存在且新库尚无页面时可一键导入（防覆盖已有新数据）。
+    pub legacy_import_available: bool,
+}
+
+/// 新库是否已有页面（有则拒绝覆盖导入，旧数据仍原样保留在旧目录）。
+fn current_db_has_pages(state: &State<'_, DbState>) -> bool {
+    match lock(state) {
+        Ok(conn) => conn
+            .query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
+            .map(|n| n > 0)
+            .unwrap_or(true),
+        Err(_) => true,
+    }
 }
 
 #[tauri::command]
 pub fn get_data_location(state: State<'_, DbState>) -> DataLocationOut {
     let info = &state.1;
-    let db_path = info.current_dir.join("xingxing.db");
+    let db_path = info.current_dir.join(DB_FILE_NAME);
     DataLocationOut {
         db_size_bytes: std::fs::metadata(&db_path).map(|m| m.len() as i64).unwrap_or(0),
         current_dir: info.current_dir.to_string_lossy().into_owned(),
@@ -130,9 +157,84 @@ pub fn get_data_location(state: State<'_, DbState>) -> DataLocationOut {
         is_custom: info.current_dir != info.default_dir,
         chosen: info.chosen,
         mobile: cfg!(mobile),
-        default_db_exists: info.default_dir.join("xingxing.db").exists(),
+        default_db_exists: info.default_dir.join(DB_FILE_NAME).exists(),
         warning: info.warning.clone(),
+        legacy_db_path: info
+            .legacy_db
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        legacy_import_available: info.legacy_db.is_some()
+            && !cfg!(mobile)
+            && !current_db_has_pages(&state),
     }
+}
+
+/// 一键导入旧版数据：把旧库复制为当前目录的 migu.db 并切换连接，
+/// 旧目录原样保留不删。新库已有页面时拒绝（防覆盖），失败回滚原库。
+#[tauri::command]
+pub fn import_legacy_data(state: State<'_, DbState>) -> CmdResult<()> {
+    if cfg!(mobile) {
+        return Err("移动端读不到旧版数据，请在旧版导出 ZIP 后到新版导入。".into());
+    }
+    let info = &state.1;
+    let legacy = info
+        .legacy_db
+        .clone()
+        .ok_or_else(|| "没有检测到旧版数据".to_string())?;
+    if current_db_has_pages(&state) {
+        return Err(
+            "新版里已有页面，为防覆盖不能整库导入；旧数据仍保留在旧目录，可在旧版导出 ZIP 后到新版导入合并。"
+                .into(),
+        );
+    }
+    let tmp = info.current_dir.join(format!("{DB_FILE_NAME}.importing"));
+    crate::legacy_import::copy_legacy_db(&legacy, &tmp)?;
+    let db_path = info.current_dir.join(DB_FILE_NAME);
+    let backup = info.current_dir.join(format!("{DB_FILE_NAME}.pre-import"));
+    let mut conn = lock(&state)?;
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    // 先关当前连接再换文件（Windows 上开着的文件不能改名覆盖）
+    let old = std::mem::replace(
+        &mut *conn,
+        Connection::open_in_memory().map_err(|e| e.to_string())?,
+    );
+    drop(old);
+    let _ = std::fs::remove_file(info.current_dir.join(format!("{DB_FILE_NAME}-wal")));
+    let _ = std::fs::remove_file(info.current_dir.join(format!("{DB_FILE_NAME}-shm")));
+    let _ = std::fs::remove_file(&backup);
+    let had_db = db_path.exists();
+    if had_db {
+        if let Err(e) = std::fs::rename(&db_path, &backup) {
+            *conn = open_db_at(&db_path)?;
+            return Err(format!("导入落位失败：{e}"));
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, &db_path) {
+        if had_db {
+            let _ = std::fs::rename(&backup, &db_path);
+        }
+        *conn = open_db_at(&db_path)?;
+        return Err(format!("导入落位失败：{e}"));
+    }
+    match open_db_at(&db_path) {
+        Ok(new_conn) => {
+            *conn = new_conn;
+            let _ = std::fs::remove_file(&backup);
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&db_path);
+            if had_db {
+                let _ = std::fs::rename(&backup, &db_path);
+            }
+            *conn = open_db_at(&db_path)?;
+            return Err(format!("导入后打开数据库失败，已回滚：{e}"));
+        }
+    }
+    drop(conn);
+    // 导入完成即视为已选定数据位置，不再弹首次选择
+    let mut cfg = read_location_config(&info.config_path);
+    cfg.chosen = true;
+    write_location_config(&info.config_path, &cfg)
 }
 
 /// 首次使用确认用默认位置（或老用户升级静默标记），之后不再弹选择。
@@ -164,7 +266,7 @@ fn verify_db_file(path: &PathBuf) -> CmdResult<()> {
         )
         .map_err(|e| e.to_string())?;
     if has_ws == 0 {
-        return Err("目标目录里的 xingxing.db 不是迷谷数据库（缺 workspaces 表）".into());
+        return Err("目标目录里的 migu.db 不是迷谷数据库（缺 workspaces 表）".into());
     }
     Ok(())
 }
@@ -194,12 +296,12 @@ pub fn set_data_location(
     let probe = target.join(".migu-write-probe");
     std::fs::write(&probe, b"ok").map_err(|e| format!("目标目录不可写：{e}"))?;
     let _ = std::fs::remove_file(&probe);
-    let target_db = target.join("xingxing.db");
+    let target_db = target.join(DB_FILE_NAME);
     match mode.as_str() {
         "migrate" => {
             if target_db.exists() {
                 return Err(
-                    "目标目录已有 xingxing.db。为防覆盖已拒绝迁移；想用那份数据请选「指向已有数据目录」，想迁移请换空目录。"
+                    "目标目录已有 migu.db。为防覆盖已拒绝迁移；想用那份数据请选「指向已有数据目录」，想迁移请换空目录。"
                         .into(),
                 );
             }
@@ -209,8 +311,8 @@ pub fn set_data_location(
                 conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
                     .map_err(|e| format!("合并数据库日志失败：{e}"))?;
             }
-            let src = info.current_dir.join("xingxing.db");
-            let tmp = target.join("xingxing.db.migrating");
+            let src = info.current_dir.join(DB_FILE_NAME);
+            let tmp = target.join(format!("{DB_FILE_NAME}.migrating"));
             std::fs::copy(&src, &tmp).map_err(|e| format!("复制数据库失败：{e}"))?;
             if let Err(e) = verify_db_file(&tmp) {
                 let _ = std::fs::remove_file(&tmp);
@@ -221,7 +323,7 @@ pub fn set_data_location(
         }
         "adopt" => {
             if !target_db.exists() {
-                return Err("目标目录里没有 xingxing.db，不是已有数据目录".into());
+                return Err("目标目录里没有 migu.db，不是已有数据目录".into());
             }
             verify_db_file(&target_db)?;
         }

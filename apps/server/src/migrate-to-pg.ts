@@ -198,9 +198,9 @@ export async function migrateToPg(args: Args): Promise<Record<string, unknown>> 
 
     // 4) 单事务复制（失败/中断整体回滚）
     const failAfter =
-      process.env.MIGU_MIGRATE_FAIL_AFTER ?? process.env.XINGXING_MIGRATE_FAIL_AFTER;
+      process.env.MIGU_MIGRATE_FAIL_AFTER;
     const sleepSpec =
-      process.env.MIGU_MIGRATE_SLEEP_AFTER ?? process.env.XINGXING_MIGRATE_SLEEP_AFTER;
+      process.env.MIGU_MIGRATE_SLEEP_AFTER;
     await target.tx(async (tx) => {
       if (args.force) {
         const wipe = [...ordered].reverse()

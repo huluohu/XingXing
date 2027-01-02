@@ -157,7 +157,7 @@ try {
   const seed = buildSeed("__WS__");
   const counts = await page.evaluate(async (seed) => {
     const db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open("xingxing");
+      const req = indexedDB.open("migu");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -175,7 +175,7 @@ try {
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error);
     });
-    localStorage.setItem("xx-favorites", JSON.stringify(favIds));
+    localStorage.setItem("migu-favorites", JSON.stringify(favIds));
     return { pages: pages.length, favs: favIds.length };
   }, seed);
   console.log("seeded:", JSON.stringify(counts));

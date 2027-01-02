@@ -5,6 +5,7 @@ import { FolderOpen, HardDrive } from "lucide-react";
 import {
   confirmDefaultDataLocation,
   getDataLocation,
+  importLegacyData,
   pickDataDirectory,
   restartApp,
   setDataLocation,
@@ -36,6 +37,9 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
         </div>
         <p className="share-hint">
           移动端数据在系统沙盒，不能更改。
+          从旧版升级：新版是独立应用，读不到旧版数据——先在旧版
+          「导出工作区」存成 ZIP，再到新版「导入」选择该 ZIP 即可，
+          旧版数据在你卸载旧版前一直保留。
         </p>
       </div>
     );
@@ -52,6 +56,18 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
     } catch (e) {
       props.toast(humanizeError(e, "更改数据位置失败"));
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const importLegacy = async () => {
+    setBusy(true);
+    try {
+      await importLegacyData();
+      props.toast("旧版数据已导入，正在重启");
+      await restartApp();
+    } catch (e) {
+      props.toast(humanizeError(e, "导入旧版数据失败"));
       setBusy(false);
     }
   };
@@ -82,9 +98,34 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
         <HardDrive size={14} /> 当前目录：{loc.currentDir}
         {loc.isCustom ? "（自定义）" : "（默认）"} · 数据库 {formatBytes(loc.dbSizeBytes)}
         <br />
-        页面、数据库、附件都在这个目录的 xingxing.db 里。更改后重启生效，
+        页面、数据库、附件都在这个目录的 migu.db 里。更改后重启生效，
         原目录数据保留不删，可随时切回。
       </p>
+      {loc.legacyDbPath && loc.legacyImportAvailable && (
+        <>
+          <p className="share-hint data-location-path">
+            检测到旧版数据：{loc.legacyDbPath}
+            <br />
+            一键导入会把它复制为当前目录的 migu.db，旧数据保留不删。
+          </p>
+          <div className="storage-clean-opts">
+            <button
+              className="primary-btn small" data-testid="data-location-import-legacy"
+              disabled={busy} onClick={() => void importLegacy()}
+            >
+              <HardDrive size={14} /> 一键导入旧版数据
+            </button>
+          </div>
+        </>
+      )}
+      {loc.legacyDbPath && !loc.legacyImportAvailable && (
+        <p className="share-hint data-location-path">
+          旧版数据仍保留在：{loc.legacyDbPath}
+          <br />
+          新版里已有页面，不能整库覆盖导入；可在旧版「导出工作区」
+          存成 ZIP，再到新版「导入」合并。
+        </p>
+      )}
       <div className="storage-clean-opts">
         <button
           className="ghost-btn small" data-testid="data-location-migrate"
@@ -138,6 +179,18 @@ export function FirstRunDataLocationDialog(props: {
     }
   };
 
+  const importLegacy = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await importLegacyData();
+      await restartApp();
+    } catch (e) {
+      setError(humanizeError(e, "导入旧版数据失败"));
+      setBusy(false);
+    }
+  };
+
   const pickCustom = async () => {
     setBusy(true);
     setError("");
@@ -171,6 +224,17 @@ export function FirstRunDataLocationDialog(props: {
         <p className="share-hint">
           之后也能在设置 → 存储里迁移。
         </p>
+        {props.location.legacyImportAvailable && props.location.legacyDbPath && (
+          <>
+            <p className="share-hint data-location-path">
+              检测到旧版数据：{props.location.legacyDbPath}
+            </p>
+            <p className="share-hint">
+              一键导入会把它复制为新目录的 migu.db，旧数据保留不删；
+              不导入则从空白知识库开始，之后也能在设置 → 存储里导入。
+            </p>
+          </>
+        )}
         {error && <p className="clip-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button
@@ -180,11 +244,20 @@ export function FirstRunDataLocationDialog(props: {
             <FolderOpen size={15} /> 选择其他文件夹…
           </button>
           <button
-            className="primary-btn" data-testid="first-run-use-default"
+            className={props.location.legacyImportAvailable ? "ghost-btn" : "primary-btn"}
+            data-testid="first-run-use-default"
             disabled={busy} onClick={() => void useDefault()}
           >
             使用默认位置
           </button>
+          {props.location.legacyImportAvailable && (
+            <button
+              className="primary-btn" data-testid="first-run-import-legacy"
+              disabled={busy} onClick={() => void importLegacy()}
+            >
+              一键导入旧版数据
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -64,13 +64,13 @@ try {
   await page.waitForTimeout(400);
   const afterPick = await page.evaluate(() => ({
     theme: document.documentElement.dataset.theme ?? null,
-    saved: localStorage.getItem("xx-theme"),
+    saved: localStorage.getItem("migu-theme"),
   }));
   check("浮层选暖纸即时生效", afterPick.theme === "warm", JSON.stringify(afterPick));
   check("主题选择持久化", afterPick.saved === "warm", afterPick.saved ?? "");
 
   for (const theme of ["light", "dark", "warm", "eye"]) {
-    await page.evaluate((t) => localStorage.setItem("xx-theme", t), theme);
+    await page.evaluate((t) => localStorage.setItem("migu-theme", t), theme);
     await page.reload({ waitUntil: "networkidle" });
     await page.waitForSelector(".page-title");
     await page.waitForTimeout(700);

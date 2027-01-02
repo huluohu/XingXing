@@ -234,7 +234,7 @@ try {
   check(
     "Service Worker 注册 + 离线壳缓存 + iOS meta",
     pwa.sw &&
-      pwa.caches.some((k) => k.startsWith("xx-shell")) &&
+      pwa.caches.some((k) => k.startsWith("migu-shell")) &&
       pwa.appleCapable === "yes" &&
       Boolean(pwa.touchIcon),
     JSON.stringify(pwa),

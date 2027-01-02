@@ -49,7 +49,7 @@ function idbRequest<T>(req: IDBRequest<T>): Promise<T> {
 }
 
 async function openDb(): Promise<IDBDatabase> {
-  return idbRequest(indexedDB.open("xingxing"));
+  return idbRequest(indexedDB.open("migu"));
 }
 
 /** Worker 自读本片正文：旧内联直取，format=2 大页组装分块。 */

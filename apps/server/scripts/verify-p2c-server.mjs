@@ -16,7 +16,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const PORT = 33214;
 const HOOK_PORT = 33215;
 const BASE = `http://127.0.0.1:${PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-p2c-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-p2c-"));
 
 const results = [];
 const check = (name, ok, detail = "") => {

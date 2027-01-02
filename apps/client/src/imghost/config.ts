@@ -56,8 +56,8 @@ export interface ImgHostSettings {
   externalAcked: boolean;
 }
 
-export const IMGHOST_CONFIG_KEY = "xx-imghost-config";
-const IMGHOST_EVENT = "xx-imghost-config-changed";
+export const IMGHOST_CONFIG_KEY = "migu-imghost-config";
+const IMGHOST_EVENT = "migu-imghost-config-changed";
 
 export function emptyProfile(kind: HostKind): HostProfile {
   return {

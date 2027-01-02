@@ -7,7 +7,7 @@
 // tools/list、tools/call 与 server/discover 探活同样可用。
 // 响应一律 application/json（不提供 SSE 流；GET/DELETE 回 405，规范允许）。
 //
-// 鉴权：Bearer API Key（复用 M2c xxk_ Key，scope read/write + 工作区限定）。
+// 鉴权：Bearer API Key（复用 M2c mgk_ Key，scope read/write + 工作区限定）。
 // 权限与 REST 一致：工作区角色 + 页面级权限（private/restricted 不可见、
 // 祖先链更严者）；只读 Key 写操作拒绝。写操作强制打版本快照
 // （update 存改前版、create 存初始版），AI 改坏了能从版本历史回滚。
@@ -252,9 +252,9 @@ export function registerMcp(app: FastifyInstance, ctx: McpContext): void {
   async function authenticate(req: FastifyRequest): Promise<McpUser> {
     const auth = req.headers.authorization ?? "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    const user = token.startsWith("xxk_") ? await ctx.verifyApiKey(token) : null;
+    const user = token.startsWith("mgk_") ? await ctx.verifyApiKey(token) : null;
     if (!user?.apiKey) {
-      throw Object.assign(new Error("需要有效的 API Key（Bearer xxk_…）"), {
+      throw Object.assign(new Error("需要有效的 API Key（Bearer mgk_…）"), {
         statusCode: 401,
       });
     }
@@ -982,7 +982,7 @@ export function registerMcp(app: FastifyInstance, ctx: McpContext): void {
         .send({
           jsonrpc: "2.0",
           id: null,
-          error: { code: -32001, message: "需要有效的 API Key（Bearer xxk_…）" },
+          error: { code: -32001, message: "需要有效的 API Key（Bearer mgk_…）" },
         });
     }
     const body = req.body as RpcMessage | RpcMessage[] | null;

@@ -38,7 +38,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const shots = path.join(root, "docs/m0-screenshots");
 const PORT = 33212;
 const BASE = `http://127.0.0.1:${PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-m2b-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-m2b-"));
 
 const results = [];
 const check = (name, ok, detail = "") => {

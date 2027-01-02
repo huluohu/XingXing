@@ -2,7 +2,7 @@
 // 覆盖主要 REST 面（账号/工作区/页面/文档/搜索/数据库/版本/分享/评论/
 // API Key/Webhook/自动化/向量/剪藏/管理员）；实时同步走 WebSocket、
 // 远程 MCP 走 POST /mcp（JSON-RPC），不在 REST 规格内，info.description 明示。
-// 鉴权：Bearer 会话 token 或 API Key（xxk_ 前缀，scope read/write，
+// 鉴权：Bearer 会话 token 或 API Key（mgk_ 前缀，scope read/write，
 // 可限定工作区）；只读 Key 只能 GET，Key 不能调 auth/admin/api-keys。
 
 type Json = Record<string, unknown>;
@@ -101,7 +101,7 @@ export function buildOpenApiSpec(version: string): Json {
       title: "迷谷 MIGU API",
       version,
       description:
-        "自托管与官方云同一接口。鉴权：Authorization: Bearer <会话 token 或 xxk_ API Key>。" +
+        "自托管与官方云同一接口。鉴权：Authorization: Bearer <会话 token 或 mgk_ API Key>。" +
         "API Key scope 分 read（只读，仅 GET）/ write，可限定单个工作区；" +
         "Key 不能调用 /api/auth、/api/admin、/api/api-keys。" +
         "实时协作同步走 WebSocket（/sync），远程 MCP 走 POST /mcp（JSON-RPC 2.0，工具清单见设置页「集成/MCP」），均不在本规格内。" +
@@ -117,7 +117,7 @@ export function buildOpenApiSpec(version: string): Json {
         bearerAuth: {
           type: "http",
           scheme: "bearer",
-          description: "会话 access token 或 API Key（xxk_…）",
+          description: "会话 access token 或 API Key（mgk_…）",
         },
       },
       schemas: { PageMeta: pageMeta, Block: block },

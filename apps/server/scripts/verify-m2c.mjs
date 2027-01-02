@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const PORT = 33213;
 const BASE = `http://127.0.0.1:${PORT}`;
-const dataDir = mkdtempSync(path.join(tmpdir(), "xx-m2c-"));
+const dataDir = mkdtempSync(path.join(tmpdir(), "migu-m2c-"));
 const results = [];
 const check = (name, ok, detail = "") => {
   results.push({ name, ok });
@@ -143,7 +143,7 @@ try {
     body: "password=secretpw", redirect: "manual",
   });
   const cookie = resp.headers.get("set-cookie") ?? "";
-  check("密码对发 cookie 跳转（按 token 分名）", resp.status === 302 && /xx_share_[0-9a-f]{12}=/.test(cookie), cookie.split(";")[0]);
+  check("密码对发 cookie 跳转（按 token 分名）", resp.status === 302 && /mg_share_[0-9a-f]{12}=/.test(cookie), cookie.split(";")[0]);
   html = await (await fetch(BASE + sharePath, { headers: { cookie: cookie.split(";")[0] } })).text();
   check("带 cookie 可看", html.includes("公开正文内容"));
   await api("PUT", `/api/pages/${pub.id}/share`, { token: A.token, body: { enabled: true, password: null, expiresAt: Date.now() - 1000 } });
@@ -182,7 +182,7 @@ try {
   // API Key
   r = await api("POST", "/api/api-keys", { token: A.token, body: { name: "只读键", scope: "read", workspaceId: ws } });
   const readKey = r.data.secret;
-  check("生成 API Key 只显示一次", readKey?.startsWith("xxk_"));
+  check("生成 API Key 只显示一次", readKey?.startsWith("mgk_"));
   r = await api("GET", `/api/workspaces/${ws}/search?q=${encodeURIComponent("公开父页")}`, { token: readKey });
   check("API Key 读搜索", r.status === 200 && r.data.hits.length > 0);
   r = await api("POST", `/api/workspaces/${ws}/pages`, { token: readKey, body: { title: "越权写" } });

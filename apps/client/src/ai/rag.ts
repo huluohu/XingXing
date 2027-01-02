@@ -181,7 +181,7 @@ interface PageIndexMeta {
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 function ragDb(): Promise<IDBPDatabase> {
-  dbPromise ??= openDB("xingxing-rag", 1, {
+  dbPromise ??= openDB("migu-rag", 1, {
     upgrade(db) {
       const chunks = db.createObjectStore("chunks", { keyPath: "id" });
       chunks.createIndex("by-page", "pageId");

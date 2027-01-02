@@ -123,7 +123,7 @@ export async function renderMermaid(
   let result: { svg: string; error: string | null };
   try {
     mermaidSeq += 1;
-    const { svg } = await mermaid.render(`xx-mermaid-${mermaidSeq}`, code);
+    const { svg } = await mermaid.render(`migu-mermaid-${mermaidSeq}`, code);
     result = { svg, error: null };
   } catch (e) {
     result = { svg: "", error: "图表语法有误，请检查 Mermaid 源码" };
@@ -269,7 +269,7 @@ export const mathBlockSpec = createReactBlockSpec(
             onCommit={(value) => {
               editor.updateBlock(block, { props: { tex: value } } as never);
               editor.focus();
-              window.dispatchEvent(new CustomEvent("xx-doc-changed"));
+              window.dispatchEvent(new CustomEvent("migu-doc-changed"));
               setEditing(false);
             }}
           >
@@ -315,7 +315,7 @@ export const mermaidBlockSpec = createReactBlockSpec(
             onCommit={(value) => {
               editor.updateBlock(block, { props: { code: value } } as never);
               editor.focus();
-              window.dispatchEvent(new CustomEvent("xx-doc-changed"));
+              window.dispatchEvent(new CustomEvent("migu-doc-changed"));
               setEditing(false);
             }}
           >

@@ -3,7 +3,7 @@
 import { logDegraded } from "./errors";
 import type { PageMeta, Storage } from "@migu/core";
 
-const KEY = "xx-trash-retention-days";
+const KEY = "migu-trash-retention-days";
 export const DEFAULT_TRASH_RETENTION_DAYS = 30;
 
 export function getTrashRetentionDays(): number {

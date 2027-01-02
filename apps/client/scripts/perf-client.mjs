@@ -108,7 +108,7 @@ try {
     const putChunk = (chunk) =>
       page.evaluate(async (c) => {
         const db = await new Promise((resolve, reject) => {
-          const req = indexedDB.open("xingxing");
+          const req = indexedDB.open("migu");
           req.onsuccess = () => resolve(req.result);
           req.onerror = () => reject(req.error);
         });
@@ -178,7 +178,7 @@ try {
   await stage("index-build", async () => {
     const first = await page.evaluate(async () => {
       const t0 = performance.now();
-      const hits = await window.__xxStorage.searchPages("紫石英137号");
+      const hits = await window.__mgStorage.searchPages("紫石英137号");
       return { ms: performance.now() - t0, hits: hits.length };
     });
     R.firstSearchMs = first.ms;
@@ -186,12 +186,12 @@ try {
     log(`first search (index may still be building): ${fmtMs(first.ms)} hits=${first.hits}, ${fmtMs(R.firstSearchFromReloadMs)} after reload start`);
     // 等全量构建完成再量搜索延迟（分片构建期间结果不完整）
     await page.waitForFunction(
-      () => window.__xxSearchStats && !window.__xxSearchStats.building,
+      () => window.__mgSearchStats && !window.__mgSearchStats.building,
       null,
       { timeout: 600000 },
     );
     R.indexReadyFromReloadMs = Date.now() - reloadStart;
-    R.searchStats = await page.evaluate(() => window.__xxSearchStats ?? null);
+    R.searchStats = await page.evaluate(() => window.__mgSearchStats ?? null);
     log(`index fully ready ${fmtMs(R.indexReadyFromReloadMs)} after reload start; worker buildMs=${R.searchStats?.buildMs} indexedPages=${R.searchStats?.indexedPages} termCount=${R.searchStats?.termCount}`);
   });
 
@@ -201,11 +201,11 @@ try {
     for (const [cat, queries] of Object.entries(SEARCH_QUERIES)) {
       const timings = await page.evaluate(async (qs) => {
         // 预热 3 次
-        for (const q of qs.slice(0, 3)) await window.__xxStorage.searchPages(q);
+        for (const q of qs.slice(0, 3)) await window.__mgStorage.searchPages(q);
         const out = [];
         for (const q of qs) {
           const t0 = performance.now();
-          const hits = await window.__xxStorage.searchPages(q);
+          const hits = await window.__mgStorage.searchPages(q);
           out.push({ q, ms: performance.now() - t0, hits: hits.length });
         }
         return out;
@@ -434,7 +434,7 @@ try {
     R.idb = await page.evaluate(async () => {
       const estimate = navigator.storage?.estimate ? await navigator.storage.estimate() : null;
       const db = await new Promise((resolve, reject) => {
-        const req = indexedDB.open("xingxing");
+        const req = indexedDB.open("migu");
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
@@ -571,12 +571,12 @@ try {
   if (process.env.PERF_STORAGE) {
     await stage("storage-inventory-cleanup", async () => {
       const out = await page.evaluate(async () => {
-        const s = window.__xxStorage;
+        const s = window.__mgStorage;
         const ws = await s.getWorkspace();
         const pages = await s.listPages(ws.id);
         const alive = pages.filter((p) => p.deletedAt === null && p.kind === "page");
         const db = await new Promise((resolve, reject) => {
-          const req = indexedDB.open("xingxing");
+          const req = indexedDB.open("migu");
           req.onsuccess = () => resolve(req.result);
           req.onerror = () => reject(req.error);
         });
