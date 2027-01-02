@@ -3,7 +3,7 @@
 版本号全仓统一（根/client/server/core 的 package.json、src-tauri 的
 Cargo.toml 与 tauri.conf.json、前端 `src/version.ts`），发版时一起改。
 
-## 0.2.0 — 未发布（改名迷谷 MIGU 收尾）
+## 0.2.0 — 2027-01-02（改名迷谷 MIGU）
 
 - 全局改名：原「狌狌 Xingxing」→「迷谷 MIGU」（《山海经·南山经》
   招摇之山发光之木，佩之不迷）。代码、界面、app 名称、图标
