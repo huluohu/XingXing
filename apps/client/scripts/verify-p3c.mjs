@@ -34,6 +34,9 @@ try {
   browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
   page = await ctx.newPage();
+  // 导出优先 showSaveFilePicker 选位置；本脚本核对内容走下载降级路径，
+  // 关掉 picker（picker 路径由 verify-save-location.mjs mock 覆盖）
+  await page.addInitScript(() => { delete window.showSaveFilePicker; });
   page.on("pageerror", (e) => console.log("PAGEERROR", e.message));
   await page.goto(BASE, { waitUntil: "networkidle" });
   await page.waitForSelector(".empty-state img, .page-title");

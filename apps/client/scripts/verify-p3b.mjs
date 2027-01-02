@@ -86,6 +86,9 @@ try {
     acceptDownloads: true,
   });
   page = await ctx.newPage();
+  // 导出优先 showSaveFilePicker 选位置；本脚本核对内容走下载降级路径，
+  // 关掉 picker（picker 路径由 verify-save-location.mjs mock 覆盖）
+  await page.addInitScript(() => { delete window.showSaveFilePicker; });
   page.on("pageerror", (e) => console.log("PAGEERROR", e.message));
   page.on("console", (m) => { if (m.type() === "error") console.log("CONSOLE", m.text().slice(0, 300)); });
   await page.goto(BASE, { waitUntil: "networkidle" });
