@@ -67,6 +67,7 @@ export function ClipDialog(props: {
       <div
         className="modal clip-modal"
         role="dialog"
+        aria-modal="true"
         aria-label="剪藏网页"
         onClick={(e) => e.stopPropagation()}
       >
@@ -219,6 +220,7 @@ export function QuickNoteDialog(props: {
       <div
         className="modal quick-modal"
         role="dialog"
+        aria-modal="true"
         aria-label="快速记录"
         onClick={(e) => e.stopPropagation()}
       >
