@@ -1,4 +1,4 @@
-/* 狌狌 PWA Service Worker（M3a）：只缓存应用壳，数据仍在 IndexedDB。
+/* 迷谷 PWA Service Worker（M3a）：只缓存应用壳，数据仍在 IndexedDB。
    策略：
    - 导航请求 network-first，离线回退缓存的 index.html（SPA 壳）；
    - 同源静态资源（带 hash 的 JS/CSS、图标、图片）cache-first + 后台更新；

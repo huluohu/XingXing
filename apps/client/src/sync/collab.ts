@@ -135,7 +135,7 @@ export function connectEvents(
         opts.onEvent(JSON.parse(e.data as string) as MetaEventMsg);
       } catch (e) {
         /* 忽略坏帧，debug 留痕不刷屏 */
-        console.debug("[xingxing] 忽略无法解析的同步帧", e);
+        console.debug("[migu] 忽略无法解析的同步帧", e);
       }
     };
     ws.onclose = () => {

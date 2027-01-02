@@ -11,9 +11,9 @@ import { APP_VERSION } from "../version";
 import { isTauri } from "../storage/tauri";
 
 export const RELEASES_MANIFEST =
-  "https://github.com/huluohu/XingXing/releases/latest/download/latest.json";
+  "https://github.com/huluohu/Migu/releases/latest/download/latest.json";
 export const RELEASES_PAGE =
-  "https://github.com/huluohu/XingXing/releases/latest";
+  "https://github.com/huluohu/Migu/releases/latest";
 
 const AUTO_KEY = "xx-update-auto";
 const SKIP_KEY = "xx-update-skip";
@@ -106,10 +106,10 @@ export function detectOs(ua: string): UpdateOs {
 
 /**
  * 按平台挑资产。命名以 .github/workflows/release.yml 实际产物为准：
- * Win `xingxing_<ver>_x64-setup.exe`（nsis）/ `_x64_zh-CN.msi`；
- * Mac `xingxing_<ver>_universal|aarch64|x64.dmg`；
- * Linux `xingxing_<ver>_amd64.AppImage` / `_amd64.deb`；
- * Android `xingxing_<ver>_arm64-v8a.apk` / `_x86_64.apk`。
+ * Win `migu_<ver>_x64-setup.exe`（nsis）/ `_x64_zh-CN.msi`；
+ * Mac `migu_<ver>_universal|aarch64|x64.dmg`；
+ * Linux `migu_<ver>_amd64.AppImage` / `_amd64.deb`；
+ * Android `migu_<ver>_arm64-v8a.apk` / `_x86_64.apk`。
  */
 export function pickAssets(
   assets: ReleaseAsset[],
@@ -170,20 +170,20 @@ type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 /** 清单缺资产时按发版命名规则拼下载链接（大小未知，界面不显示）。 */
 export function synthesizeAssets(version: string, tag: string): ReleaseAsset[] {
   const names = [
-    `xingxing_${version}_x64-setup.exe`,
-    `xingxing_${version}_x64_zh-CN.msi`,
-    `xingxing_${version}_universal.dmg`,
-    `xingxing_${version}_aarch64.dmg`,
-    `xingxing_${version}_x64.dmg`,
-    `xingxing_${version}_amd64.AppImage`,
-    `xingxing_${version}_amd64.deb`,
-    `xingxing_${version}_arm64-v8a.apk`,
-    `xingxing_${version}_x86_64.apk`,
-    `xingxing-web-v${version}.tar.gz`,
+    `migu_${version}_x64-setup.exe`,
+    `migu_${version}_x64_zh-CN.msi`,
+    `migu_${version}_universal.dmg`,
+    `migu_${version}_aarch64.dmg`,
+    `migu_${version}_x64.dmg`,
+    `migu_${version}_amd64.AppImage`,
+    `migu_${version}_amd64.deb`,
+    `migu_${version}_arm64-v8a.apk`,
+    `migu_${version}_x86_64.apk`,
+    `migu-web-v${version}.tar.gz`,
   ];
   return names.map((name) => ({
     name,
-    url: `https://github.com/huluohu/XingXing/releases/download/${tag}/${name}`,
+    url: `https://github.com/huluohu/Migu/releases/download/${tag}/${name}`,
     size: 0,
   }));
 }
@@ -230,15 +230,15 @@ export async function fetchLatestRelease(
       name: a.name,
       url:
         a.url ||
-        `https://github.com/huluohu/XingXing/releases/download/${tag}/${a.name}`,
+        `https://github.com/huluohu/Migu/releases/download/${tag}/${a.name}`,
       size: a.size ?? 0,
     }));
   return {
     version,
     tag,
-    name: `狌狌 Xingxing ${tag}`,
+    name: `迷谷 MIGU ${tag}`,
     notes: markdownToPlainText(data.notes ?? ""),
-    htmlUrl: `https://github.com/huluohu/XingXing/releases/tag/${tag}`,
+    htmlUrl: `https://github.com/huluohu/Migu/releases/tag/${tag}`,
     publishedAt: data.pub_date ?? "",
     assets: assets.length ? assets : synthesizeAssets(version, tag),
   };
@@ -340,7 +340,7 @@ async function fetchManifest(): Promise<ReleaseInfo> {
         ...init,
         headers: {
           ...(init?.headers as Record<string, string> | undefined),
-          "User-Agent": `Xingxing/${APP_VERSION}`,
+          "User-Agent": `Migu/${APP_VERSION}`,
         },
       }),
     );

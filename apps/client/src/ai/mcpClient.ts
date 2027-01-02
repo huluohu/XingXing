@@ -1,6 +1,6 @@
 // MCP Client（P2c）：内置 AI 调用外部 MCP Server 的工具。
 // - 配置存本机 localStorage（名称/类型/URL+headers 或桌面命令+args/启用），
-//   不上传狌狌服务端；headers 里可能有外部服务的 Key，只存本机。
+//   不上传迷谷服务端；headers 里可能有外部服务的 Key，只存本机。
 // - HTTP：Streamable HTTP JSON-RPC（initialize → notifications/initialized →
 //   tools/list / tools/call），兼容 JSON 与 SSE 两种响应、Mcp-Session-Id 头。
 // - stdio：仅桌面 Tauri（Rust 命令 mcp_stdio spawn 子进程逐行 JSON-RPC）；
@@ -120,7 +120,7 @@ function initializeMessage(id: number): Record<string, unknown> {
     params: {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: "xingxing", version: "0.1.2" },
+      clientInfo: { name: "migu", version: "0.1.2" },
     },
   };
 }

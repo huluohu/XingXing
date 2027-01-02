@@ -10,7 +10,7 @@ import {
 } from "./core";
 import { buildPageIndex } from "./pinyin";
 import { extractLinks } from "../links";
-import type { PageMeta } from "@xingxing/core";
+import type { PageMeta } from "@migu/core";
 
 export interface BuildChunkInput {
   pages: Pick<PageMeta, "id" | "title" | "icon" | "updatedAt">[];

@@ -24,7 +24,7 @@ import type {
   SearchHit,
   Storage,
   Workspace,
-} from "@xingxing/core";
+} from "@migu/core";
 import {
   normalizeAttachmentRecord,
   type AttachmentRecord,

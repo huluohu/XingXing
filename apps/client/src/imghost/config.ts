@@ -24,7 +24,7 @@ export interface HostProfile {
   publicUrl: string;
   /** auto=按 endpoint 形态判定（IP/localhost/带端口走 path-style）。 */
   pathStyle: "auto" | "path" | "virtual";
-  /** 对象 key 前缀（可空），如 xingxing/ */
+  /** 对象 key 前缀（可空），如 migu/ */
   prefix: string;
   /* 兰空 Lsky Pro */
   baseUrl: string;

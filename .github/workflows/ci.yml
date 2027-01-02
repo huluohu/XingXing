@@ -17,12 +17,12 @@ jobs:
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_DB: xingxing_perf3
-          POSTGRES_USER: xingxing
-          POSTGRES_PASSWORD: xingxing-ci
+          POSTGRES_DB: migu_perf3
+          POSTGRES_USER: migu
+          POSTGRES_PASSWORD: migu-ci
         ports: ["55432:5432"]
         options: >-
-          --health-cmd "pg_isready -U xingxing"
+          --health-cmd "pg_isready -U migu"
           --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v4
@@ -130,7 +130,7 @@ jobs:
       - name: 性能优化三期 verify-perf3（外部PG迁移/窗口加载/配额/默认分页）
         env:
           PLAYWRIGHT_ANCHOR: "${{ github.workspace }}/anchor.js"
-          PERF3_DATABASE_URL: postgres://xingxing:xingxing-ci@127.0.0.1:55432/xingxing_perf3
+          PERF3_DATABASE_URL: postgres://migu:migu-ci@127.0.0.1:55432/migu_perf3
         run: |
           set -o pipefail; node apps/client/scripts/verify-perf3.mjs 2>&1 | tee /tmp/verify.log || { grep -E 'PASS|FAIL|ERROR|Timeout|passed|PAGEERROR' /tmp/verify.log | tail -n 30 | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - name: 失败时上传截图

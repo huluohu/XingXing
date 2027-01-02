@@ -130,7 +130,7 @@ try {
   const seedId = seed.data.page.id;
   await api("PUT", `/api/pages/${seedId}/doc`, {
     token: t1,
-    body: { content: [para("狌狌的季度规划与里程碑都在这里。")] },
+    body: { content: [para("迷谷的季度规划与里程碑都在这里。")] },
   });
   const priv = await api("POST", `/api/workspaces/${wsId}/pages`, {
     token: t1,
@@ -186,7 +186,7 @@ try {
   check(
     "远程 initialize 版本协商（回客户端受支持版）",
     init.data?.result?.protocolVersion === "2025-06-18" &&
-      init.data?.result?.serverInfo?.name === "xingxing",
+      init.data?.result?.serverInfo?.name === "migu",
     init.data?.result?.protocolVersion,
   );
   const initUnknown = await mcp(writeKey, "initialize", {
@@ -462,7 +462,7 @@ try {
     let raw = "";
     req.on("data", (d) => (raw += d));
     req.on("end", () => {
-      received.push({ event: req.headers["x-xingxing-event"], body: JSON.parse(raw || "{}") });
+      received.push({ event: req.headers["x-migu-event"], body: JSON.parse(raw || "{}") });
       res.writeHead(200, { "content-type": "application/json" });
       res.end("{}");
     });
@@ -530,12 +530,12 @@ try {
   check("远程 GET /mcp 回 405（无 SSE）", get405.status === 405);
 
   /* ---------- 本地 stdio MCP（同源模块 harness） ---------- */
-  const harnessDir = path.join(tmpdir(), "xingxing-mcp-harness");
+  const harnessDir = path.join(tmpdir(), "migu-mcp-harness");
   mkdirSync(path.join(harnessDir, "src"), { recursive: true });
   const srcDir = path.join(root, "apps/client/src-tauri/src");
   writeFileSync(
     path.join(harnessDir, "Cargo.toml"),
-    `[package]\nname = "xingxing-mcp-harness"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nrusqlite = { version = "=0.44.0", features = ["bundled"] }\nserde = { version = "=1.0.230", features = ["derive"] }\nserde_json = "=1.0.157"\nuuid = { version = "=1.30.0", features = ["v4"] }\nflate2 = { version = "=1.2.0", default-features = false, features = ["rust_backend"] }\n`,
+    `[package]\nname = "migu-mcp-harness"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nrusqlite = { version = "=0.44.0", features = ["bundled"] }\nserde = { version = "=1.0.230", features = ["derive"] }\nserde_json = "=1.0.157"\nuuid = { version = "=1.30.0", features = ["v4"] }\nflate2 = { version = "=1.2.0", default-features = false, features = ["rust_backend"] }\n`,
   );
   writeFileSync(
     path.join(harnessDir, "src/main.rs"),
@@ -566,7 +566,7 @@ try {
     build.status === 0,
     build.status === 0 ? "" : (build.stderr || "").slice(-500),
   );
-  const harnessBin = path.join(harnessDir, "target/debug/xingxing-mcp-harness");
+  const harnessBin = path.join(harnessDir, "target/debug/migu-mcp-harness");
   const localDb = path.join(dataDir, "local.db");
   const local = spawn(harnessBin, ["--db", localDb], {
     stdio: ["pipe", "pipe", "pipe"],

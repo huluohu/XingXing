@@ -98,7 +98,7 @@ export function buildOpenApiSpec(version: string): Json {
   return {
     openapi: "3.1.0",
     info: {
-      title: "狌狌 Xingxing API",
+      title: "迷谷 MIGU API",
       version,
       description:
         "自托管与官方云同一接口。鉴权：Authorization: Bearer <会话 token 或 xxk_ API Key>。" +

@@ -163,9 +163,9 @@ try {
   const createdHits = gotEvent("page.created", (d) => d.pageId === p1.id);
   check("500 后重试同一 body 送达", createdHits.length === 2 && createdHits[0].raw === createdHits[1].raw);
   const expectSig = "sha256=" + createHmac("sha256", SECRET).update(createdHits[1].raw).digest("hex");
-  check("HMAC 签名头正确", createdHits[1].headers["x-xingxing-signature"] === expectSig);
+  check("HMAC 签名头正确", createdHits[1].headers["x-migu-signature"] === expectSig);
   check("事件头 + 信封字段",
-    createdHits[1].headers["x-xingxing-event"] === "page.created" &&
+    createdHits[1].headers["x-migu-event"] === "page.created" &&
     createdHits[1].json.workspaceId === ws &&
     typeof createdHits[1].json.timestamp === "number" &&
     createdHits[1].json.data.title === "第一页");
@@ -205,7 +205,7 @@ try {
   check("test 返回 deliveryId", r.status === 200 && typeof r.data.deliveryId === "string");
   await waitFor("ping 送达", () => gotEvent("ping").length >= 1);
   check("ping 事件送达且 delivery 头对齐",
-    gotEvent("ping")[0].headers["x-xingxing-delivery"] === r.data.deliveryId);
+    gotEvent("ping")[0].headers["x-migu-delivery"] === r.data.deliveryId);
 
   /* ---------- 重试耗尽 → failed ---------- */
   alwaysFail = true;

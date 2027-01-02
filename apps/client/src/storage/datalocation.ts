@@ -42,7 +42,7 @@ export async function pickDataDirectory(): Promise<string | null> {
   const picked = await open({
     directory: true,
     multiple: false,
-    title: "选择狌狌数据存放目录",
+    title: "选择迷谷数据存放目录",
   });
   return typeof picked === "string" ? picked : null;
 }

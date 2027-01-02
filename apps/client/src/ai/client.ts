@@ -263,7 +263,7 @@ export async function aiFetch(
         const detail = await readErrorDetail(resp);
         if (resp.status === 401) {
           throw new AiRequestError(
-            "狌狌服务端登录已过期，重新登录后再试。",
+            "迷谷服务端登录已过期，重新登录后再试。",
             "auth",
           );
         }

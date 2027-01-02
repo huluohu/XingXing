@@ -34,7 +34,7 @@ const SEED = [
     title: "产品思考",
     icon: "💡",
     doc: [
-      blk("paragraph", t("狌狌的定位一句话：思源的数据主权，加上 Notion 的功能完整，再加自托管直连。")),
+      blk("paragraph", t("迷谷的定位一句话：思源的数据主权，加上 Notion 的功能完整，再加自托管直连。")),
       blk("heading", t("为什么本地优先"), { level: 1 }),
       blk("paragraph", t("数据在自己手里，是这类产品唯一的信任货币。离线能写、导出不设卡、同步不绑架。")),
     ],

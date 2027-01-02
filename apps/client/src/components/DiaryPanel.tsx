@@ -8,7 +8,7 @@
  */
 import { useMemo, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, X } from "lucide-react";
-import type { PageMeta } from "@xingxing/core";
+import type { PageMeta } from "@migu/core";
 
 export const DIARY_TAG = "日记";
 export const MOODS = ["😄", "🙂", "😐", "😔", "😤"] as const;

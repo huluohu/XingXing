@@ -56,7 +56,7 @@ import type {
   PdfAnnotation,
   Storage,
   Workspace,
-} from "@xingxing/core";
+} from "@migu/core";
 import { IdbStorage } from "./storage/idb";
 import { CLIENT_ID, loadServerSession } from "./storage/api";
 import { LinkedStorage } from "./storage/linked";
@@ -2097,9 +2097,9 @@ function MainApp() {
             }
             onClick={() => setConnectOpen(true)}
           >
-            <img src="/icon-512.png" alt="狌狌" />
+            <img src="/icon-512.png" alt="迷谷" />
             <span className="workspace-text">
-              <span className="workspace-name">{workspace?.name ?? "狌狌"}</span>
+              <span className="workspace-name">{workspace?.name ?? "迷谷"}</span>
               {/* 同步状态并入工作区头第二行（原侧栏底部状态行取消，信息不丢） */}
               <span
                 className={
@@ -2982,9 +2982,9 @@ function MainApp() {
           </div>
         ) : (
           <div className="empty-state">
-            {/* 吉祥物主图去底版，源图 brand/mascot-final-main.webp */}
-            <img src="/mascot-main.png" alt="狌狌吉祥物：奶白围巾猿" />
-            <h2>记往事，通往来</h2>
+            {/* 吉祥物主图去底版，源图 brand/mascot-final-main.png */}
+            <img src="/mascot-main.png" alt="迷谷吉祥物：提灯叶精灵" />
+            <h2>佩之不迷</h2>
             <p>
               这是你的本地知识库：不注册、不联网，装上就能写。
               <br />
@@ -3361,7 +3361,7 @@ function MainApp() {
       )}
       {isMobile && mobileMeOpen && (
         <MobileMeSheet
-          workspaceName={workspace?.name ?? "狌狌"}
+          workspaceName={workspace?.name ?? "迷谷"}
           syncLabel={
             !serverSession
               ? "本地工作区 · 数据只在这台设备"

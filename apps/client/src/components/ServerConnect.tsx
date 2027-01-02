@@ -283,7 +283,7 @@ export default function ServerConnect({
               <span>服务器地址</span>
               <input
                 aria-label="服务器地址"
-                placeholder="https://xingxing.example.com"
+                placeholder="https://migu.example.com"
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
               />

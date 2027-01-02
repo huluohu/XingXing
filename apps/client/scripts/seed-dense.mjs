@@ -72,7 +72,7 @@ const simpleDoc = (title) => [
 
 /* 页面树定义：[标题, 图标, 子页面[]]，三层嵌套 */
 const TREE = [
-  ["狌狌一期产品规格", "🦉", []],
+  ["迷谷一期产品规格", "🦉", []],
   ["产品思考", "💡", [
     ["竞品观察", null, [["Notion 拆解", null, []], ["思源笔记拆解", null, []]]],
     ["定价策略", null, []],
@@ -94,7 +94,7 @@ const TREE = [
   ["财务记录", null, []],
   ["健康档案", null, []],
 ];
-const FAVORITES = ["狌狌一期产品规格", "产品思考", "读书笔记", "个人主页"];
+const FAVORITES = ["迷谷一期产品规格", "产品思考", "读书笔记", "个人主页"];
 
 function buildSeed(workspaceId) {
   const pages = [];
@@ -117,7 +117,7 @@ function buildSeed(workspaceId) {
     });
     docs.push({
       pageId: id,
-      content: title === "狌狌一期产品规格" ? denseDoc : simpleDoc(title),
+      content: title === "迷谷一期产品规格" ? denseDoc : simpleDoc(title),
       yjsState: null,
       updatedAt: now - tick * 3600000,
     });
@@ -184,7 +184,7 @@ try {
   await page.waitForSelector(".page-title");
   await page.waitForTimeout(900);
   const title = await page.inputValue(".page-title");
-  check("密度页为默认打开页", title === "狌狌一期产品规格", title);
+  check("密度页为默认打开页", title === "迷谷一期产品规格", title);
 
   // 展开全部三层
   for (let i = 0; i < 6; i++) {

@@ -3,6 +3,17 @@
 版本号全仓统一（根/client/server/core 的 package.json、src-tauri 的
 Cargo.toml 与 tauri.conf.json、前端 `src/version.ts`），发版时一起改。
 
+## 未发布 — 改名迷谷 MIGU
+
+- 全局改名：原「狌狌 Xingxing」→「迷谷 MIGU」（《山海经·南山经》
+  招摇之山发光之木，佩之不迷）。代码、界面、app 名称、图标
+  （深青底五叶红果）、吉祥物（提灯叶精灵）、仓库
+  （huluohu/Migu）、Docker 镜像（ghcr.io/huluohu/migu）全换。
+- 数据零迁移：包名 app.xingxing、本地数据库文件 xingxing.db、
+  IndexedDB 库名、API Key 前缀 xxk_ 保留不变，升级直接用旧数据；
+  Webhook 新旧签名头双发，MIGU_DB/MIGU_MIGRATE_* 环境变量
+  兼容旧名；Docker 旧镜像名同步推送过渡。
+
 ## 0.1.5 — 2027-01-01
 
 - macOS「已损坏」根治：此前 .app 完全未签名、bundle 无封印，
@@ -243,7 +254,7 @@ Review 小修批：
   本机；选中菜单润色/扩写/缩写/翻译/续写/总结、斜杠 AI 写作、流式预览）、
   知识库问答 RAG（BYOK 嵌入、引用来源跳转、无依据明说、未配嵌入降级
   关键词检索并明示）、MCP Server 双端（服务端远程 `/mcp` API Key 鉴权 +
-  桌面本地 `xingxing mcp` stdio 直连 SQLite）、MCP Client（外部工具桥接、
+  桌面本地 `migu mcp` stdio 直连 SQLite）、MCP Client（外部工具桥接、
   调用前确认）、官方 Skill 包、Webhook（HMAC 签名/重试/投递日志）与
   数据库自动化规则。
 - 二期功能：数据库四视图（表格/看板/日历/画廊，多视图独立保存）、

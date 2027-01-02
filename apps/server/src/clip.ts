@@ -55,7 +55,7 @@ export interface ExtractedClip {
 
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
-  "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 XingxingClipper/0.1";
+  "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MiguClipper/0.1";
 const HTML_MAX = 5 * 1024 * 1024;
 const IMAGE_MAX = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 5;

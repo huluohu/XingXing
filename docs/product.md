@@ -1,4 +1,4 @@
-# 狌狌产品：功能清单与路线图
+# 迷谷产品：功能清单与路线图
 
 依据三份调研（docs/research-*.md）。定位一句话：
 **思源的数据主权 + Notion/FlowUs 的功能完整 + 为知当年的自托管直连形态
@@ -70,7 +70,7 @@ AFFiNE 7.3 万星证明需求真实，它与 AppFlowy、Anytype 分别倒在座�
 - MCP Server 双路：桌面内置本地 MCP（stdio，单机也能被 Claude/Cursor
   等外部 AI 操作）+ 服务端远程 MCP（Streamable HTTP，API Key scope）
 - REST API + API Key（自托管与官方云同接口）
-- 狌狌官方 Skill 包：教外部 Agent 用 MCP/API 操作狌狌，发布时同步出
+- 迷谷官方 Skill 包：教外部 Agent 用 MCP/API 操作迷谷，发布时同步出
 - 技能页页面类型一期预留（兼容 Agent Skills 格式）
 
 **平台**
@@ -90,7 +90,7 @@ AFFiNE 7.3 万星证明需求真实，它与 AppFlowy、Anytype 分别倒在座�
   范围可选（页面树/单页）为规划中）
   （规划中：整理辅助（自动标签/页面摘要/关联推荐/剪藏自动归类）；
   Agent 任务（跨页检索生成，先预览再落库），现状只有写作辅助+问答）
-- Skill：工作区技能页（页面类型）+ 狌狌官方 Skill 包（给外部 Agent）
+- Skill：工作区技能页（页面类型）+ 迷谷官方 Skill 包（给外部 Agent）
   （规划中：Skill 宿主执行（内置 AI 按需加载技能页执行）、官方技能库
   基础包，现状技能页只作普通页面存储与同步）
 - MCP Client（内置 AI 调用外部 MCP 工具）、Webhook（含分享访问事件

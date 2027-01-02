@@ -18,7 +18,7 @@ class ErrorBoundary extends React.Component<
     return { error };
   }
   componentDidCatch(error: Error) {
-    console.error("[xingxing] 界面崩溃", error);
+    console.error("[migu] 界面崩溃", error);
   }
   render() {
     if (!this.state.error) return this.props.children;

@@ -2,7 +2,7 @@
 // 读取解析（预签名/公开直链/外链/本地缓存）、批量迁移、缓存清理。
 // 只在单机模式用；联机附件走服务端后端（一期），本机图床配置不上传、
 // 不随绑定同步。凭据只经 clients 直达用户自己的图床。
-import type { PageMeta, Storage } from "@xingxing/core";
+import type { PageMeta, Storage } from "@migu/core";
 import { logDegraded } from "../errors";
 import {
   defaultProfile,

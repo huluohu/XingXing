@@ -7,7 +7,7 @@ import type {
   PropertyDef,
   PropertyType,
   Storage,
-} from "@xingxing/core";
+} from "@migu/core";
 import {
   pageToHtml,
   pageToMarkdown,

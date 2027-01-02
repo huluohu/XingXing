@@ -1,11 +1,11 @@
 ---
-name: xingxing
-description: 操作狌狌 Xingxing 知识库（本地优先、类 Notion）：通过 MCP 搜索、读取、新建、更新页面，查反向链接与数据库行。用户提到狌狌、Xingxing、知识库里的页面/笔记，或要求把内容存进/从知识库取时使用。
+name: migu
+description: 操作迷谷 MIGU 知识库（本地优先、类 Notion）：通过 MCP 搜索、读取、新建、更新页面，查反向链接与数据库行。用户提到迷谷、Migu、知识库里的页面/笔记，或要求把内容存进/从知识库取时使用。
 ---
 
-# 狌狌 Xingxing 知识库
+# 迷谷 MIGU 知识库
 
-狌狌是本地优先知识库：桌面端单机完整可用，绑定自托管服务端后多端同步。
+迷谷是本地优先知识库：桌面端单机完整可用，绑定自托管服务端后多端同步。
 外部 Agent 通过 MCP 操作它，两种连接方式工具集完全一致：
 
 | 方式 | 适用 | 鉴权 |
@@ -19,14 +19,14 @@ description: 操作狌狌 Xingxing 知识库（本地优先、类 Notion）：�
 
 ### 远程（服务端 /mcp + API Key）
 
-在狌狌设置「集成/MCP」页签能看到远程地址，在「API Key」页签生成 Key
+在迷谷设置「集成/MCP」页签能看到远程地址，在「API Key」页签生成 Key
 （只读 Key 只能查，读写 Key 才能建页/改页；建议限定单个工作区、最小权限）。
 Claude Code / Cursor 等通用 `mcpServers` 配置：
 
 ```json
 {
   "mcpServers": {
-    "xingxing": {
+    "migu": {
       "type": "http",
       "url": "https://你的服务端域名/mcp",
       "headers": { "Authorization": "Bearer xxk_你的APIKey" }
@@ -36,22 +36,22 @@ Claude Code / Cursor 等通用 `mcpServers` 配置：
 ```
 
 Claude Code 也可一条命令添加：
-`claude mcp add --transport http xingxing https://你的服务端域名/mcp --header "Authorization: Bearer xxk_你的APIKey"`
+`claude mcp add --transport http migu https://你的服务端域名/mcp --header "Authorization: Bearer xxk_你的APIKey"`
 
 ### 本地（桌面端 stdio）
 
-桌面端内置，命令 `xingxing mcp` 直连本地工作区，不注册、不联网也能用：
+桌面端内置，命令 `migu mcp` 直连本地工作区，不注册、不联网也能用：
 
 ```json
 {
   "mcpServers": {
-    "xingxing": { "command": "xingxing", "args": ["mcp"] }
+    "migu": { "command": "migu", "args": ["mcp"] }
   }
 }
 ```
 
-`xingxing` 不在 PATH 时把 `command` 换成桌面端可执行文件的完整路径。
-特殊情况可用 `xingxing mcp --db <数据库路径>` 指定本地库文件。
+`migu` 不在 PATH 时把 `command` 换成桌面端可执行文件的完整路径。
+特殊情况可用 `migu mcp --db <数据库路径>` 指定本地库文件。
 
 ## 工具
 

@@ -1,4 +1,4 @@
-// 狌狌服务端 API（M2a）：账号 + 工作区/成员权限 + 页面/文档/数据库/
+// 迷谷服务端 API（M2a）：账号 + 工作区/成员权限 + 页面/文档/数据库/
 // 搜索/反链/版本/模板 REST + Web 客户端静态托管。
 // 形态铁律：单机不依赖本服务；联机是同一工作区的另一种状态（M2b 绑定合并）。
 import {
@@ -34,7 +34,7 @@ import type {
   BoardElement,
   SearchHit,
   Workspace,
-} from "@xingxing/core";
+} from "@migu/core";
 import { WebSocketServer } from "ws";
 import type { Db } from "./db.js";
 import { registerMcp } from "./mcp.js";
@@ -568,8 +568,8 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
    * 事件：page.created / page.updated / page.deleted / comment.created /
    * database.row_changed / share.viewed（公开分享页被打开）/
    * automation.triggered，另有测试用 ping。
-   * 信封 {event, workspaceId, timestamp, data}，头 X-Xingxing-Event 与
-   * X-Xingxing-Signature: sha256=<HMAC-SHA256(secret, 原始 body) 十六进制>。
+   * 信封 {event, workspaceId, timestamp, data}，头 X-Migu-Event 与
+   * X-Migu-Signature: sha256=<HMAC-SHA256(secret, 原始 body) 十六进制>。
    * 失败（非 2xx / 网络错误 / 5s 超时）重试 3 次，间隔 1s/5s/25s
    * （共至多 4 次尝试；WEBHOOK_RETRY_DELAYS_MS 可覆盖间隔，逗号分隔毫秒，
    * 验收脚本用它加速）。重试原样重发同一 body，投递记录累计 attempts。
@@ -664,6 +664,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
             signal: AbortSignal.timeout(5000),
             headers: {
               "content-type": "application/json",
+              "x-migu-event": eventType,
+              "x-migu-signature": signature,
+              "x-migu-delivery": deliveryId,
+              // 改名前旧头同步发送，已有接收端验签不中断
               "x-xingxing-event": eventType,
               "x-xingxing-signature": signature,
               "x-xingxing-delivery": deliveryId,
@@ -2139,10 +2143,10 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
     }
     const url =
       process.env.UPDATE_MANIFEST_URL ||
-      "https://github.com/huluohu/XingXing/releases/latest/download/latest.json";
+      "https://github.com/huluohu/Migu/releases/latest/download/latest.json";
     try {
       const r = await fetch(url, {
-        headers: { "User-Agent": `Xingxing-Server/${SERVER_VERSION}` },
+        headers: { "User-Agent": `Migu-Server/${SERVER_VERSION}` },
         signal: AbortSignal.timeout(10_000),
         redirect: "follow",
       });
@@ -5586,9 +5590,9 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
           : undefined,
       });
       await transport.sendMail({
-        from: process.env.SMTP_FROM ?? process.env.SMTP_USER ?? "xingxing@localhost",
+        from: process.env.SMTP_FROM ?? process.env.SMTP_USER ?? "migu@localhost",
         to,
-        subject: `邀请你加入「${workspaceName}」· 狌狌 Xingxing`,
+        subject: `邀请你加入「${workspaceName}」· 迷谷 MIGU`,
         text: `点击链接接受邀请：\n${link}\n`,
       });
       return { sent: true };
@@ -5855,7 +5859,7 @@ export async function buildApp(db: Db): Promise<FastifyInstance> {
   function publicHtml(title: string, bodyHtml: string, desc: string): string {
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(title || "无标题")} · 狌狌 Xingxing</title>
+<title>${esc(title || "无标题")} · 迷谷 MIGU</title>
 <meta name="description" content="${esc(desc.slice(0, 160))}">
 <meta property="og:title" content="${esc(title || "无标题")}">
 <meta property="og:description" content="${esc(desc.slice(0, 160))}">
@@ -5994,7 +5998,7 @@ td{border-color:rgba(255,255,255,.16)}hr{border-top-color:rgba(255,255,255,.16)}
         title,
         `<main>${sh.icon ? `<div style="font-size:56px">${esc(sh.icon)}</div>` : ""}
 <h1 class="page-title">${esc(title)}</h1>${renderBlocks(content, 0, attachmentUrls)}${commentsHtml}
-<footer>由 狌狌 Xingxing 分享${sh.allow_comments ? "" : " · 只读"}</footer></main>`,
+<footer>由 迷谷 MIGU 分享${sh.allow_comments ? "" : " · 只读"}</footer></main>`,
         desc,
       ),
     );
@@ -6826,7 +6830,7 @@ ${i === 0 ? quote : ""}<p>${esc(c.body)}</p></div>`,
     await requireRole(req, hook.workspace_id as string, "admin");
     // 测试投递不受 enabled/订阅限制，方便先验连通与签名再启用
     const deliveryId = await deliverWebhook(hook, "ping", {
-      webhookId: id, actorId: me(req).id, message: "狌狌 Webhook 测试",
+      webhookId: id, actorId: me(req).id, message: "迷谷 Webhook 测试",
     });
     return { ok: true, deliveryId };
   });

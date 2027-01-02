@@ -4,7 +4,7 @@
 用法: gen-latest-json.py <gh-release-json> <out_path>
 输入 = `gh release view <tag> --json tagName,body,publishedAt,assets` 的输出。
 清单随 Release 资产发布，客户端拉
-https://github.com/huluohu/XingXing/releases/latest/download/latest.json
+https://github.com/huluohu/Migu/releases/latest/download/latest.json
 （静态文件下载，无 api.github.com 未认证 60 次/小时/IP 限流）。
 """
 import json
@@ -22,7 +22,7 @@ def main() -> int:
     src, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     data = json.loads(src.read_text(encoding="utf-8"))
     tag = data["tagName"]
-    repo = os.environ.get("GITHUB_REPOSITORY", "huluohu/XingXing")
+    repo = os.environ.get("GITHUB_REPOSITORY", "huluohu/Migu")
     base = f"https://github.com/{repo}/releases/download/{tag}"
     assets = [
         {"name": a["name"], "url": f"{base}/{a['name']}", "size": a.get("size", 0)}

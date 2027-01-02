@@ -52,7 +52,7 @@ import {
   type PropertyType,
   type SelectOption,
   type Storage,
-} from "@xingxing/core";
+} from "@migu/core";
 import {
   measuredWindow,
   useAncestorScroll,

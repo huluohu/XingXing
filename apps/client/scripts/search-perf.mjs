@@ -10,7 +10,7 @@ const { chromium } = require("playwright");
 const BASE = "http://127.0.0.1:4173";
 
 const server = spawn("npm", ["run", "preview"], {
-  cwd: "/home/hatch/workspace/xingxing",
+  cwd: "/home/hatch/workspace/migu",
   stdio: "ignore",
   detached: true,
 });

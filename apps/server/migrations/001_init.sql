@@ -1,4 +1,4 @@
--- 狌狌服务端初始 schema（M2a）。
+-- 迷谷服务端初始 schema（M2a）。
 -- 与客户端模型对齐（packages/core）：ID 本地生成可上行（M2b 绑定合并），
 -- 时间戳统一 epoch 毫秒 bigint，文档 JSONB + yjs_state 预留（M2b 同步）。
 CREATE TABLE users (

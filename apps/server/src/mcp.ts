@@ -14,7 +14,7 @@
 // 集成不锁付费墙：自托管与官方云同一端点、同一工具集。
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { Backlink, PageMeta, PageVersionMeta, SearchHit } from "@xingxing/core";
+import type { Backlink, PageMeta, PageVersionMeta, SearchHit } from "@migu/core";
 import type { Db } from "./db.js";
 import { blocksToMarkdown, parseMarkdown } from "./markdown.js";
 import { contentChars } from "./search.js";
@@ -69,9 +69,9 @@ export interface McpContext {
 
 const SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const LATEST_HANDSHAKE = SUPPORTED_VERSIONS[0];
-const SERVER_INFO = { name: "xingxing", title: "狌狌 Xingxing", version: "0.1.2" };
+const SERVER_INFO = { name: "migu", title: "迷谷 MIGU", version: "0.1.2" };
 const INSTRUCTIONS =
-  "狌狌 Xingxing 知识库。先用 search_pages / list_pages 找到页面，再 get_page 读 Markdown；" +
+  "迷谷 MIGU 知识库。先用 search_pages / list_pages 找到页面，再 get_page 读 Markdown；" +
   "写入用 create_page / update_page（append 追加、replace 替换）/ append_blocks（文末追加块）/ " +
   "update_block（按 blockId 改单块）/ create_database_row（给数据库加行），正文为 Markdown，" +
   "[[页面标题]] 双链命中已有页时自动成链。所有写入进版本历史可回滚。" +

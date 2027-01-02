@@ -8,7 +8,7 @@
 //   不依赖 KaTeX 字体文件），图片/表格走既有 HTML 导出同一渲染。
 // 流程：生成打印 HTML → 新窗口打开 → 等图片载完 → 调系统打印，
 // 用户在打印对话框选「另存为 PDF」。弹窗被拦时降级下载打印 HTML。
-import type { PageMeta, Storage } from "@xingxing/core";
+import type { PageMeta, Storage } from "@migu/core";
 import { pageToHtml } from "./markdown";
 import { downloadBlob, safeName } from "./transfer";
 

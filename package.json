@@ -1,13 +1,13 @@
 {
-  "name": "xingxing",
+  "name": "migu",
   "private": true,
   "scripts": {
-    "build": "npm run build -w @xingxing/client",
-    "dev": "npm run dev -w @xingxing/client",
-    "preview": "npm run preview -w @xingxing/client",
-    "build:server": "npm run build -w @xingxing/server",
-    "dev:server": "npm run dev -w @xingxing/server",
-    "start:server": "npm run start -w @xingxing/server"
+    "build": "npm run build -w @migu/client",
+    "dev": "npm run dev -w @migu/client",
+    "preview": "npm run preview -w @migu/client",
+    "build:server": "npm run build -w @migu/server",
+    "dev:server": "npm run dev -w @migu/server",
+    "start:server": "npm run start -w @migu/server"
   },
   "version": "0.1.5",
   "workspaces": [

@@ -28,7 +28,7 @@ function makePdf(pageCount, marker) {
   const contentIds = [];
   for (let i = 1; i <= pageCount; i++) {
     const lines = [
-      `Xingxing PDF sample page ${i}`,
+      `Migu PDF sample page ${i}`,
       `The quick brown fox jumps over the lazy dog ${i}`,
       i === 3 ? `Unique keyword ${marker} appears here` : `Ordinary body text for annotation testing ${i}`,
       "Knowledge management with highlights and notes",
@@ -99,7 +99,7 @@ try {
   await page.waitForSelector("[data-testid='pdf-viewer']", { timeout: 20000 });
   await page.waitForSelector("[data-testid='pdf-page-1'] .pdf-text-layer span", { timeout: 20000 });
   const firstText = await page.locator("[data-testid='pdf-page-1'] .pdf-text-layer").innerText();
-  check("PDF 导入并渲染文本层", firstText.includes("Xingxing PDF sample page 1"), firstText.slice(0, 60));
+  check("PDF 导入并渲染文本层", firstText.includes("Migu PDF sample page 1"), firstText.slice(0, 60));
   const total = await page.locator(".pdf-page-total").innerText();
   check("页数识别", total.includes("12"), total);
   const canvasBox = await page.locator("[data-testid='pdf-page-1'] canvas").boundingBox();

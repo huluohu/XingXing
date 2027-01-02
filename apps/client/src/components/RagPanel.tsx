@@ -15,7 +15,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import type { PageMeta, Storage } from "@xingxing/core";
+import type { PageMeta, Storage } from "@migu/core";
 import {
   isAiConfigured,
   isEmbeddingConfigured,

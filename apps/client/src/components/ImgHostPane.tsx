@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Storage } from "@xingxing/core";
+import type { Storage } from "@migu/core";
 import {
   defaultProfile,
   emptyProfile,
@@ -651,7 +651,7 @@ export default function ImgHostPane(props: {
                   "对象前缀（可选）",
                   draft.prefix,
                   (v) => patchDraft({ prefix: v }),
-                  { placeholder: "xingxing/" },
+                  { placeholder: "migu/" },
                 )}
               </>
             )}

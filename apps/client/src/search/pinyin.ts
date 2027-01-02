@@ -3,7 +3,7 @@
 // 本模块只被索引 Worker 静态引入，主线程增量重索引时动态 import 懒加载。
 // 与服务端 apps/server/src/search.ts pinyinFields 同实现（含片段缓存）。
 import { pinyin } from "pinyin-pro";
-import type { PageMeta } from "@xingxing/core";
+import type { PageMeta } from "@migu/core";
 import { extractText, indexTerms, type PageIndexRecord } from "./core";
 
 const HAN_RUN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+/g;

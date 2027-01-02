@@ -3,7 +3,7 @@
 import { humanizeError } from "../errors";
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, Globe, Link2, Lock, Mail, Users, X } from "lucide-react";
-import type { PageMeta } from "@xingxing/core";
+import type { PageMeta } from "@migu/core";
 import type { ApiStorage } from "../storage/api";
 
 interface Member { userId: string; email: string; name: string; role: string }

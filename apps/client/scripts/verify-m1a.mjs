@@ -99,7 +99,7 @@ try {
   await page.fill(".page-title", "产品思考");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(350);
-  await page.keyboard.type("狌狌的定位：本地优先，数据在自己手里。");
+  await page.keyboard.type("迷谷的定位：本地优先，数据在自己手里。");
   await page.mouse.move(700, 220);
   await page.waitForSelector(".title-controls button:has-text('添加图标')", { state: "visible", timeout: 8000 });
   await page.click(".title-controls button:has-text('添加图标')");

@@ -11,7 +11,7 @@
         "height": 800,
         "minHeight": 520,
         "minWidth": 720,
-        "title": "狌狌 Xingxing",
+        "title": "迷谷 MIGU",
         "width": 1280
       }
     ]
@@ -33,9 +33,9 @@
       "icons/icon.png"
     ],
     "targets": "all",
-    "publisher": "狌狌 Xingxing",
+    "publisher": "迷谷 MIGU",
     "category": "Productivity",
-    "shortDescription": "狌狌 Xingxing — 本地优先知识库",
+    "shortDescription": "迷谷 MIGU — 本地优先知识库",
     "longDescription": "类 Notion 的知识库：客户端独立完整不依赖服务端，装上就能用；可绑自托管服务端开启多用户多端同步。",
     "linux": {
       "deb": {
@@ -68,6 +68,6 @@
     }
   },
   "identifier": "app.xingxing",
-  "productName": "狌狌",
+  "productName": "迷谷",
   "version": "0.1.5"
 }

@@ -81,7 +81,7 @@ export default function InviteAccept({ token }: { token: string }) {
   return (
     <div className="invite-page">
       <div className="modal invite-card">
-        <img src="/icon-512.png" alt="狌狌" className="invite-logo" />
+        <img src="/icon-512.png" alt="迷谷" className="invite-logo" />
         {error && !info ? (
           <>
             <h3>邀请无效</h3>

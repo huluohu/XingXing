@@ -376,7 +376,7 @@ try {
   check("S3 测试连接真实上传/核对/删除", true);
   check(
     "S3 测试对象已清理",
-    ![...s3Objects.keys()].some((k) => k.includes("xingxing-test")),
+    ![...s3Objects.keys()].some((k) => k.includes("migu-test")),
   );
   await page.click("[data-testid='imghost-save']");
   await page.waitForSelector("[data-testid='imghost-card-s3']");

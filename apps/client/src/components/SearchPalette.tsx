@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Bookmark, FileText, PenLine, Search } from "lucide-react";
-import type { PageMeta, SearchHit } from "@xingxing/core";
+import type { PageMeta, SearchHit } from "@migu/core";
 
 interface Props {
   recent: PageMeta[];

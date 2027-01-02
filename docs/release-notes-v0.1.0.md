@@ -1,4 +1,4 @@
-# 狌狌 Xingxing v0.1.0
+# 迷谷 MIGU v0.1.0
 
 首个正式版本。类 Notion 的知识库：**客户端独立完整、不依赖服务端，
 装上就能用、不注册不联网功能不阉割**；服务端同样完整，多用户、
@@ -16,20 +16,20 @@
   管理员后台、Docker compose 自托管。
 - AI 与集成（不锁付费墙）：AI 写作 BYOK（OpenAI 兼容/Ollama，Key 只存
   本机）、知识库问答 RAG（引用来源）、MCP Server 双端（远程 `/mcp` +
-  本地 `xingxing mcp` stdio）、MCP Client、官方 Skill、Webhook 与自动化。
+  本地 `migu mcp` stdio）、MCP Client、官方 Skill、Webhook 与自动化。
 - 评论协作、网页/公众号剪藏（原文快照防失效）、快速记录收件箱。
 - 移动端底部导航/键盘工具栏、PWA 可安装；数据导出为开放格式
-  （Markdown+CSV+附件 ZIP，离开狌狌也能完整打开，见 README）。
+  （Markdown+CSV+附件 ZIP，离开迷谷也能完整打开，见 README）。
 
 ## 下载
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `xingxing_0.1.0_x64-setup.exe`（NSIS）/ `.msi` | 二选一，推荐 exe |
-| macOS | `xingxing_0.1.0_universal.dmg` | Intel + Apple Silicon 通用 |
-| Linux | `xingxing_0.1.0_amd64.AppImage` / `.deb` | AppImage 免安装，deb 适合 Debian/Ubuntu |
+| Windows | `migu_0.1.0_x64-setup.exe`（NSIS）/ `.msi` | 二选一，推荐 exe |
+| macOS | `migu_0.1.0_universal.dmg` | Intel + Apple Silicon 通用 |
+| Linux | `migu_0.1.0_amd64.AppImage` / `.deb` | AppImage 免安装，deb 适合 Debian/Ubuntu |
 | Android | `app-universal-debug.apk` 等 | 见下方签名说明 |
-| Web / 自托管 | `xingxing-web-v0.1.0.tar.gz` 或 Docker 镜像 `ghcr.io/huluohu/xingxing:v0.1.0` | 服务端 + Web 客户端同进程 |
+| Web / 自托管 | `migu-web-v0.1.0.tar.gz` 或 Docker 镜像 `ghcr.io/huluohu/migu:v0.1.0` | 服务端 + Web 客户端同进程 |
 
 ## 安装与签名说明（如实）
 

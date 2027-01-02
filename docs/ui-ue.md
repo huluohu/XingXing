@@ -1,7 +1,7 @@
-# 狌狌 UI/UE 设计
+# 迷谷 UI/UE 设计
 
 依据：三份调研（research-competitors-global.md / research-competitors-cn.md /
-research-tech-stack.md）+ 品牌定版（朱砂底一耳螺旋图标、奶白围巾猿吉祥物）。
+research-tech-stack.md）+ 品牌定版（深青底五叶红果图标、提灯叶精灵吉祥物）。
 
 ## 设计原则
 

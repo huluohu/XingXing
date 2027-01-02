@@ -1,5 +1,5 @@
-# 狌狌单镜像：服务端 API + 内置 Web 客户端同一进程。
-# 构建：docker build -t xingxing:latest .
+# 迷谷单镜像：服务端 API + 内置 Web 客户端同一进程。
+# 构建：docker build -t migu:latest .
 FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./

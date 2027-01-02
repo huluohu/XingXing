@@ -1,7 +1,7 @@
 //! 本地存储核心（无 Tauri 依赖）：数据模型、迁移、双链提取、版本快照。
 //!
 //! Tauri command 层（storage.rs）与本地 MCP stdio 服务（mcp.rs）共用这一层，
-//! 保证桌面 GUI 与 `xingxing mcp` 操作同一 SQLite、同一套规则。
+//! 保证桌面 GUI 与 `migu mcp` 操作同一 SQLite、同一套规则。
 //! 铁律同 storage.rs 头注：单写连接 + WAL、迁移 user_version、bundled SQLite。
 
 use rusqlite::{params, Connection, OptionalExtension};

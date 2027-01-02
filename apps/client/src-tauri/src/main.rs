@@ -2,10 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    // `xingxing mcp [--db <path>]`：本地 MCP stdio 服务，不起 GUI
+    // `migu mcp [--db <path>]`：本地 MCP stdio 服务，不起 GUI
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|a| a == "mcp").unwrap_or(false) {
-        std::process::exit(xingxing_lib::run_mcp(&args[1..]));
+        std::process::exit(migu_lib::run_mcp(&args[1..]));
     }
-    xingxing_lib::run()
+    migu_lib::run()
 }

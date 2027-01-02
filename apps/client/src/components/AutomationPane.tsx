@@ -14,7 +14,7 @@ import {
   Webhook,
   Zap,
 } from "lucide-react";
-import type { DatabaseDef, PageMeta, PropertyDef } from "@xingxing/core";
+import type { DatabaseDef, PageMeta, PropertyDef } from "@migu/core";
 import type { ApiStorage } from "../storage/api";
 
 const EVENT_LABELS: Record<string, string> = {
@@ -462,7 +462,7 @@ export default function AutomationPane(props: {
                 </button>
               </div>
               <p className="share-hint">
-                验签：HMAC-SHA256(密钥, 请求体)，比对 X-Xingxing-Signature。
+                验签：HMAC-SHA256(密钥, 请求体)，比对 X-Migu-Signature。
               </p>
             </div>
           )}

@@ -164,7 +164,7 @@ fn verify_db_file(path: &PathBuf) -> CmdResult<()> {
         )
         .map_err(|e| e.to_string())?;
     if has_ws == 0 {
-        return Err("目标目录里的 xingxing.db 不是狌狌数据库（缺 workspaces 表）".into());
+        return Err("目标目录里的 xingxing.db 不是迷谷数据库（缺 workspaces 表）".into());
     }
     Ok(())
 }
@@ -191,7 +191,7 @@ pub fn set_data_location(
     }
     std::fs::create_dir_all(&target).map_err(|e| format!("目标目录不可用：{e}"))?;
     // 可写探针
-    let probe = target.join(".xingxing-write-probe");
+    let probe = target.join(".migu-write-probe");
     std::fs::write(&probe, b"ok").map_err(|e| format!("目标目录不可写：{e}"))?;
     let _ = std::fs::remove_file(&probe);
     let target_db = target.join("xingxing.db");
@@ -1966,7 +1966,7 @@ pub fn delete_board_elements(
 
 /* ---------- 存储管理（性能专项第2段C，桌面 SQLite 估算口径） ----------
  * 分类字节为内容文本的 UTF-8 长度合计（length(cast(x as blob))），
- * 与服务端逻辑字节同口径；向量索引在本机 IDB（xingxing-rag），
+ * 与服务端逻辑字节同口径；向量索引在本机 IDB（migu-rag），
  * 由 TS 侧合并进面板，Rust 只报 SQLite 部分。 */
 
 #[derive(Serialize)]

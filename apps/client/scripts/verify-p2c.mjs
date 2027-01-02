@@ -59,7 +59,7 @@ await new Promise((r) => receiver.listen(HOOK_PORT, "127.0.0.1", r));
 const hookUrl = `http://127.0.0.1:${HOOK_PORT}/hook`;
 const gotEvent = (event) => received.filter((r) => r.json.event === event);
 const verifySig = (entry, secret) =>
-  entry.headers["x-xingxing-signature"] ===
+  entry.headers["x-migu-signature"] ===
   "sha256=" + createHmac("sha256", secret).update(entry.raw).digest("hex");
 
 /* ---------- 进程：服务端 / mock / 预览 ---------- */
@@ -367,7 +367,7 @@ try {
       },
       cfg: aiConfig,
       servers: [{
-        id: "mcp-accept", name: "狌狌服务端", kind: "http",
+        id: "mcp-accept", name: "迷谷服务端", kind: "http",
         url: `${BASE}/mcp`,
         headers: { Authorization: `Bearer ${apiKey}` },
         command: "", args: [], enabled: true,

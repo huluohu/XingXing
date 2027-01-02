@@ -25,7 +25,7 @@ import type {
   SearchHit,
   Storage,
   Workspace,
-} from "@xingxing/core";
+} from "@migu/core";
 
 export interface ServerSession {
   baseUrl: string;

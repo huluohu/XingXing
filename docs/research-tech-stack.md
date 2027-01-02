@@ -1,10 +1,10 @@
-# 狌狌技术栈调研报告
+# 迷谷技术栈调研报告
 
-> 调研日期：2026-12-30。范围：BlockNote、Yjs + Hocuspocus、Tauri 2、SQLite FTS5 中文分词、Anytype/AFFiNE/AppFlowy 参考实现。口径：【已证实】= 官方文档/GitHub/实测；【推测】= 工程推导，需在狌狌上实测验证。
+> 调研日期：2026-12-30。范围：BlockNote、Yjs + Hocuspocus、Tauri 2、SQLite FTS5 中文分词、Anytype/AFFiNE/AppFlowy 参考实现。口径：【已证实】= 官方文档/GitHub/实测；【推测】= 工程推导，需在迷谷上实测验证。
 
 ## 总判定
 
-**栈成立，不需要换任何一层。** 五个环节都有生产级证据：BlockNote 有政府级部署（LaSuite Docs、OpenProject）、Yjs 是 JS CRDT 事实标准且 Hocuspocus 活跃维护、Tauri 2 桌面生产级/移动 stable、SQLite FTS5 + 预分词是中文搜索的成熟解法、AFFiNE 证明了「同一工作区原地开启同步」形态可行且与狌狌同构（本地 SQLite 存 Yjs + Postgres 关系元数据）。
+**栈成立，不需要换任何一层。** 五个环节都有生产级证据：BlockNote 有政府级部署（LaSuite Docs、OpenProject）、Yjs 是 JS CRDT 事实标准且 Hocuspocus 活跃维护、Tauri 2 桌面生产级/移动 stable、SQLite FTS5 + 预分词是中文搜索的成熟解法、AFFiNE 证明了「同一工作区原地开启同步」形态可行且与迷谷同构（本地 SQLite 存 Yjs + Postgres 关系元数据）。
 
 代价同样清楚：这条栈把工作量从「造轮子」转移到「组装与边角」——全库离线同步层、元数据离线对账、移动端 IME/键盘、中文分词索引都要自己做，且没有一家参考产品用 Tauri，移动端 WebView 这条路无先例可抄。预算时按「组装工程」而非「套框架」估。
 
@@ -19,7 +19,7 @@
 
 **现状【已证实】**：最新 v0.59.0（2026-12-22），约每月一个 minor，仍是 0.x 且 minor 带 breaking change。GitHub 约 10.4k stars，官网称 100k+ 周安装。生产用户：法/德/荷三国共建的 LaSuite Docs（BlockNote+Yjs，数千公务员、官方称生产服务百万级用户）、OpenProject 17.0 Documents 模块（BlockNote+Hocuspocus）。核心团队约三人，靠政府级客户与 MPL 可 fork 兜底。
 
-**自定义块【已证实】**：`createReactBlockSpec` 能力完整——content 三种（inline/plain/none）、嵌套 children 天然支持、layout block、slash 菜单项、toExternalHTML/parse 往返。硬限制：**props 只支持 boolean/number/string**，复杂结构序列化成 string 或放块外——狌狌的块内只存 id/枚举/标量，实体数据走自己的 SQLite/Yjs 模型，正好契合。
+**自定义块【已证实】**：`createReactBlockSpec` 能力完整——content 三种（inline/plain/none）、嵌套 children 天然支持、layout block、slash 菜单项、toExternalHTML/parse 往返。硬限制：**props 只支持 boolean/number/string**，复杂结构序列化成 string 或放块外——迷谷的块内只存 id/枚举/标量，实体数据走自己的 SQLite/Yjs 模型，正好契合。
 
 **数据库视图【已证实】**：核心没有 Notion 式数据库，内置 table 只是文档内表格。官方新包 `@blocknote/block-view`（Collection/Document/Property/View 四层、多视图模型、local-first）但 v0.1.4、pre-1.0、GPL-3.0-only，真正落地的只有 Table view，看板/画廊是愿景、日历无实现。**二期数据库按自研估工时**，只借它的模型设计；要用它须先向官方确认闭源授权。
 
@@ -41,15 +41,15 @@
 
 **现状【已证实】**：Yjs 稳定线 13.6.x（v13.6.33，2026-09），v14 以 `@y/y` 走 RC、API 大改未正式发布——**pin 13.6 线**，注意部分周边包 latest 已指向 v14 预览轨。官方生产名单含 AFFiNE、GitBook、Evernote、JupyterLab、Linear 等（Notion 用 Yjs 无官方证据，勿引用）。Hocuspocus v4（2026 年初，脱离 Node 绑定、可跑 Bun/Deno/Workers）近月度发版，维护方 Tiptap 自家付费 Collab 云跑在它上面，是持续维护的最强信号。**无继任者**：y-sweet 已停滞（作者停更、母公司被收购），Liveblocks/PartyKit 是不同部署模型（托管 SaaS / 绑 Cloudflare），与自托管定位冲突。
 
-**持久化【已证实】**：官方只有 Database（通用回调）/SQLite/S3 三个扩展，**没有官方 Postgres 扩展，社区包已死勿用**。狌狌用 Database 扩展自接 Postgres bytea 整快照（几十行）：`onStoreDocument` 防抖（默认 2s/max 10s）整文档覆盖写，一页一 doc、单页通常 < 数百 KB 足够。表结构预留 `version/state_vector/updated_at`，多实例用 CAS 防覆盖竞态（整快照模式最易踩的坑：两实例各持内存 doc，后写覆盖先写）；Redis 扩展只做跨实例同步不分摊 CPU，单机先行、真多实例再加。store 内部自己 catch+告警+重试，不要把异常抛给框架（有生产项目因 store reject 后文档永不落盘），并写注入失败回归测试。
+**持久化【已证实】**：官方只有 Database（通用回调）/SQLite/S3 三个扩展，**没有官方 Postgres 扩展，社区包已死勿用**。迷谷用 Database 扩展自接 Postgres bytea 整快照（几十行）：`onStoreDocument` 防抖（默认 2s/max 10s）整文档覆盖写，一页一 doc、单页通常 < 数百 KB 足够。表结构预留 `version/state_vector/updated_at`，多实例用 CAS 防覆盖竞态（整快照模式最易踩的坑：两实例各持内存 doc，后写覆盖先写）；Redis 扩展只做跨实例同步不分摊 CPU，单机先行、真多实例再加。store 内部自己 catch+告警+重试，不要把异常抛给框架（有生产项目因 store reject 后文档永不落盘），并写注入失败回归测试。
 
-**鉴权【已证实】**：`onAuthenticate` 按文档授权够用：Fastify 查权限表签短期 JWT（绑 documentName+readOnly+过期），Hocuspocus 只验签。只读设 `connectionConfig.readOnly = true`（服务端丢弃更新，真安全边界）；坑：部分官方文档写 `data.connection.readOnly`，写错静默失效、只读变可写，必须写真实连接集成测试。撤销不即时（只在连接时验），补三件套：`onTokenSync` 中途验 token、`beforeHandleMessage` 复查、服务端 `closeConnections` 踢人。粒度只有文档级（Yjs 更新是二进制增量，服务端不解析内容做不了块级权限）——狌狌权限到页为止正好匹配，页内块级只读此架构不支持。
+**鉴权【已证实】**：`onAuthenticate` 按文档授权够用：Fastify 查权限表签短期 JWT（绑 documentName+readOnly+过期），Hocuspocus 只验签。只读设 `connectionConfig.readOnly = true`（服务端丢弃更新，真安全边界）；坑：部分官方文档写 `data.connection.readOnly`，写错静默失效、只读变可写，必须写真实连接集成测试。撤销不即时（只在连接时验），补三件套：`onTokenSync` 中途验 token、`beforeHandleMessage` 复查、服务端 `closeConnections` 踢人。粒度只有文档级（Yjs 更新是二进制增量，服务端不解析内容做不了块级权限）——迷谷权限到页为止正好匹配，页内块级只读此架构不支持。
 
 **规模与内存【已证实】**：单 doc 只增不减是 CRDT 本性，gc 只能压内容不能删墓碑；普通笔记页多年数百 KB 可接受，高频覆写型数据（计数器、把数据库每行塞进一个 doc）不要进 Yjs。服务端懒加载 + 无连接卸载（`unloadImmediately` 默认 true），无内置 LRU/上限，要自加监控与连接/单 doc 大小上限；暖缓存（unloadImmediately=false）有删除复活竞态。
 
 **离线合并【已证实】**：单 doc 离线合并是 Yjs 强项（state vector 差集、乱序重复都收敛）。真坑在**全库离线同步**：HocuspocusProvider 一 doc 一连接，几千页不能每页开 WebSocket，subdocuments 官方 provider 也不支持批量同步。共识解法双层：实时层只连当前打开页 + 后台 pull 层（元数据增量拉取 + REST 拉 doc 状态 applyUpdate）。这层要自己设计，是同步部分最大的自研量。另：离线期间权限被收回/页面被删，本地副本不能静默丢弃也不能复活，靠元数据墓碑拦 + 提示用户另存。
 
-**版本历史【已证实】**：原生 Snapshot API 与 GC 互斥（要 gc:false、全历史永久保留、回滚无公开 API），成熟产品（Tiptap Collab、Liveblocks、BlockNote 0.56、AFFiNE）全是服务端周期整快照。狌狌照此：gc 开 + `onStoreDocument` 旁路按稀疏策略（距上版 >N 分钟且有变化）存 `page_versions`，恢复生成新版并先自动存当前版。UndoManager 只管编辑期撤销，不是版本历史。
+**版本历史【已证实】**：原生 Snapshot API 与 GC 互斥（要 gc:false、全历史永久保留、回滚无公开 API），成熟产品（Tiptap Collab、Liveblocks、BlockNote 0.56、AFFiNE）全是服务端周期整快照。迷谷照此：gc 开 + `onStoreDocument` 旁路按稀疏策略（距上版 >N 分钟且有变化）存 `page_versions`，恢复生成新版并先自动存当前版。UndoManager 只管编辑期撤销，不是版本历史。
 
 **元数据划分【已证实方向】**：页面树/权限走关系表、内容走 CRDT，与 AFFiNE 实际架构一致；没有知名产品把权限放进 CRDT（权限是服务端权威数据，与无权威合并冲突）。四个一致性坑提前设计：① 建页双写非原子（关系表先行、doc 懒初始化、幂等键；标题定单一事实源）；② 离线建页/改树（客户端生成 UUID、本地先行、上行对账、父节点已删落收件箱）——这条划分最大的自研量；③ 删除墓碑拦 doc 复活（含 Hocuspocus 暖 doc 待执行 store）；④ 分享子树 = 关系表算有效权限 → 签 per-doc token，权限变更批量踢连接，分享链接是特殊 token。
 
@@ -69,9 +69,9 @@
 
 **自动更新【已证实】**：tauri-plugin-updater 成熟（2.14.1），但两套签名缺一不可：Tauri minisign 更新签名强制（私钥丢失=老用户永收不到更新，最高等级保管）；OS 签名另算（macOS Apple $99/年+公证、Windows 须云 HSM/Azure Trusted Signing 约 $10/月，新签名初期仍弹 SmartScreen）。仅桌面，移动走商店。
 
-**与 Electron【已证实】**：包体积数量级差距（空应用 Tauri 3–5MB vs Electron 268–374MB；Linux AppImage 自带 WebKitGTK 可达 128MiB 要打折）；内存 mac/Linux Tauri 占优、Windows 反转不要宣传；冷启动 Electron 反而更快、Rust 冷构建慢（CI 成本）；Electron 生态/存量验证/Node 原生模块更强，Tauri 逃生舱全是 Rust/Swift/Kotlin。Electron 仍更稳的场景：像素级一致只测一引擎、重度 Node 生态/Widevine、无 Rust 能力、只做桌面抢上市。狌狌画像（要移动端、包体积敏感、本地优先 SQLite 在 Rust 侧）正是 Tauri 占优，且五端一套代码前提下无其他现实选项。
+**与 Electron【已证实】**：包体积数量级差距（空应用 Tauri 3–5MB vs Electron 268–374MB；Linux AppImage 自带 WebKitGTK 可达 128MiB 要打折）；内存 mac/Linux Tauri 占优、Windows 反转不要宣传；冷启动 Electron 反而更快、Rust 冷构建慢（CI 成本）；Electron 生态/存量验证/Node 原生模块更强，Tauri 逃生舱全是 Rust/Swift/Kotlin。Electron 仍更稳的场景：像素级一致只测一引擎、重度 Node 生态/Widevine、无 Rust 能力、只做桌面抢上市。迷谷画像（要移动端、包体积敏感、本地优先 SQLite 在 Rust 侧）正是 Tauri 占优，且五端一套代码前提下无其他现实选项。
 
-**上架与插件【已证实】**：无针对 Tauri 的审核禁令，风险是 WebView 应用共有 Guideline 4.2；狌狌资源打包进二进制+本地优先离线是有利条件，仍要补原生表面（安全区、启动屏、分享/通知/文件导入等平台集成）。插件覆盖：dialog/notification/sql/http 等双端有；**fs 移动端仅 Partial**（dialog 返回 file:// URI，附件导入导出要单独适配）；updater/global-shortcut 等仅桌面。
+**上架与插件【已证实】**：无针对 Tauri 的审核禁令，风险是 WebView 应用共有 Guideline 4.2；迷谷资源打包进二进制+本地优先离线是有利条件，仍要补原生表面（安全区、启动屏、分享/通知/文件导入等平台集成）。插件覆盖：dialog/notification/sql/http 等双端有；**fs 移动端仅 Partial**（dialog 返回 file:// URI，附件导入导出要单独适配）；updater/global-shortcut 等仅桌面。
 
 来源：[Tauri releases](https://tauri.app/release/core/)、[2.0 公告](https://tauri.app/blog/tauri-20/)、[Linux 图形排查](https://tauri.app/develop/debug/linux-graphics/)、[插件总览](https://tauri.app/plugin/)、[Mac 运行时实测](https://desktopinsights.com/blog/mac-app-runtimes-2026)、[Electron vs Tauri 2026](https://www.pkgpulse.com/guides/electron-vs-tauri-2026)
 
@@ -83,19 +83,19 @@
 
 **推荐：应用层预分词【已证实为常见做法】**：Rust 侧 jieba 搜索模式（长词+子词）叠加汉字 bigram/unigram，空格分隔写入普通 unicode61 FTS5 表，查询同规则。实测二字词召回 100%、中位延迟 0.5–2.3ms；纯 bigram 28/28 全命中、零词典。五端一致、无原生扩展、与服务端共用规则。副作用要处理：FTS 表存分词文本，`snippet()/highlight()` 不能直接展示——原文纯文本另存、应用层高亮；分词规则变更全量重建，预留 `indexer_version` + 重建命令。jieba-rs 纯 Rust、词典嵌入 +1.9MB，但运行时内存 33–44MB、冷启约 50ms，移动端懒加载或小词典；也可一期纯 bigram 先行、后叠 jieba。
 
-**接入选 rusqlite，不用 tauri-plugin-sql【已证实】**：插件 FTS5 可用（sqlx bundled 编译），但三硬伤——① 连接池（默认 max 10）+ JS 侧无事务原语，BEGIN/写/COMMIT 可能落不同连接致写锁悬挂 `database is locked`，多项目实锤翻车；狌狌「Yjs 更新+块表+FTS+同步队列」多表原子写不能建在时序巧合上；② 不暴露扩展加载 API；③ 每条 SQL 一次 IPC+JSON，无 prepared statement/自定义函数/backup。rusqlite 自写领域 command：单写连接 Mutex/actor 串行 + WAL + 读池，迁移用 `user_version`。sqlx 与 rusqlite 同用 libsqlite3-sys 有版本耦合，二选一不混用。
+**接入选 rusqlite，不用 tauri-plugin-sql【已证实】**：插件 FTS5 可用（sqlx bundled 编译），但三硬伤——① 连接池（默认 max 10）+ JS 侧无事务原语，BEGIN/写/COMMIT 可能落不同连接致写锁悬挂 `database is locked`，多项目实锤翻车；迷谷「Yjs 更新+块表+FTS+同步队列」多表原子写不能建在时序巧合上；② 不暴露扩展加载 API；③ 每条 SQL 一次 IPC+JSON，无 prepared statement/自定义函数/backup。rusqlite 自写领域 command：单写连接 Mutex/actor 串行 + WAL + 读池，迁移用 `user_version`。sqlx 与 rusqlite 同用 libsqlite3-sys 有版本耦合，二选一不混用。
 
 **移动端【已证实】**：用 bundled SQLite 不用系统版（版本与 FTS5 锁死自己手里）；路径运行时解析（`app_data_dir()`），禁止持久化绝对路径；WAL + `synchronous=NORMAL` + `busy_timeout=5000`；备份必须 backup API/`VACUUM INTO`（只拷 .db 丢 WAL 数据），切后台 `wal_checkpoint(TRUNCATE)`；主库不放 Caches，Android 自动云备份要配置排除或明示，避免与自有同步双写。
 
 **服务端 Postgres【已证实】**：zhparser（SCWS）仍维护但词典定格、托管 PG 装不了；pg_jieba 上游休眠靠打包版、每连接词典内存大；pg_trgm 同病二字词用不上索引。**推荐路线 A：应用层预分词双端共用**，服务端存纯文本+分词文本，`to_tsvector('simple', segmented)` + GIN，零扩展、托管 PG 可用、召回语义与客户端一致（排序 ts_rank_cd + 标题权重逼近 BM25，不可能完全一致，能统一的是分词与召回）。pg_trgm 只做标题模糊补充。pg_bigm（2-gram）是备选但索引 5–10 倍、无词级排序。
 
-**Yjs 进索引【已证实做法】**：无标准件，业界一致：抽纯文本 → 独立索引表 → 异步增量，索引是可重建派生数据。狌狌落地：块级索引（page_id/block_id/title/plain_text/segmented_text，命中直达块定位高亮）；客户端从 BlockNote JSON 抽、服务端从 Y.Doc 抽，两端抽取规则同一份规格+同一批 fixture 一致性测试；Yjs update 事件防抖 300–1000ms 只重抽变更块（hash 跳过未变），与块表/Yjs 状态同 rusqlite 事务；删块墓碑同步删索引；单页纯文本设上限防拖垮。
+**Yjs 进索引【已证实做法】**：无标准件，业界一致：抽纯文本 → 独立索引表 → 异步增量，索引是可重建派生数据。迷谷落地：块级索引（page_id/block_id/title/plain_text/segmented_text，命中直达块定位高亮）；客户端从 BlockNote JSON 抽、服务端从 Y.Doc 抽，两端抽取规则同一份规格+同一批 fixture 一致性测试；Yjs update 事件防抖 300–1000ms 只重抽变更块（hash 跳过未变），与块表/Yjs 状态同 rusqlite 事务；删块墓碑同步删索引；单页纯文本设上限防拖垮。
 
 来源：[FTS5 官方文档](https://www.sqlite.org/fts5.html)、[中文搜索实测](https://menglune.com/en/news/sqlite-fts5-chinese-search)、[simple](https://github.com/wangfenjin/simple)、[libsimple](https://github.com/xuxiaocheng0201/libsimple)、[Tauri SQL 插件](https://tauri.app/plugin/sql/)、[rusqlite](https://github.com/rusqlite/rusqlite)、[RxDB Tauri 对比](https://rxdb.info/tauri-database.html)、[zhparser](https://github.com/amutu/zhparser)、[pg_trgm](https://www.postgresql.org/docs/17/pgtrgm.html)
 
 ## 5. 参考实现：Anytype / AFFiNE / AppFlowy
 
-**共同点【已证实】**：没有一家用 Tauri（Electron+Go / Electron+Capacitor / Flutter+Rust），狌狌移动端 WebView 路线无先例可抄【推导风险】。也没有一家是「全栈宽松开源+免费无限自托管」：Anytype 应用 source-available、AFFiNE 服务端 EE 混合许可、AppFlowy 服务端已闭源按席位收费。
+**共同点【已证实】**：没有一家用 Tauri（Electron+Go / Electron+Capacitor / Flutter+Rust），迷谷移动端 WebView 路线无先例可抄【推导风险】。也没有一家是「全栈宽松开源+免费无限自托管」：Anytype 应用 source-available、AFFiNE 服务端 EE 混合许可、AppFlowy 服务端已闭源按席位收费。
 
 **形态对照【已证实】**——「同一工作区绑服务端开启同步、不迁移数据」三家只有 AFFiNE 真做到：
 
@@ -109,7 +109,7 @@
 
 教训：Anytype 与 AppFlowy 都把本地与联机做成两个命名空间，事后补迁移全是导出导入或切模式找回，AppFlowy 还有迁移全量丢失事故（issue #8112）。**这一条必须在数据模型第一天定死**：工作区/文档 ID 本地生成全局唯一、本地用户先有稳定 ID 再被服务端账号认领合并、同步状态是工作区的属性而非类型。AFFiNE 暗坑也值得记：没 Enable Sync 时数据只在浏览器本地、用户以为已自托管——客户端必须明示每个工作区同步状态，绑定第一步就验证数据真落服务端。
 
-**编辑器教训【已证实】**：三家自研编辑器/CRDT 各付数年税——AFFiNE BlockSuite 大文档输入延迟数百毫秒（#12675）、移动 IME 逐键盘趟（PR #15243）；AppFlowy 自研 Flutter 编辑器 CJK IME 修复横跨多年；Anytype 对象模型学习税+大页面卡顿。狌狌用 BlockNote+Yjs+Hocuspocus 站在 ProseMirror 生态肩上是对的，守住不越界：不改 BlockNote 文档模型塞白板/对象图、不装 GPL 的 XL 包、大文档与中文 IME 一期就压测。Outline（原生 ProseMirror+Hocuspocus，PG 同时存 JSON 快照与 Yjs 状态）侧面证明这条栈生产跑得通，其**双表示**值得学：Yjs 二进制为协作正本 + 结构化快照为查询正本，权限/搜索/分享查快照层；本地 SQLite 同理 Y.Doc 二进制 + FTS5 投影。
+**编辑器教训【已证实】**：三家自研编辑器/CRDT 各付数年税——AFFiNE BlockSuite 大文档输入延迟数百毫秒（#12675）、移动 IME 逐键盘趟（PR #15243）；AppFlowy 自研 Flutter 编辑器 CJK IME 修复横跨多年；Anytype 对象模型学习税+大页面卡顿。迷谷用 BlockNote+Yjs+Hocuspocus 站在 ProseMirror 生态肩上是对的，守住不越界：不改 BlockNote 文档模型塞白板/对象图、不装 GPL 的 XL 包、大文档与中文 IME 一期就压测。Outline（原生 ProseMirror+Hocuspocus，PG 同时存 JSON 快照与 Yjs 状态）侧面证明这条栈生产跑得通，其**双表示**值得学：Yjs 二进制为协作正本 + 结构化快照为查询正本，权限/搜索/分享查快照层；本地 SQLite 同理 Y.Doc 二进制 + FTS5 投影。
 
 **收费与口径【推导】**：学 Anytype 切分——卖存储与协作额度，不卖单机功能；自托管不设席位墙（或墙足够高且明示），收入放官方云。许可证与加密口径第一天定档写进 README：不做 E2EE 就明说「传输加密+服务端可读、自托管数据在你手里」，绝不把服务端加密包装成端到端（AppFlowy 前车之鉴）；服务端压到单镜像 + PostgreSQL（Redis/S3 可选、本地磁盘可跑），避开 Anytype 式重型栈。
 

@@ -181,7 +181,7 @@ try {
     console.log("SKIP 外部 PG 迁移段（未设 PERF3_DATABASE_URL）");
   } else {
     // 故障注入：复制 pages 后抛错 → 目标整体回滚为空
-    const fail = await runMigrate({ XINGXING_MIGRATE_FAIL_AFTER: "pages" });
+    const fail = await runMigrate({ MIGU_MIGRATE_FAIL_AFTER: "pages" });
     check("迁移故障注入失败退出", fail.code !== 0, `code=${fail.code}`);
     check("迁移失败目标回滚为空", (await pgCount("pages")) === 0
       && (await pgCount("users")) === 0);
@@ -193,7 +193,7 @@ try {
       "--backup-dir", path.join(dataDir, "backup-interrupt"),
     ], {
       cwd: root,
-      env: { ...process.env, XINGXING_MIGRATE_SLEEP_AFTER: "pages:30000" },
+      env: { ...process.env, MIGU_MIGRATE_SLEEP_AFTER: "pages:30000" },
     });
     await new Promise((r) => setTimeout(r, 6000));
     interrupt.kill("SIGKILL");

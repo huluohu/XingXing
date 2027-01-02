@@ -105,7 +105,7 @@ export default function SettingsPanel(props: {
         );
       } catch (e) {
         if (!cancelled) setStorageInfo("存储用量读取失败");
-        console.warn("[xingxing] 存储用量读取失败", e);
+        console.warn("[migu] 存储用量读取失败", e);
       }
     })();
     return () => {
@@ -200,7 +200,7 @@ export default function SettingsPanel(props: {
     ? JSON.stringify(
         {
           mcpServers: {
-            xingxing: {
+            migu: {
               type: "http",
               url: remoteMcpUrl,
               headers: { Authorization: "Bearer <你的 API Key>" },
@@ -212,7 +212,7 @@ export default function SettingsPanel(props: {
       )
     : "";
   const localSnippet = JSON.stringify(
-    { mcpServers: { xingxing: { command: "xingxing", args: ["mcp"] } } },
+    { mcpServers: { migu: { command: "migu", args: ["mcp"] } } },
     null,
     2,
   );
@@ -394,10 +394,10 @@ export default function SettingsPanel(props: {
               </button>
             )}
             <div className="about-links">
-              <a href="https://github.com/huluohu/XingXing" target="_blank" rel="noreferrer">
+              <a href="https://github.com/huluohu/Migu" target="_blank" rel="noreferrer">
                 <ExternalLink size={13} /> 项目仓库
               </a>
-              <a href="https://github.com/huluohu/XingXing/releases" target="_blank" rel="noreferrer">
+              <a href="https://github.com/huluohu/Migu/releases" target="_blank" rel="noreferrer">
                 <ExternalLink size={13} /> 更新日志
               </a>
             </div>
@@ -435,7 +435,7 @@ export default function SettingsPanel(props: {
                 onClick={(e) => e.preventDefault()}
                 title="拖到书签栏"
               >
-                <Bookmark size={14} /> 剪藏到狌狌
+                <Bookmark size={14} /> 剪藏到迷谷
               </a>
               <button
                 className="ghost-btn small"
@@ -468,7 +468,7 @@ export default function SettingsPanel(props: {
               <span className="share-label">微信公众号文章</span>
             </div>
             <p className="share-hint">
-              微信里复制文章链接，回到狌狌点「剪藏」粘贴。
+              微信里复制文章链接，回到迷谷点「剪藏」粘贴。
             </p>
             <div className="share-label-row">
               <span className="share-label">快速记录</span>
@@ -518,7 +518,7 @@ export default function SettingsPanel(props: {
               <span className="share-label">本地 MCP（桌面端，单机可用）</span>
             </div>
             <p className="share-hint">
-              命令 <code>xingxing mcp</code> 直连本地工作区。客户端配置：
+              命令 <code>migu mcp</code> 直连本地工作区。客户端配置：
             </p>
             <div className="mcp-snippet-wrap">
               <pre className="mcp-snippet">{localSnippet}</pre>
@@ -527,7 +527,7 @@ export default function SettingsPanel(props: {
               </button>
             </div>
             <p className="share-hint">
-              Skill 包在仓库 skills/xingxing/。
+              Skill 包在仓库 skills/migu/。
             </p>
             <McpSettings toast={props.toast} />
           </div>

@@ -4,7 +4,7 @@ import { logDegraded } from "../errors";
 import * as Y from "yjs";
 import { BlockNoteEditor } from "@blocknote/core";
 import { blocksToYDoc } from "@blocknote/core/yjs";
-import type { PageMeta } from "@xingxing/core";
+import type { PageMeta } from "@migu/core";
 import { editorSchema } from "../components/editorSchema";
 import type { IdbStorage } from "../storage/idb";
 

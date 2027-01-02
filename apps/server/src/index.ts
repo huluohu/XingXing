@@ -8,7 +8,7 @@ const db = await openDb();
 const app = await buildApp(db);
 await app.listen({ port, host });
 console.log(
-  `狌狌服务端已启动 http://${host}:${port}（数据库模式：${
+  `迷谷服务端已启动 http://${host}:${port}（数据库模式：${
     db.kind === "postgres"
       ? "external PostgreSQL（DATABASE_URL）"
       : `embedded PGlite 内嵌（数据目录 ${process.env.PGLITE_DATA_DIR ?? "./data/pglite"}）`

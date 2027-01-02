@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import type {
   AnnotationColor, PageMeta, PdfAnnotation, Storage,
-} from "@xingxing/core";
+} from "@migu/core";
 
 export const ANN_COLORS: { id: AnnotationColor; name: string; bg: string; dot: string }[] = [
   { id: "yellow", name: "黄色", bg: "rgba(255, 213, 79, 0.45)", dot: "#f2c94c" },
@@ -109,14 +109,14 @@ export default function PdfViewer({
               try {
                 const dest = typeof it.dest === "string" ? await doc.getDestination(it.dest) : it.dest;
                 if (dest?.[0]) pg = (await doc.getPageIndex(dest[0])) + 1;
-              } catch (e) { console.debug("[xingxing] PDF 大纲目标解析失败，跳过页码", e); }
+              } catch (e) { console.debug("[migu] PDF 大纲目标解析失败，跳过页码", e); }
               items.push({ title: it.title ?? "", page: pg, depth });
               if (it.items?.length) await walk(it.items, depth + 1);
             }
           };
           await walk(raw ?? [], 0);
           if (!cancelled) setOutline(items);
-        } catch (e) { console.debug("[xingxing] PDF 无大纲或大纲读取失败", e); }
+        } catch (e) { console.debug("[migu] PDF 无大纲或大纲读取失败", e); }
         if (!cancelled) setLoading(false);
       } catch (e) {
         if (!cancelled) {

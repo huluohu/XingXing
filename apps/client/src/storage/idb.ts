@@ -25,7 +25,7 @@ import {
   type SearchHit,
   type Storage,
   type Workspace,
-} from "@xingxing/core";
+} from "@migu/core";
 import {
   INDEXER_VERSION,
   TERMS_LIST_TERM,
@@ -161,7 +161,7 @@ function recordTerms(record: PageIndexRecord): Record<string, number> {
  *   即可用（结果随构建补全），进度经 xx-index-progress 事件上报；
  *   之后保存/改名/删除增量更新单页。
  */
-const DB_NAME = "xingxing";
+const DB_NAME = "xingxing"; // 改名前库名，保留兼容旧数据
 const DB_VERSION = 12;
 
 interface TermRecord {

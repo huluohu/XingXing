@@ -1,7 +1,7 @@
 // 回收站自动清理（单机）：保留天数存 localStorage，默认 30 天，0 = 关闭。
 // 联机模式由服务端按管理员设置清理，客户端不抢先删（见 App 初始化）。
 import { logDegraded } from "./errors";
-import type { PageMeta, Storage } from "@xingxing/core";
+import type { PageMeta, Storage } from "@migu/core";
 
 const KEY = "xx-trash-retention-days";
 export const DEFAULT_TRASH_RETENTION_DAYS = 30;

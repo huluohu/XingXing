@@ -13,7 +13,7 @@ import {
   AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
   AlignHorizontalDistributeCenter, AlignVerticalDistributeCenter, X,
 } from "lucide-react";
-import { newId, type BoardElement, type PageMeta, type Storage } from "@xingxing/core";
+import { newId, type BoardElement, type PageMeta, type Storage } from "@migu/core";
 import { openPageCollab, type PageCollab } from "../sync/collab";
 import type { ServerSession } from "../storage/api";
 
