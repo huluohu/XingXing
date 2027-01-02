@@ -84,9 +84,14 @@ export class TauriStorage implements Storage, LocalStorageOps, AttachmentRecordS
     const alive = pages.filter((p) => p.deletedAt === null);
     const indexed = await invoke<number>("search_index_count");
     if (indexed !== alive.length) {
-      for (const page of alive) {
-        const doc = await this.getPageDoc(page.id);
-        await this.indexPage(page, doc?.content ?? null);
+      try {
+        for (const page of alive) {
+          const doc = await this.getPageDoc(page.id);
+          await this.indexPage(page, doc?.content ?? null);
+        }
+      } catch (e) {
+        // 只读回退/冻结期索引写不进去不阻塞启动，恢复可写后下次补建
+        logDegraded("桌面端搜索索引补建失败", e);
       }
     }
   }

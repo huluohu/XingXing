@@ -48,6 +48,15 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
   const [pageQuery, setPageQuery] = useState("");
   const [cursors, setCursors] = useState<{ name: string; color: string; x: number; y: number }[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  /** 保存失败待重试队列（元素 id → 最新版本 / 待删 id），不静默丢。 */
+  const [saveFailed, setSaveFailed] = useState(false);
+  const pendingSave = useRef<{ changed: Map<string, BoardElement>; removed: Set<string> }>({
+    changed: new Map(),
+    removed: new Set(),
+  });
+  const loadedRef = useRef(false);
   // 深色主题：默认深描边/白卡在深底上不可读，渲染时映射（存量数据不动）
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
   useEffect(() => {
@@ -84,11 +93,48 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
   );
 
   /* ---------- 持久化：增量 upsert / 删除 ---------- */
+  /** 落盘一批变更；失败进待重试队列并提示（界面有重试按钮），不静默丢。 */
+  const persistLocal = useCallback(
+    async (changed: BoardElement[], removed: string[]): Promise<boolean> => {
+      try {
+        if (changed.length) await storage.upsertBoardElements(page.id, changed);
+        if (removed.length) await storage.deleteBoardElements(page.id, removed);
+        return true;
+      } catch (e) {
+        for (const el of changed) {
+          pendingSave.current.changed.set(el.id, el);
+          pendingSave.current.removed.delete(el.id);
+        }
+        for (const id of removed) {
+          pendingSave.current.removed.add(id);
+          pendingSave.current.changed.delete(id);
+        }
+        setSaveFailed(true);
+        showToast(humanizeError(e, "白板保存失败，已保留待重试"));
+        return false;
+      }
+    },
+    [page.id, storage, showToast],
+  );
+
+  const retrySave = useCallback(async () => {
+    const { changed, removed } = pendingSave.current;
+    if (!changed.size && !removed.size) {
+      setSaveFailed(false);
+      return;
+    }
+    const batch = { changed: [...changed.values()], removed: [...removed] };
+    pendingSave.current = { changed: new Map(), removed: new Set() };
+    if (await persistLocal(batch.changed, batch.removed)) {
+      setSaveFailed(false);
+      showToast("白板已保存");
+    }
+  }, [persistLocal, showToast]);
+
   const persist = useCallback(
     (changed: BoardElement[], removed: string[] = []) => {
-      if (!editable) return;
-      if (changed.length) void storage.upsertBoardElements(page.id, changed).catch(() => showToast("白板保存失败"));
-      if (removed.length) void storage.deleteBoardElements(page.id, removed).catch((e) => showToast(humanizeError(e, "白板删除同步失败")));
+      if (!editable || !loadedRef.current) return;
+      void persistLocal(changed, removed);
       const ymap = ymapRef.current;
       if (ymap && !applyingRemote.current) {
         const doc = collabRef.current?.doc;
@@ -98,12 +144,15 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
         });
       }
     },
-    [editable, page.id, storage, showToast],
+    [editable, persistLocal],
   );
 
-  /** 应用一组变更（历史/本地操作统一入口）：diff 出增量落盘。 */
+  /** 应用一组变更（历史/本地操作统一入口）：diff 出增量落盘。
+   * 载入完成前一律拒绝——载入是分页的，半截状态上编辑会被后续
+   * 批次整表覆盖，编辑凭空消失。 */
   const applyElements = useCallback(
     (next: BoardElement[], recordHistory = true) => {
+      if (!loadedRef.current) return;
       const prev = elementsRef.current;
       if (recordHistory) {
         undoStack.current.push(clone(prev));
@@ -123,6 +172,9 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
   /* ---------- 载入：分页懒加载（500/批） ---------- */
   useEffect(() => {
     let cancelled = false;
+    loadedRef.current = false;
+    setLoaded(false);
+    setLoadError(false);
     (async () => {
       const all: BoardElement[] = [];
       for (let offset = 0; ; offset += 500) {
@@ -133,6 +185,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
       }
       if (cancelled) return;
       setElements(all);
+      loadedRef.current = true;
       setLoaded(true);
       const w = window as unknown as Record<string, unknown>;
       w.__mgBoardPerf = {
@@ -140,10 +193,15 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
         openMs: Math.round(performance.now() - openStarted.current),
         bytesPerElement: all.length ? Math.round(JSON.stringify(all).length / all.length) : 0,
       };
-    })().catch(() => showToast("白板载入失败"));
+    })().catch((e) => {
+      if (cancelled) return;
+      // 载入失败保持禁编辑（半截数据上编辑会被覆盖），给重试入口
+      setLoadError(true);
+      showToast(humanizeError(e, "白板载入失败"));
+    });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page.id]);
+  }, [page.id, reloadKey]);
 
   /* ---------- 联机 Yjs：元素级合并 + 光标 ---------- */
   useEffect(() => {
@@ -285,6 +343,8 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
 
   const onPointerDown = (ev: React.PointerEvent) => {
     if (!editable && tool !== "hand") return;
+    // 载入期只许平移画布，编辑会被后续载入批次覆盖
+    if (!loadedRef.current && tool !== "hand" && ev.button !== 1) return;
     (ev.target as Element).setPointerCapture?.(ev.pointerId);
     const { x: wx, y: wy } = toWorld(ev.clientX, ev.clientY);
     if (tool === "hand" || ev.button === 1) {
@@ -431,7 +491,7 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
     const hit = hitElement(wx, wy);
     if (!hit) return;
     if (hit.type === "page" && hit.pageRefId) { onOpenPage(hit.pageRefId); return; }
-    if (editable && (hit.type === "text" || hit.type === "rect" || hit.type === "ellipse" || hit.type === "diamond")) {
+    if (editable && loadedRef.current && (hit.type === "text" || hit.type === "rect" || hit.type === "ellipse" || hit.type === "diamond")) {
       setEditing(hit.id);
       setEditText(hit.text ?? "");
     }
@@ -540,6 +600,10 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
 
   /* ---------- 图片 ---------- */
   const addImageFile = async (file: File, at?: { x: number; y: number }) => {
+    if (!loadedRef.current) {
+      showToast("白板还在载入，载入完成后再添加");
+      return;
+    }
     const bmp = await createImageBitmap(file).catch(() => null);
     const scale = bmp ? Math.min(1, 480 / bmp.width) : 1;
     const w = bmp ? Math.round(bmp.width * scale) : 320;
@@ -962,7 +1026,29 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
         </g>
       </svg>
 
-      {!loaded && <div className="wb-loading">正在载入白板…</div>}
+      {!loaded && !loadError && <div className="wb-loading">正在载入白板…</div>}
+      {loadError && (
+        <div className="wb-loading" role="alert">
+          白板载入失败，载入完成前不能编辑。
+          <button
+            className="ghost-btn small" data-testid="wb-load-retry"
+            onClick={() => setReloadKey((k) => k + 1)}
+          >
+            重新载入
+          </button>
+        </div>
+      )}
+      {saveFailed && (
+        <div className="wb-loading" role="alert">
+          白板保存失败，改动已保留在本机。
+          <button
+            className="ghost-btn small" data-testid="wb-save-retry"
+            onClick={() => void retrySave()}
+          >
+            重试保存
+          </button>
+        </div>
+      )}
       {loaded && elements.length === 0 && (
         <div className="wb-empty">用上方工具添加，或把图片拖进来</div>
       )}

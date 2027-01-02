@@ -16,7 +16,7 @@ import {
   toCsv,
 } from "./markdown";
 import { createZip, readZip, type ZipEntry } from "./zip";
-import { saveBlob, safeName, type SaveResult } from "./save";
+import { prepareSave, safeName, type PreparedSave, type SaveResult } from "./save";
 
 export { downloadBlob, safeName } from "./save";
 export type { SaveResult } from "./save";
@@ -27,8 +27,70 @@ const decoder = new TextDecoder();
 /* ---------- 单页导出 ---------- */
 
 export interface ExportPageOptions {
-  /** attachment:<id> → 可展开的外链/公开直链（图床二期）；无则保留引用。 */
+  /** attachment:<id> → 可展开的外链/公开直链（图床二期）；无则取字节内嵌。 */
   expandExternalUrl?: (id: string) => Promise<string | null>;
+  /** 附件取字节覆盖（单机图床回源下载）；缺省 storage.getAttachment。 */
+  attachmentBytes?: (id: string) => Promise<ArrayBuffer | null>;
+  /** 调用方在用户手势内预取的保存位置；缺省本函数开头预取。 */
+  prepared?: Promise<PreparedSave>;
+}
+
+const EXT_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  pdf: "application/pdf",
+  bin: "application/octet-stream",
+};
+
+function bytesToDataUrl(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return `data:${EXT_MIME[sniffExt(bytes)] ?? "application/octet-stream"};base64,${btoa(binary)}`;
+}
+
+/**
+ * 正文里 attachment:<id> 的导出解析：有公开外链用外链，否则取字节
+ * 内嵌 data URL——单页 HTML/PDF/MD 是独立文件，留 attachment: 引用
+ * 打开必然断链。取不到的 id 进 failures，调用方在文末明示，不静默。
+ */
+export async function resolveAttachmentUrls(
+  storage: Storage,
+  content: unknown,
+  opts: ExportPageOptions = {},
+): Promise<{ urls: Map<string, string>; failures: string[] }> {
+  const text = JSON.stringify(content ?? "");
+  const ids = new Set(
+    [...text.matchAll(/attachment:([0-9a-fA-F-]{36,64})/g)].map((m) => m[1]),
+  );
+  const urls = new Map<string, string>();
+  const failures: string[] = [];
+  for (const id of ids) {
+    const external = opts.expandExternalUrl
+      ? await opts.expandExternalUrl(id).catch(() => null)
+      : null;
+    if (external) {
+      urls.set(id, external);
+      continue;
+    }
+    try {
+      const buf = opts.attachmentBytes
+        ? await opts.attachmentBytes(id)
+        : await storage.getAttachment(id);
+      if (buf && buf.byteLength > 0) {
+        urls.set(id, bytesToDataUrl(new Uint8Array(buf)));
+        continue;
+      }
+    } catch {
+      /* 落到 failures 明示 */
+    }
+    failures.push(id);
+  }
+  return { urls, failures };
 }
 
 export async function exportPage(
@@ -38,20 +100,18 @@ export async function exportPage(
   format: "md" | "html",
   exportOpts: ExportPageOptions = {},
 ): Promise<SaveResult> {
+  const filename = `${safeName(page.title)}.${format}`;
+  // 先选保存位置再生成内容：附件取字节耗时不会让 picker 手势过期，
+  // 用户取消也不白生成。
+  const prepared = await (exportOpts.prepared ?? prepareSave(filename));
+  if (prepared.cancelled) return { status: "cancelled" };
   const doc = await storage.getPageDoc(page.id);
   const byId = new Map(pages.map((p) => [p.id, p]));
-  // 先把正文附件引用预解析成外链（imageUrl 回调是同步的）
-  const expanded = new Map<string, string>();
-  if (exportOpts.expandExternalUrl) {
-    const text = JSON.stringify(doc?.content ?? "");
-    const ids = new Set(
-      [...text.matchAll(/attachment:([0-9a-fA-F-]{36,64})/g)].map((m) => m[1]),
-    );
-    for (const id of ids) {
-      const url = await exportOpts.expandExternalUrl(id).catch(() => null);
-      if (url) expanded.set(id, url);
-    }
-  }
+  const { urls: expanded, failures } = await resolveAttachmentUrls(
+    storage,
+    doc?.content,
+    exportOpts,
+  );
   const opts = {
     pageTitle: (id: string) => {
       const target = byId.get(id);
@@ -62,13 +122,21 @@ export async function exportPage(
       return (id && expanded.get(id)) || url;
     },
   };
-  const text =
+  let text =
     format === "md"
       ? pageToMarkdown(page.title, doc?.content, opts)
       : pageToHtml(page.title, doc?.content, opts);
-  return saveBlob(
+  if (failures.length) {
+    const note = `以下附件未能内嵌（已删除或取不到），导出文件中仍是 attachment: 引用：${failures
+      .map((id) => `attachment:${id}`)
+      .join("、")}`;
+    text +=
+      format === "md"
+        ? `\n\n> ⚠️ ${note}\n`
+        : `\n<p>⚠️ ${note}</p>\n`;
+  }
+  return prepared.save(
     new Blob([text], { type: format === "md" ? "text/plain;charset=utf-8" : "text/html;charset=utf-8" }),
-    `${safeName(page.title)}.${format}`,
   );
 }
 

@@ -11,9 +11,10 @@
 //! - ID 本地生成全局唯一；同步状态是工作区属性，不分裂命名空间。
 
 use crate::store_core::{
-    apply_block_delta, content_chars, default_database_def, extract_links, maybe_snapshot,
-    now_ms, open_db_at, resolve_data_dir_pure, resolve_version_content, row_to_page,
-    row_to_workspace, write_snapshot, CmdResult, DataDirInputs, DB_FILE_NAME,
+    apply_block_delta, content_chars, db_file_state, default_database_def, extract_links,
+    maybe_snapshot, now_ms, open_db_at, resolve_data_dir_pure, resolve_version_content,
+    row_to_page, row_to_workspace, write_snapshot, CmdResult, DataDirInputs, DbFileState,
+    DB_FILE_NAME,
 };
 pub use crate::store_core::{PageDoc, PageMeta, PageVersionMeta, Workspace};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -22,7 +23,17 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 
-pub struct DbState(pub Mutex<Connection>, pub DataDirInfo);
+pub struct DbState(pub Mutex<Connection>, pub DataDirInfo, pub WriteGate);
+
+/// 写门禁：数据位置迁移完成待重启（frozen）或自定义目录不可用回退
+/// 只读（read_only，见 resolve_data_dir）时，所有写 command 一律拒绝。
+/// 冻结在 Rust 侧而非只靠前端提示——重启前继续编辑写进旧库、重启后
+/// 切到新库，那些编辑就「消失」了；只读回退同理防两库分叉。
+#[derive(Default)]
+pub struct WriteGate {
+    pub frozen_for_restart: std::sync::atomic::AtomicBool,
+    pub read_only: std::sync::atomic::AtomicBool,
+}
 
 /// 本地数据目录信息（启动时解析，设置页展示/更改）。
 #[derive(Clone)]
@@ -40,6 +51,9 @@ pub struct DataDirInfo {
     /// 当前正用旧默认目录（待迁移或已拒绝迁移）。
     pub using_legacy_default: bool,
     pub warning: Option<String>,
+    /// 自定义目录不可用回退默认位置：本次只读打开回退库，绝不往里写
+    /// （写了就与自定义目录里的真数据分叉）。修好目录重启即恢复。
+    pub read_only_fallback: bool,
     /// 一次性旧数据导入检测结果（见 legacy_import.rs）；移动端恒 None。
     pub legacy_db: Option<PathBuf>,
 }
@@ -72,8 +86,11 @@ fn write_location_config(path: &PathBuf, cfg: &DataLocationConfig) -> CmdResult<
     std::fs::rename(&tmp, path).map_err(|e| format!("保存数据位置配置失败：{e}"))
 }
 
-/// 解析数据目录：配置文件在 app_config_dir（不在数据目录内，避免鸡生蛋）；
-/// 自定义目录不可用时回退默认解析并带 warning，绝不静默分裂数据无提示。
+/// 解析数据目录：配置文件在 app_config_dir（不在数据目录内，避免鸡生蛋）。
+/// 自定义目录不可用时回退默认位置但只读打开（read_only_fallback）：
+/// 能看不能写，绝不往回退库写新数据与自定义目录里的真数据分叉；
+/// 修好/重选目录重启即恢复。~/Migu 有空/坏 migu.db 而旧默认目录有
+/// 数据时，按旧库待迁移处理并明示，不让空壳把旧数据静默孤立。
 pub fn resolve_data_dir(app: &AppHandle) -> Result<DataDirInfo, String> {
     let app_data_dir: PathBuf = app
         .path()
@@ -90,12 +107,15 @@ pub fn resolve_data_dir(app: &AppHandle) -> Result<DataDirInfo, String> {
     } else {
         app.path().home_dir().ok()
     };
+    // ~/Migu 的库先校验再判定「已有库」：空文件/坏库/无工作区空壳
+    // 不算，旧默认目录的数据照常走待迁移，不被空壳孤立。
+    let home_db_state = home_dir
+        .as_ref()
+        .map(|h| db_file_state(&h.join("Migu").join(DB_FILE_NAME)));
+    let home_db_usable = matches!(home_db_state, Some(DbFileState::Usable));
     let inputs = |custom_dir: Option<String>| DataDirInputs {
         mobile: cfg!(mobile),
-        home_db_exists: home_dir
-            .as_ref()
-            .map(|h| h.join("Migu").join(DB_FILE_NAME).is_file())
-            .unwrap_or(false),
+        home_db_exists: home_db_usable,
         legacy_default_db_exists: app_data_dir.join(DB_FILE_NAME).is_file(),
         home_dir: home_dir.clone(),
         app_data_dir: app_data_dir.clone(),
@@ -103,14 +123,69 @@ pub fn resolve_data_dir(app: &AppHandle) -> Result<DataDirInfo, String> {
         home_migration_declined: cfg.home_migration_declined,
     };
     let mut warning = None;
+    let mut read_only_fallback = false;
     let mut resolved = resolve_data_dir_pure(&inputs(cfg.data_dir.clone()));
     if resolved.is_custom {
-        if let Err(e) = std::fs::create_dir_all(&resolved.current_dir) {
+        // 目录能建出来还不够：库文件本身坏了/不可读同样算不可用，
+        // 不能打开一个坏库或在旁边新建空库把真数据分叉掉。
+        let custom_db = resolved.current_dir.join(DB_FILE_NAME);
+        let unusable = match std::fs::create_dir_all(&resolved.current_dir) {
+            Err(e) => Some(format!("{e}")),
+            Ok(()) => match db_file_state(&custom_db) {
+                DbFileState::Invalid(reason) => Some(format!("数据库{reason}")),
+                _ => None,
+            },
+        };
+        if let Some(reason) = unusable {
             warning = Some(format!(
-                "自定义数据目录 {} 不可用（{e}），本次已回退默认位置，请在设置里重新选择。",
+                "自定义数据目录 {} 不可用（{reason}）。本次以只读方式打开默认位置的数据，\
+                 不能编辑，以免两处数据分叉；请修复该目录（接上移动硬盘/恢复权限）后重启，\
+                 或在设置 → 存储里重新选择数据位置。",
                 resolved.current_dir.display()
             ));
+            read_only_fallback = true;
             resolved = resolve_data_dir_pure(&inputs(None));
+        }
+    }
+    // ~/Migu 空/坏库 + 旧默认目录有数据：明示并走迁移提示（迁移时
+    // set_data_location 会先把空/坏文件改名留底再落位，不直接覆盖）。
+    if warning.is_none() && resolved.using_legacy_default {
+        match &home_db_state {
+            Some(DbFileState::Empty) => {
+                warning = Some(
+                    "默认位置 ~/Migu 里有一个空的 migu.db（没有数据），你的数据还在旧位置。\
+                     迁移时会先把这个空文件改名留底，再把旧数据复制过去。"
+                        .into(),
+                );
+            }
+            Some(DbFileState::Invalid(reason)) => {
+                warning = Some(format!(
+                    "默认位置 ~/Migu 里的 migu.db 已损坏（{reason}），你的数据还在旧位置。\
+                     迁移时会先把坏文件改名留底，再把旧数据复制过去。"
+                ));
+            }
+            _ => {}
+        }
+    }
+    // 最终落点就是 ~/Migu 而那里的库已损坏（且没有旧库可迁）：把坏
+    // 文件改名留底再新建空库，应用至少能启动，坏文件不删可人工抢救。
+    if !cfg!(mobile)
+        && resolved.current_dir == resolved.default_dir
+        && matches!(home_db_state, Some(DbFileState::Invalid(_)))
+    {
+        let bad = resolved.current_dir.join(DB_FILE_NAME);
+        let kept = resolved
+            .current_dir
+            .join(format!("{DB_FILE_NAME}.broken-{}", now_ms()));
+        if std::fs::rename(&bad, &kept).is_ok() {
+            let note = format!(
+                "默认位置的 migu.db 已损坏，已改名保留为 {} 并新建空库；如需抢救旧数据请保留该文件。",
+                kept.display()
+            );
+            warning = Some(match warning {
+                Some(w) => format!("{w} {note}"),
+                None => note,
+            });
         }
     }
     // 一次性旧数据检测（桌面端）：旧目录有库则首次启动提供一键导入。
@@ -135,14 +210,39 @@ pub fn resolve_data_dir(app: &AppHandle) -> Result<DataDirInfo, String> {
         // 移动端沙盒目录由系统管理，不弹选择、不允许改
         chosen: cfg.chosen || cfg!(mobile),
         warning,
+        read_only_fallback,
     })
 }
 
 /// 打开数据库并跑迁移。附件字节也在库内，迁移只需搬 migu.db。
+/// 只读回退（自定义目录不可用）：回退库只读打开、不跑迁移不写一字；
+/// 回退位置也没库时用内存空库顶着（不在回退位置新建空壳库文件），
+/// 界面靠 warning 说明，写操作全被 WriteGate 拒绝。
 pub fn open_db(info: &DataDirInfo) -> Result<Connection, String> {
+    let db_path = info.current_dir.join(DB_FILE_NAME);
+    if info.read_only_fallback {
+        if db_path.is_file()
+            && matches!(
+                db_file_state(&db_path),
+                DbFileState::Usable | DbFileState::Empty
+            )
+        {
+            let conn = Connection::open_with_flags(
+                &db_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(|e| format!("只读打开回退数据库失败：{e}"))?;
+            let _ = conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;");
+            return Ok(conn);
+        }
+        let conn =
+            Connection::open_in_memory().map_err(|e| format!("open sqlite: {e}"))?;
+        crate::store_core::migrate(&conn)?;
+        return Ok(conn);
+    }
     std::fs::create_dir_all(&info.current_dir)
         .map_err(|e| format!("创建数据目录失败：{e}"))?;
-    open_db_at(&info.current_dir.join(DB_FILE_NAME))
+    open_db_at(&db_path)
 }
 
 #[derive(Serialize)]
@@ -163,6 +263,10 @@ pub struct DataLocationOut {
     /// 当前正用旧默认目录（待迁移或已拒绝，设置里可迁）。
     pub using_legacy_default: bool,
     pub warning: Option<String>,
+    /// 自定义目录不可用回退：本次只读，不能编辑（见 resolve_data_dir）。
+    pub read_only: bool,
+    /// 数据位置已更改、写入已冻结，必须重启生效。
+    pub restart_pending: bool,
     /// 检测到的旧版数据库路径（一次性导入用，见 legacy_import.rs）。
     pub legacy_db_path: Option<String>,
     /// 旧库存在且新库尚无页面时可一键导入（防覆盖已有新数据）。
@@ -198,6 +302,14 @@ pub fn get_data_location(state: State<'_, DbState>) -> DataLocationOut {
         migration_pending: info.migration_pending,
         using_legacy_default: info.using_legacy_default,
         warning: info.warning.clone(),
+        read_only: state
+            .2
+            .read_only
+            .load(std::sync::atomic::Ordering::SeqCst),
+        restart_pending: state
+            .2
+            .frozen_for_restart
+            .load(std::sync::atomic::Ordering::SeqCst),
         legacy_db_path: info
             .legacy_db
             .as_ref()
@@ -215,6 +327,9 @@ pub fn import_legacy_data(state: State<'_, DbState>) -> CmdResult<()> {
     if cfg!(mobile) {
         return Err("移动端读不到旧版数据，请在旧版导出 ZIP 后到新版导入。".into());
     }
+    // 冻结待重启/只读回退期不许整库替换（会与待生效的新位置打架）
+    let _gate = lock_write(&state)?;
+    drop(_gate);
     let info = &state.1;
     let legacy = info
         .legacy_db
@@ -297,11 +412,26 @@ pub fn decline_home_migration(state: State<'_, DbState>) -> CmdResult<()> {
 }
 
 fn verify_db_file(path: &PathBuf) -> CmdResult<()> {
-    let conn = Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|e| format!("目标数据库打不开：{e}"))?;
+    match db_file_state(path) {
+        DbFileState::Usable | DbFileState::Empty => {}
+        DbFileState::Missing => return Err("目标目录里没有 migu.db".into()),
+        DbFileState::Invalid(reason) => {
+            return Err(format!("目标数据库不可用：{reason}"));
+        }
+    }
+    // 带 WAL 的库只读打开可能缺 -shm 读不了：读写打开先 checkpoint
+    // 并回主库再做完整性校验（这份库马上要成为当前库，合并无副作用）。
+    let wal = path.with_file_name(format!("{DB_FILE_NAME}-wal"));
+    let conn = if std::fs::metadata(&wal).map(|m| m.len() > 0).unwrap_or(false) {
+        let conn = Connection::open(path)
+            .map_err(|e| format!("目标数据库打不开：{e}"))?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| format!("合并目标数据库日志失败：{e}"))?;
+        conn
+    } else {
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("目标数据库打不开：{e}"))?
+    };
     let integrity: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .map_err(|e| format!("目标数据库校验失败：{e}"))?;
@@ -321,9 +451,13 @@ fn verify_db_file(path: &PathBuf) -> CmdResult<()> {
     Ok(())
 }
 
-/// 更改本地数据位置。mode=migrate 把当前库复制到目标（目标已有库则拒绝，
-/// 防覆盖）；mode=adopt 指向目标已有库（校验通过才切换）。只写配置，
-/// 重启后生效；原目录数据保留不删，可随时切回。
+/// 更改本地数据位置。mode=migrate 把当前库快照到目标（目标已有可用库
+/// 则拒绝防覆盖；空/坏文件改名留底后落位）；mode=adopt 指向目标已有库
+/// （校验通过才切换）。全程持 DB 锁：快照用 VACUUM INTO（一致性副本，
+/// 含 WAL 里未合并的数据），不再 checkpoint 后放锁复制——放锁后继续
+/// 编辑写进旧库、重启切新库即消失。成功写配置后立刻冻结全部写入，
+/// 必须重启生效，重启前编辑会被明确拒绝而不是悄悄丢失。
+/// 原目录数据保留不删，可随时切回。
 #[tauri::command]
 pub fn set_data_location(
     state: State<'_, DbState>,
@@ -333,12 +467,16 @@ pub fn set_data_location(
     if cfg!(mobile) {
         return Err("移动端数据目录由系统沙盒管理，不能更改；请用导出/同步迁移数据。".into());
     }
+    use std::sync::atomic::Ordering;
+    if state.2.frozen_for_restart.load(Ordering::SeqCst) {
+        return Err("数据位置已更改并等待重启生效，请先重启应用再做其他更改。".into());
+    }
     let info = &state.1;
     let target = PathBuf::from(path.trim());
     if !target.is_absolute() {
         return Err("请选择绝对路径目录".into());
     }
-    if target == info.current_dir {
+    if target == info.current_dir && !info.read_only_fallback {
         return Err("这已经是当前数据目录".into());
     }
     std::fs::create_dir_all(&target).map_err(|e| format!("目标目录不可用：{e}"))?;
@@ -347,23 +485,39 @@ pub fn set_data_location(
     std::fs::write(&probe, b"ok").map_err(|e| format!("目标目录不可写：{e}"))?;
     let _ = std::fs::remove_file(&probe);
     let target_db = target.join(DB_FILE_NAME);
+    // 持锁完成快照/校验/落位/写配置/冻结，中间不放锁、不留写窗口。
+    let conn = lock(&state)?;
     match mode.as_str() {
         "migrate" => {
-            if target_db.exists() {
-                return Err(
-                    "目标目录已有 migu.db。为防覆盖已拒绝迁移；想用那份数据请选「指向已有数据目录」，想迁移请换空目录。"
-                        .into(),
-                );
+            match db_file_state(&target_db) {
+                DbFileState::Usable => {
+                    return Err(
+                        "目标目录已有 migu.db。为防覆盖已拒绝迁移；想用那份数据请选「指向已有数据目录」，想迁移请换空目录。"
+                            .into(),
+                    );
+                }
+                DbFileState::Empty | DbFileState::Invalid(_) => {
+                    // 空壳/坏文件改名留底（含 -wal/-shm，防旧日志污染新库）
+                    let stamp = now_ms();
+                    for suffix in ["", "-wal", "-shm"] {
+                        let from = target.join(format!("{DB_FILE_NAME}{suffix}"));
+                        if from.exists() {
+                            let kept =
+                                target.join(format!("{DB_FILE_NAME}.replaced-{stamp}{suffix}"));
+                            std::fs::rename(&from, &kept).map_err(|e| {
+                                format!("目标目录旧文件改名留底失败：{e}")
+                            })?;
+                        }
+                    }
+                }
+                DbFileState::Missing => {}
             }
-            // 先 checkpoint 把 WAL 并回主库再复制
-            {
-                let conn = lock(&state)?;
-                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-                    .map_err(|e| format!("合并数据库日志失败：{e}"))?;
-            }
-            let src = info.current_dir.join(DB_FILE_NAME);
             let tmp = target.join(format!("{DB_FILE_NAME}.migrating"));
-            std::fs::copy(&src, &tmp).map_err(|e| format!("复制数据库失败：{e}"))?;
+            let _ = std::fs::remove_file(&tmp);
+            // VACUUM INTO 生成含 WAL 的一致性快照；路径单引号转义。
+            let escaped = tmp.to_string_lossy().replace('\'', "''");
+            conn.execute_batch(&format!("VACUUM INTO '{escaped}';"))
+                .map_err(|e| format!("复制数据库失败：{e}"))?;
             if let Err(e) = verify_db_file(&tmp) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(format!("迁移副本校验未通过，已放弃切换：{e}"));
@@ -390,7 +544,11 @@ pub fn set_data_location(
         home_migration_declined: target != info.default_dir
             && read_location_config(&info.config_path).home_migration_declined,
     };
-    write_location_config(&info.config_path, &cfg)
+    write_location_config(&info.config_path, &cfg)?;
+    // 配置已落盘、重启即切新库：冻结写入，重启前的编辑明确拒绝。
+    state.2.frozen_for_restart.store(true, Ordering::SeqCst);
+    drop(conn);
+    Ok(())
 }
 
 /// 导出保存：前端先弹系统保存对话框（plugin-dialog save）拿到用户
@@ -482,6 +640,27 @@ fn lock<'a>(state: &'a State<'_, DbState>) -> CmdResult<std::sync::MutexGuard<'a
     state.0.lock().map_err(|_| "db lock poisoned".to_string())
 }
 
+/// 写命令专用锁：迁移待重启冻结期 / 只读回退期一律拒绝写入并说明，
+/// 防止编辑写进旧库（重启后消失）或回退库（与真数据分叉）。
+fn lock_write<'a>(
+    state: &'a State<'_, DbState>,
+) -> CmdResult<std::sync::MutexGuard<'a, Connection>> {
+    use std::sync::atomic::Ordering;
+    if state.2.frozen_for_restart.load(Ordering::SeqCst) {
+        return Err(
+            "数据位置已更改，正在等待重启生效；为防重启后编辑丢失，重启前不能再修改数据，请立即重启应用。"
+                .into(),
+        );
+    }
+    if state.2.read_only.load(Ordering::SeqCst) {
+        return Err(
+            "自定义数据目录不可用，本次为只读模式，不能修改数据；请修复该目录后重启，或在设置 → 存储里重新选择数据位置。"
+                .into(),
+        );
+    }
+    lock(state)
+}
+
 #[tauri::command]
 pub fn get_workspace(state: State<'_, DbState>) -> CmdResult<Option<Workspace>> {
     let conn = lock(&state)?;
@@ -492,7 +671,7 @@ pub fn get_workspace(state: State<'_, DbState>) -> CmdResult<Option<Workspace>> 
 
 #[tauri::command]
 pub fn create_workspace(state: State<'_, DbState>, name: String) -> CmdResult<Workspace> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let now = now_ms();
     let ws = Workspace {
         id: uuid::Uuid::new_v4().to_string(),
@@ -521,7 +700,7 @@ pub struct WorkspacePatch {
 
 #[tauri::command]
 pub fn update_workspace(state: State<'_, DbState>, patch: WorkspacePatch) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let ws: Option<Workspace> = conn
         .query_row("SELECT * FROM workspaces LIMIT 1", [], row_to_workspace)
         .optional()
@@ -572,7 +751,7 @@ pub struct CreatePageInput {
 
 #[tauri::command]
 pub fn create_page(state: State<'_, DbState>, input: CreatePageInput) -> CmdResult<PageMeta> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let max_order: Option<f64> = conn
         .query_row(
             "SELECT MAX(sort_order) FROM pages
@@ -651,7 +830,7 @@ pub struct PagePatch {
 
 #[tauri::command]
 pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let page: Option<PageMeta> = conn
         .query_row("SELECT * FROM pages WHERE id = ?1", params![id], row_to_page)
         .optional()
@@ -719,7 +898,7 @@ pub fn update_page(state: State<'_, DbState>, id: String, patch: PagePatch) -> C
 
 #[tauri::command]
 pub fn purge_page(state: State<'_, DbState>, id: String) -> CmdResult<()> {
-    let mut conn = lock(&state)?;
+    let mut conn = lock_write(&state)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     purge_page_tx(&tx, &id)?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -852,7 +1031,7 @@ fn persist_doc_tx(
 
 #[tauri::command]
 pub fn save_page_doc(state: State<'_, DbState>, doc: PageDoc) -> CmdResult<()> {
-    let mut conn = lock(&state)?;
+    let mut conn = lock_write(&state)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     persist_doc_tx(&tx, &doc.page_id, &doc.content, &doc.yjs_state, doc.updated_at)?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -869,7 +1048,7 @@ pub fn save_page_doc_delta(
     delta: serde_json::Value,
     updated_at: i64,
 ) -> CmdResult<bool> {
-    let mut conn = lock(&state)?;
+    let mut conn = lock_write(&state)?;
     let row: Option<(String, Option<String>, i64)> = conn
         .query_row(
             "SELECT content_json, yjs_state, updated_at FROM page_docs
@@ -922,7 +1101,7 @@ pub struct SearchIndexRecord {
 
 #[tauri::command]
 pub fn index_page(state: State<'_, DbState>, record: SearchIndexRecord) -> CmdResult<()> {
-    let mut conn = lock(&state)?;
+    let mut conn = lock_write(&state)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     tx.execute(
         "INSERT INTO search_meta (page_id, title, icon, body_text, title_pinyin,
@@ -962,7 +1141,7 @@ pub fn index_page(state: State<'_, DbState>, record: SearchIndexRecord) -> CmdRe
 
 #[tauri::command]
 pub fn remove_page_index(state: State<'_, DbState>, page_id: String) -> CmdResult<()> {
-    let mut conn = lock(&state)?;
+    let mut conn = lock_write(&state)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM pages_fts WHERE page_id = ?1", params![page_id])
         .map_err(|e| e.to_string())?;
@@ -1168,7 +1347,7 @@ pub fn get_database(state: State<'_, DbState>, page_id: String) -> CmdResult<Opt
 
 #[tauri::command]
 pub fn save_database_def(state: State<'_, DbState>, def: serde_json::Value) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let page_id = def
         .get("pageId")
         .and_then(|v| v.as_str())
@@ -1189,7 +1368,7 @@ pub fn create_row(
     database_id: String,
     title: Option<String>,
 ) -> CmdResult<PageMeta> {
-    let mut conn = lock(&state)?;
+    let mut conn = lock_write(&state)?;
     let workspace_id: String = conn
         .query_row(
             "SELECT workspace_id FROM pages WHERE id = ?1",
@@ -1267,7 +1446,7 @@ pub fn update_row_values(
     row_page_id: String,
     values: serde_json::Value,
 ) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     conn.execute(
         "UPDATE row_values SET values_json = ?1 WHERE row_page_id = ?2",
         params![values.to_string(), row_page_id],
@@ -1282,7 +1461,7 @@ pub fn reorder_rows(
     database_id: String,
     ordered_row_ids: Vec<String>,
 ) -> CmdResult<()> {
-    let mut conn = lock(&state)?;
+    let mut conn = lock_write(&state)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     for (i, id) in ordered_row_ids.iter().enumerate() {
         tx.execute(
@@ -1393,7 +1572,7 @@ pub fn create_version(
     state: State<'_, DbState>,
     page_id: String,
 ) -> CmdResult<Option<PageVersionMeta>> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let content_json: Option<String> = conn
         .query_row(
             "SELECT content_json FROM page_docs WHERE page_id = ?1",
@@ -1455,7 +1634,7 @@ pub fn save_template(
     state: State<'_, DbState>,
     input: SaveTemplateInput,
 ) -> CmdResult<PageTemplate> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let template = PageTemplate {
         id: uuid::Uuid::new_v4().to_string(),
         name: input.name,
@@ -1480,7 +1659,7 @@ pub fn save_template(
 
 #[tauri::command]
 pub fn delete_template(state: State<'_, DbState>, id: String) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     conn.execute("DELETE FROM templates WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -1616,7 +1795,7 @@ pub fn create_comment(
     state: State<'_, DbState>,
     input: CreateCommentInput,
 ) -> CmdResult<CommentThread> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let now = now_ms();
     let thread_id = uuid::Uuid::new_v4().to_string();
     conn.execute(
@@ -1680,7 +1859,7 @@ pub fn reply_comment(
     thread_id: String,
     input: ReplyCommentInput,
 ) -> CmdResult<Comment> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let block_id: Option<String> = conn
         .query_row(
             "SELECT block_id FROM comment_threads WHERE id = ?1 AND page_id = ?2",
@@ -1742,7 +1921,7 @@ pub fn resolve_thread(
     thread_id: String,
     resolved: bool,
 ) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let now = now_ms();
     conn.execute(
         "UPDATE comment_threads SET resolved = ?1,
@@ -1760,7 +1939,7 @@ pub fn delete_comment(
     page_id: String,
     comment_id: String,
 ) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let now = now_ms();
     conn.execute(
         "UPDATE comments SET deleted_at = ?1, updated_at = ?1
@@ -1815,7 +1994,7 @@ fn b64_encode(data: &[u8]) -> String {
 /// 已有记录时只补本机字节副本，不覆盖图床后端字段（双写/缓存回填）。
 #[tauri::command]
 pub fn put_attachment(state: State<'_, DbState>, id: String, mime: String, base64: String) -> CmdResult<String> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let bytes = b64_decode(&base64)?;
     conn.execute(
         "INSERT INTO attachments(id,mime,size,bytes,created_at,has_local_bytes)
@@ -1910,7 +2089,7 @@ pub fn list_attachment_records(
 pub fn put_attachment_record(
     state: State<'_, DbState>, record: AttachmentRecord,
 ) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     conn.execute(
         "INSERT INTO attachments(id,mime,size,bytes,created_at,backend,object_key,
             external_url,profile_id,sync_state,pending_profile_id,last_error,has_local_bytes)
@@ -1936,7 +2115,7 @@ pub fn put_attachment_record(
 /// 删本机字节副本（清缓存）；记录与图床原件不动。
 #[tauri::command]
 pub fn delete_attachment_bytes(state: State<'_, DbState>, id: String) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     conn.execute(
         "UPDATE attachments SET bytes=X'', has_local_bytes=0 WHERE id=?1",
         params![id],
@@ -1999,7 +2178,7 @@ pub struct CreateAnnotationInput {
 
 #[tauri::command]
 pub fn create_annotation(state: State<'_, DbState>, input: CreateAnnotationInput) -> CmdResult<PdfAnnotation> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     let now = now_ms();
     let ann = PdfAnnotation {
         id: uuid::Uuid::new_v4().to_string(),
@@ -2030,7 +2209,7 @@ pub struct AnnotationPatch {
 
 #[tauri::command]
 pub fn update_annotation(state: State<'_, DbState>, page_id: String, id: String, patch: AnnotationPatch) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     if let Some(color) = patch.color {
         conn.execute("UPDATE pdf_annotations SET color=?1, updated_at=?2 WHERE id=?3 AND page_id=?4",
             params![color, now_ms(), id, page_id]).map_err(|e| e.to_string())?;
@@ -2044,7 +2223,7 @@ pub fn update_annotation(state: State<'_, DbState>, page_id: String, id: String,
 
 #[tauri::command]
 pub fn delete_annotation(state: State<'_, DbState>, page_id: String, id: String) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     conn.execute("DELETE FROM pdf_annotations WHERE id=?1 AND page_id=?2",
         params![id, page_id]).map_err(|e| e.to_string())?;
     Ok(())
@@ -2143,7 +2322,7 @@ pub fn upsert_board_elements(
     page_id: String,
     elements: Vec<BoardElement>,
 ) -> CmdResult<()> {
-    let mut conn = lock(&state)?;
+    let mut conn = lock_write(&state)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let now = now_ms();
     for el in &elements {
@@ -2188,7 +2367,7 @@ pub fn delete_board_elements(
     page_id: String,
     ids: Vec<String>,
 ) -> CmdResult<()> {
-    let conn = lock(&state)?;
+    let conn = lock_write(&state)?;
     for id in &ids {
         conn.execute(
             "DELETE FROM board_elements WHERE id=?1 AND page_id=?2",
@@ -2467,7 +2646,7 @@ pub fn storage_cleanup(
     workspace_id: String,
     opts: StorageCleanupOpts,
 ) -> CmdResult<StorageCleanupOut> {
-    let mut conn = lock(&state)?;
+    let mut conn = lock_write(&state)?;
     let ws = workspace_id.as_str();
     let day_ms: i64 = 24 * 3600 * 1000;
     let mut out = StorageCleanupOut::default();
@@ -2678,6 +2857,35 @@ mod data_dir_tests {
         assert!(validate_export_path(&PathBuf::from("relative.md")).is_err());
         assert!(validate_export_path(&PathBuf::from("/etc/cron.md")).is_err());
         assert!(validate_export_path(&dir.join("no-such-dir/x.md")).is_err());
+    }
+
+    #[test]
+    fn db_file_state_distinguishes_empty_bad_usable() {
+        let dir = std::env::temp_dir().join(format!("migu-dbstate-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DB_FILE_NAME);
+        assert_eq!(db_file_state(&path), DbFileState::Missing);
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(db_file_state(&path), DbFileState::Empty);
+        std::fs::write(&path, b"not a sqlite database at all........").unwrap();
+        assert!(matches!(db_file_state(&path), DbFileState::Invalid(_)));
+        // 有效库但无工作区 = 空壳；建工作区后 = 可用
+        std::fs::remove_file(&path).unwrap();
+        let conn = open_db_at(&path).unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        drop(conn);
+        assert_eq!(db_file_state(&path), DbFileState::Empty);
+        let conn = open_db_at(&path).unwrap();
+        conn.execute(
+            "INSERT INTO workspaces (id, name, created_at, updated_at, sync_state)
+             VALUES ('w1', 'ws', 0, 0, 'local')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        drop(conn);
+        assert_eq!(db_file_state(&path), DbFileState::Usable);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

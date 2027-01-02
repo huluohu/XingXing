@@ -232,6 +232,10 @@ export default function DatabaseView({
     loaded: number; total: number | null;
   } | null>(null);
   const loadSeq = useRef(0);
+  /** 定义保存失败：保留待重试的 def + 提示条，不静默失败也不假装已存。 */
+  const [defSaveFailed, setDefSaveFailed] = useState(false);
+  const pendingDef = useRef<DatabaseDef | null>(null);
+  const lastSavedDef = useRef<DatabaseDef | null>(null);
   const [pop, setPop] = useState<Pop>(null);
   const [editing, setEditing] = useState<{ rowId: string; propId: string } | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -297,6 +301,7 @@ export default function DatabaseView({
     const seq = ++loadSeq.current;
     const apply = (data: DatabaseData) => {
       if (seq !== loadSeq.current) return; // 过期载入不覆盖新页/刷新
+      lastSavedDef.current = normalizeDatabaseDef(data.def);
       setDef(normalizeDatabaseDef(data.def));
       setRows(data.rows);
     };
@@ -342,18 +347,57 @@ export default function DatabaseView({
       );
       const next = normalizeDatabaseDef({ ...base, views });
       setDef(next);
+      pendingDef.current = next;
       if (saveDefTimer.current) window.clearTimeout(saveDefTimer.current);
-      if (immediate) {
-        void storage.saveDatabaseDef(next);
-      } else {
-        saveDefTimer.current = window.setTimeout(
-          () => void storage.saveDatabaseDef(next),
-          300,
-        );
-      }
+      const save = () => {
+        const target = pendingDef.current;
+        if (!target) return;
+        void storage
+          .saveDatabaseDef(target)
+          .then(() => {
+            if (pendingDef.current === target) {
+              pendingDef.current = null;
+              setDefSaveFailed(false);
+            }
+            lastSavedDef.current = target;
+          })
+          .catch((e) => {
+            // 保存失败明示 + 保留待重试 def（工具栏重试/回滚），不静默
+            setDefSaveFailed(true);
+            showToast(humanizeError(e, "数据库定义保存失败，改动未落盘"));
+          });
+      };
+      if (immediate) save();
+      else saveDefTimer.current = window.setTimeout(save, 300);
     },
-    [storage],
+    [storage, showToast],
   );
+
+  /** 定义保存失败后的重试（用最新待存 def）与回滚（回到上次落盘 def）。 */
+  const retrySaveDef = useCallback(() => {
+    const target = pendingDef.current;
+    if (!target) {
+      setDefSaveFailed(false);
+      return;
+    }
+    void storage
+      .saveDatabaseDef(target)
+      .then(() => {
+        if (pendingDef.current === target) pendingDef.current = null;
+        lastSavedDef.current = target;
+        setDefSaveFailed(false);
+        showToast("数据库定义已保存");
+      })
+      .catch((e) => showToast(humanizeError(e, "重试保存仍失败，改动未落盘")));
+  }, [storage, showToast]);
+
+  const rollbackDef = useCallback(() => {
+    if (saveDefTimer.current) window.clearTimeout(saveDefTimer.current);
+    pendingDef.current = null;
+    setDefSaveFailed(false);
+    if (lastSavedDef.current) setDef(lastSavedDef.current);
+    showToast("已回滚到上次保存的数据库定义");
+  }, [showToast]);
 
   const view: DbView | null = useMemo(
     () => def?.views?.find((v) => v.id === def.activeViewId) ?? def?.views?.[0] ?? null,
@@ -760,12 +804,17 @@ export default function DatabaseView({
     } else {
       const target = await storage.getDatabase(targetDbId);
       if (target) {
-        await storage.saveDatabaseDef(
-          normalizeDatabaseDef({
-            ...target.def,
-            properties: [...target.def.properties, reverse],
-          }),
-        );
+        try {
+          await storage.saveDatabaseDef(
+            normalizeDatabaseDef({
+              ...target.def,
+              properties: [...target.def.properties, reverse],
+            }),
+          );
+        } catch (e) {
+          showToast(humanizeError(e, "关联列创建失败（目标库定义未保存）"));
+          return;
+        }
       }
       persistDef({ ...def, properties: [...def.properties, prop] }, true);
     }
@@ -890,14 +939,19 @@ export default function DatabaseView({
         } else {
           const target = await storage.getDatabase(prop.relationDatabaseId);
           if (target) {
-            await storage.saveDatabaseDef(
-              normalizeDatabaseDef({
-                ...target.def,
-                properties: target.def.properties.filter(
-                  (p) => p.id !== prop.reversePropertyId,
-                ),
-              }),
-            );
+            try {
+              await storage.saveDatabaseDef(
+                normalizeDatabaseDef({
+                  ...target.def,
+                  properties: target.def.properties.filter(
+                    (p) => p.id !== prop.reversePropertyId,
+                  ),
+                }),
+              );
+            } catch (e) {
+              showToast(humanizeError(e, "关联列删除失败（目标库定义未保存）"));
+              return;
+            }
             for (const r of target.rows) {
               if (prop.reversePropertyId in r.values) {
                 const vals = { ...r.values };
@@ -1808,6 +1862,17 @@ export default function DatabaseView({
           </button>
         </div>
         <span className="db-toolbar-spacer" />
+        {defSaveFailed && (
+          <span className="db-load-progress" role="alert" data-testid="db-def-save-failed">
+            定义保存失败，改动未落盘
+            <button className="ghost-btn small" data-testid="db-def-retry" onClick={retrySaveDef}>
+              重试保存
+            </button>
+            <button className="ghost-btn small" data-testid="db-def-rollback" onClick={rollbackDef}>
+              回滚
+            </button>
+          </span>
+        )}
         {loadProgress && (
           <span className="db-load-progress" data-testid="db-load-progress">
             载入中 {loadProgress.loaded}

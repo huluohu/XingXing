@@ -158,12 +158,15 @@ export function pickAssets(
 
 export class UpdateCheckError extends Error {
   constructor(
-    public kind: "network" | "not-found" | "http" | "bad-data",
+    public kind: "network" | "not-found" | "http" | "bad-data" | "timeout",
     message: string,
   ) {
     super(message);
   }
 }
+
+/** 更新检查超时：网络挂住时不能永久停在「检查中…」。 */
+export const UPDATE_CHECK_TIMEOUT_MS = 15_000;
 
 type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -188,15 +191,52 @@ export function synthesizeAssets(version: string, tag: string): ReleaseAsset[] {
   }));
 }
 
-/** 查最新版清单 latest.json；失败抛 UpdateCheckError（人话 message）。 */
+/** 查最新版清单 latest.json；失败抛 UpdateCheckError（人话 message）。
+ * 全程（连接+读 body）受 timeoutMs 约束：AbortController 通知底层
+ * 取消，再加竞速兜底——个别通道忽略 signal 时界面也能按时退出检查中。 */
 export async function fetchLatestRelease(
   fetchFn: FetchFn,
   url: string = RELEASES_MANIFEST,
+  timeoutMs: number = UPDATE_CHECK_TIMEOUT_MS,
+): Promise<ReleaseInfo> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(
+        new UpdateCheckError(
+          "timeout",
+          `检查超时（${Math.round(timeoutMs / 1000)} 秒没响应），稍后再试。`,
+        ),
+      );
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      fetchLatestReleaseInner(fetchFn, url, controller.signal),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchLatestReleaseInner(
+  fetchFn: FetchFn,
+  url: string,
+  signal: AbortSignal,
 ): Promise<ReleaseInfo> {
   let resp: Response;
   try {
-    resp = await fetchFn(url, { headers: { Accept: "application/json" } });
+    resp = await fetchFn(url, {
+      headers: { Accept: "application/json" },
+      signal,
+    });
   } catch (e) {
+    if (signal.aborted) {
+      throw new UpdateCheckError("timeout", "检查超时，稍后再试。");
+    }
     const detail = e instanceof Error ? e.message : String(e);
     throw new UpdateCheckError(
       "network",
@@ -345,6 +385,10 @@ async function fetchManifest(): Promise<ReleaseInfo> {
       }),
     );
   } catch (pluginErr) {
+    // 超时不换路重试：两条路各等一轮只会把「检查中」拖得更久
+    if (pluginErr instanceof UpdateCheckError && pluginErr.kind === "timeout") {
+      throw pluginErr;
+    }
     // 插件通道失败（代理配置错等）再试 WebView 通道，仍失败报插件的真实原因
     try {
       return await fetchLatestRelease((url, init) => fetch(url, init));

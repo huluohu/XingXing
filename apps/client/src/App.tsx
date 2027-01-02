@@ -130,6 +130,7 @@ const PdfViewer = lazy(() => import("./components/PdfViewer"));
 // 白板懒加载：打开白板页才载
 const Whiteboard = lazy(() => import("./components/Whiteboard"));
 import { contentToHtml } from "./io/markdown";
+import { prepareSave, safeName } from "./io/save";
 import { loadImgHostSettings, type HostProfile } from "./imghost/config";
 import { testProfileConnection } from "./imghost/clients";
 import { picgoAvailability } from "./imghost/transport";
@@ -1857,13 +1858,19 @@ function MainApp() {
 
   const doExportPage = async (format: "md" | "html") => {
     if (!selected) return;
+    // 手势内先选保存位置，再 flush/生成（附件内嵌耗时不让 picker 过期）
+    const prepared = prepareSave(`${safeName(selected.title)}.${format}`);
     try {
       await flushDoc();
       const { exportPage } = await import("./io/transfer");
       const { describeSaveResult } = await import("./io/save");
       const result = await exportPage(storage, selected, pages, format, {
+        prepared,
         expandExternalUrl: localRecordStore
           ? (id) => expandableUrl(localRecordStore, id)
+          : undefined,
+        attachmentBytes: localRecordStore
+          ? (id) => getAttachmentBytes(localRecordStore, id)
           : undefined,
       });
       showToast(
@@ -1881,7 +1888,14 @@ function MainApp() {
     await flushDoc();
     try {
       const { exportPagePdf } = await import("./io/pdf");
-      const result = await exportPagePdf(storage, selected, pages, win);
+      const result = await exportPagePdf(storage, selected, pages, win, {
+        expandExternalUrl: localRecordStore
+          ? (id) => expandableUrl(localRecordStore, id)
+          : undefined,
+        attachmentBytes: localRecordStore
+          ? (id) => getAttachmentBytes(localRecordStore, id)
+          : undefined,
+      });
       if (result === "print") {
         showToast("已打开打印窗口，在打印对话框选「另存为 PDF」");
       } else if (result.save.status === "cancelled") {
@@ -1899,10 +1913,16 @@ function MainApp() {
 
   const doExportWorkspace = async () => {
     if (!workspace) return;
+    // 手势内先选保存位置再打包：ZIP 打包耗时会让 picker 激活过期
+    const prepared = prepareSave(`${safeName(workspace.name)}-导出.zip`);
     try {
+      const ready = await prepared;
+      if (ready.cancelled) {
+        showToast("已取消导出");
+        return;
+      }
       await flushDoc();
       const { exportWorkspace } = await import("./io/transfer");
-      const { saveBlob } = await import("./io/save");
       const { blob, filename, pageCount, attachmentsPackaged, attachmentFailures } =
         await exportWorkspace(storage, workspace.name, pages, {
           keepExternal: loadImgHostSettings().exportKeepExternal,
@@ -1913,7 +1933,7 @@ function MainApp() {
             ? (id) => expandableUrl(localRecordStore, id)
             : undefined,
         });
-      const result = await saveBlob(blob, filename);
+      const result = await ready.save(blob);
       if (result.status === "cancelled") {
         showToast("已取消导出");
         return;
