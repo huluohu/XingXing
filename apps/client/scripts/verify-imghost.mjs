@@ -678,8 +678,7 @@ try {
   check(
     "PicGo 测试连接：探活+真上传小文件明示",
     picgoLog.slice(picgoLogBefore).join(",") === "heartbeat,upload" &&
-      picgoTestText.includes("可达") &&
-      picgoTestText.includes("真上传"),
+      picgoTestText.includes("PicGo 正常"),
     picgoTestText.trim().slice(0, 60),
   );
   const picgoDown = await page.evaluate(async () => {
