@@ -384,7 +384,7 @@ export function AiAssistPanel(props: {
       className="ai-panel"
       data-testid="ai-panel"
       style={style}
-      role="dialog"
+      role="dialog" aria-modal="true"
       aria-label={title}
       onMouseDown={(e) => e.stopPropagation()}
     >

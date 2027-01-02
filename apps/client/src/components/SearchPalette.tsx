@@ -99,7 +99,7 @@ export default function SearchPalette({
     <div className="palette-backdrop" onClick={onClose}>
       <div
         className="palette"
-        role="dialog"
+        role="dialog" aria-modal="true"
         aria-label="搜索"
         onClick={(e) => e.stopPropagation()}
       >

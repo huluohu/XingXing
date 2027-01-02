@@ -97,8 +97,8 @@ export default function InviteAccept({ token }: { token: string }) {
               <button className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>登录并加入</button>
             </div>
             <div className="invite-form">
-              <input placeholder="邮箱" value={email} onChange={(e) => setEmail(e.target.value)} />
-              <input type="password" placeholder="密码（至少 8 位）" value={password}
+              <input aria-label="邮箱" placeholder="邮箱" value={email} onChange={(e) => setEmail(e.target.value)} />
+              <input type="password" aria-label="密码" placeholder="密码（至少 8 位）" value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
               {error && <p className="err-text">{error}</p>}

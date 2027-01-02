@@ -83,6 +83,7 @@ export default function AutomationPane(props: {
   api: ApiStorage | null;
   workspaceId: string;
   toast: (msg: string) => void;
+  onConnect?: () => void;
 }) {
   const { api, workspaceId } = props;
   const [webhooks, setWebhooks] = useState<WebhookRow[]>([]);
@@ -226,6 +227,11 @@ export default function AutomationPane(props: {
         <p className="share-hint">
           Webhook 与自动化规则需要连接服务端。
         </p>
+        {props.onConnect && (
+          <button className="primary-btn" data-testid="automation-connect" onClick={props.onConnect}>
+            连接服务端
+          </button>
+        )}
       </div>
     );
   }
@@ -409,7 +415,7 @@ export default function AutomationPane(props: {
         <>
           <div className="automation-form">
             <input
-              data-testid="webhook-url"
+              data-testid="webhook-url" aria-label="Webhook 接收地址"
               placeholder="接收地址，如 https://n8n.example.com/webhook/xxx"
               value={newUrl}
               spellCheck={false}
@@ -555,7 +561,7 @@ export default function AutomationPane(props: {
       </p>
       <div className="automation-form" data-testid="rule-form">
         <input
-          data-testid="rule-name"
+          data-testid="rule-name" aria-label="规则名"
           placeholder="规则名（可空），如：任务完成通知"
           value={ruleName}
           onChange={(e) => setRuleName(e.target.value)}
@@ -629,7 +635,7 @@ export default function AutomationPane(props: {
           </label>
           {actComment && (
             <input
-              data-testid="rule-comment-text"
+              data-testid="rule-comment-text" aria-label="规则追加的评论内容"
               placeholder="评论内容，如：任务完成了 🎉"
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
@@ -694,6 +700,7 @@ export default function AutomationPane(props: {
               ) : (
                 <input
                   data-testid="rule-setprop-value"
+                  aria-label="规则设置的属性值"
                   placeholder="值"
                   value={setPropValue}
                   onChange={(e) => setSetPropValue(e.target.value)}

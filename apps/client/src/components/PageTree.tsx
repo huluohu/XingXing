@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useFixedWindow } from "./virtual";
 import { ChevronRight, Database, FileText, Lock, MoreHorizontal, PenLine, Plus, Sparkles, Trash2 } from "lucide-react";
 import type { PageMeta } from "@migu/core";
@@ -41,7 +42,19 @@ interface Props {
 export default function PageTree(props: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ page: PageMeta; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{
+    page: PageMeta;
+    x: number;
+    y: number;
+    trigger: HTMLElement | null;
+  } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const closeMenu = (restoreFocus = false) => {
+    setMenu((m) => {
+      if (restoreFocus) m?.trigger?.focus();
+      return null;
+    });
+  };
   const [dropHint, setDropHint] = useState<{ id: string; pos: DropPos } | null>(null);
   const dragId = useRef<string | null>(null);
 
@@ -50,6 +63,46 @@ export default function PageTree(props: Props) {
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, []);
+
+  /* 菜单键盘：打开移焦首项，↑↓/Home/End 移焦，Esc 关并回焦触发钮，
+     Tab 穿出即关（不拦截焦点去向）。菜单经 Portal 挂 body，
+     不再被 .page-tree 的 mask/overflow 裁掉。 */
+  useEffect(() => {
+    if (!menu) return;
+    menuRef.current
+      ?.querySelector<HTMLElement>("[role='menuitem']")
+      ?.focus();
+    const items = () =>
+      [...(menuRef.current?.querySelectorAll<HTMLElement>("[role='menuitem']") ?? [])];
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu(true);
+      } else if (e.key === "Tab") {
+        closeMenu();
+      } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+        e.preventDefault();
+        const list = items();
+        if (!list.length) return;
+        const i = list.indexOf(document.activeElement as HTMLElement);
+        const next =
+          e.key === "Home" ? 0
+          : e.key === "End" ? list.length - 1
+          : e.key === "ArrowDown" ? (i + 1) % list.length
+          : (i - 1 + list.length) % list.length;
+        list[next].focus();
+      }
+    };
+    const onScroll = () => closeMenu();
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", onScroll);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [menu]);
 
   const toggle = (id: string) =>
     setExpanded((prev) => {
@@ -144,7 +197,7 @@ export default function PageTree(props: Props) {
           onDoubleClick={() => setRenamingId(page.id)}
           onContextMenu={(e) => {
             e.preventDefault();
-            setMenu({ page, x: e.clientX, y: e.clientY });
+            setMenu({ page, x: e.clientX, y: e.clientY, trigger: e.currentTarget as HTMLElement });
           }}
         >
           {/* 展开三角常驻独立槽（Notion/wolai 实物）：叶节点留空槽，图标列恒对齐 */}
@@ -204,7 +257,7 @@ export default function PageTree(props: Props) {
               onClick={(e) => {
                 e.stopPropagation();
                 const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
-                setMenu({ page, x: rect.left, y: rect.bottom + 4 });
+                setMenu({ page, x: rect.left, y: rect.bottom + 4, trigger: e.currentTarget as HTMLElement });
               }}
             >
               <MoreHorizontal size={15} strokeWidth={1.8} />
@@ -225,6 +278,7 @@ export default function PageTree(props: Props) {
           "scrolled",
           e.currentTarget.scrollTop > 2,
         );
+        if (menu) closeMenu();
         win.onScroll();
       }}
     >
@@ -252,43 +306,51 @@ export default function PageTree(props: Props) {
           </div>
         </div>
       )}
-      {menu && (
-        <div
-          className="context-menu"
-          style={{
-            left: Math.min(menu.x, window.innerWidth - 200),
-            top: Math.min(menu.y, window.innerHeight - 180),
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            onClick={() => {
-              setMenu(null);
-              props.onCreateChild(menu.page.id);
+      {menu &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="context-menu"
+            role="menu"
+            aria-label="页面操作"
+            style={{
+              left: Math.max(8, Math.min(menu.x, window.innerWidth - 208)),
+              top: Math.max(8, Math.min(menu.y, window.innerHeight - 148)),
             }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <Plus size={16} strokeWidth={1.8} /> 新建子页面
-          </button>
-          <button
-            onClick={() => {
-              setMenu(null);
-              setRenamingId(menu.page.id);
-            }}
-          >
-            <PenLine size={16} strokeWidth={1.8} /> 重命名
-          </button>
-          <div className="menu-sep" />
-          <button
-            className="danger"
-            onClick={() => {
-              setMenu(null);
-              props.onDeleteRequest(menu.page);
-            }}
-          >
-            <Trash2 size={16} strokeWidth={1.8} /> 删除
-          </button>
-        </div>
-      )}
+            <button
+              role="menuitem"
+              onClick={() => {
+                closeMenu();
+                props.onCreateChild(menu.page.id);
+              }}
+            >
+              <Plus size={16} strokeWidth={1.8} /> 新建子页面
+            </button>
+            <button
+              role="menuitem"
+              onClick={() => {
+                closeMenu();
+                setRenamingId(menu.page.id);
+              }}
+            >
+              <PenLine size={16} strokeWidth={1.8} /> 重命名
+            </button>
+            <div className="menu-sep" />
+            <button
+              role="menuitem"
+              className="danger"
+              onClick={() => {
+                closeMenu();
+                props.onDeleteRequest(menu.page);
+              }}
+            >
+              <Trash2 size={16} strokeWidth={1.8} /> 删除
+            </button>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
@@ -310,6 +372,7 @@ function RenameInput({
     <input
       ref={ref}
       className="tree-rename"
+      aria-label="页面名称"
       value={value}
       onChange={(e) => setValue(e.target.value)}
       onClick={(e) => e.stopPropagation()}

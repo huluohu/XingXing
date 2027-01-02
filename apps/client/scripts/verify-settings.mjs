@@ -66,13 +66,19 @@ try {
   await page.click("[data-testid='brand-theme-zitang']");
   await page.waitForTimeout(300);
   check("手动选配色主题生效", await page.evaluate(() => document.documentElement.dataset.theme) === "brand-zitang");
+  /* 选配色主题同步 Logo/吉祥物并打开跟随（不再静默关跟随） */
+  const synced = await page.evaluate(() => ({
+    logo: localStorage.getItem("migu-logo-color"),
+    follow: localStorage.getItem("migu-theme-follow-logo"),
+  }));
+  check("选配色主题同步 Logo 且跟随开", synced.logo === "zitang" && synced.follow === "1", JSON.stringify(synced));
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForTimeout(800);
   const persisted = await page.evaluate(() => ({
     logo: localStorage.getItem("migu-logo-color"),
     theme: document.documentElement.dataset.theme,
   }));
-  check("Logo 配色与主题重开持久化", persisted.logo === "mosong" && persisted.theme === "brand-zitang", JSON.stringify(persisted));
+  check("Logo 配色与主题重开持久化", persisted.logo === "zitang" && persisted.theme === "brand-zitang", JSON.stringify(persisted));
   await page.click("button:has-text('设置')");
   await page.waitForSelector(".settings-nav");
   await page.screenshot({ path: path.join(shots, "46-settings-general-1440.png") });

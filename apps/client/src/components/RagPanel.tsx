@@ -296,7 +296,7 @@ export default function RagPanel(props: {
   };
 
   return (
-    <div className="rag-panel" data-testid="rag-panel" role="dialog" aria-label="AI 问答">
+    <div className="rag-panel" data-testid="rag-panel" role="dialog" aria-modal="true" aria-label="AI 问答">
       <div className="rag-head">
         <span className="rag-title">
           <Sparkles size={16} strokeWidth={2} /> AI 问答
