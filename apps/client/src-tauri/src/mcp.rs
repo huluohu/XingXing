@@ -7,7 +7,7 @@
 //! 协议协商同远程：握手版 2024-11-05…2025-11-25，无握手直调亦可。
 //!
 //! 数据库路径解析顺序：--db <path> > 环境变量 MIGU_DB > 与 GUI
-//! 同一口径（storage::resolve_data_dir_pure：默认 ~/Migu，旧默认
+//! 同一口径（store_core::resolve_data_dir_pure：默认 ~/Migu，旧默认
 //! 目录未迁移时跟随旧目录，自定义跟随 data-location.json）。
 
 use crate::markdown::{blocks_to_markdown, parse_markdown};
@@ -206,21 +206,21 @@ fn default_db_path() -> PathBuf {
             }
         }
     }
-    let resolved = crate::storage::resolve_data_dir_pure(&crate::storage::DataDirInputs {
+    let resolved = crate::store_core::resolve_data_dir_pure(&crate::store_core::DataDirInputs {
         mobile: false,
         home_db_exists: home_dir
             .as_ref()
-            .map(|h| h.join("Migu").join(crate::storage::DB_FILE_NAME).is_file())
+            .map(|h| h.join("Migu").join(crate::store_core::DB_FILE_NAME).is_file())
             .unwrap_or(false),
         legacy_default_db_exists: app_data_dir
-            .join(crate::storage::DB_FILE_NAME)
+            .join(crate::store_core::DB_FILE_NAME)
             .is_file(),
         home_dir,
         app_data_dir,
         custom_dir,
         home_migration_declined: declined,
     });
-    resolved.current_dir.join(crate::storage::DB_FILE_NAME)
+    resolved.current_dir.join(crate::store_core::DB_FILE_NAME)
 }
 
 fn resolve_db_path(args: &[String]) -> PathBuf {

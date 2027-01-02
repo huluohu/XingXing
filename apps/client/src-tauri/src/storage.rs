@@ -12,8 +12,8 @@
 
 use crate::store_core::{
     apply_block_delta, content_chars, default_database_def, extract_links, maybe_snapshot,
-    now_ms, open_db_at, resolve_version_content, row_to_page, row_to_workspace,
-    write_snapshot, CmdResult,
+    now_ms, open_db_at, resolve_data_dir_pure, resolve_version_content, row_to_page,
+    row_to_workspace, write_snapshot, CmdResult, DataDirInputs, DB_FILE_NAME,
 };
 pub use crate::store_core::{PageDoc, PageMeta, PageVersionMeta, Workspace};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -44,9 +44,6 @@ pub struct DataDirInfo {
     pub legacy_db: Option<PathBuf>,
 }
 
-/// 本地库文件名（新名唯一，不保留旧名别名）。
-pub const DB_FILE_NAME: &str = "migu.db";
-
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct DataLocationConfig {
@@ -56,84 +53,6 @@ struct DataLocationConfig {
     /// 设置 → 存储里仍可随时迁移。迁到默认位置后清掉。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     home_migration_declined: bool,
-}
-
-/// 数据目录解析的纯输入（GUI 与本地 MCP 共用同一口径，见 mcp.rs）。
-pub struct DataDirInputs {
-    pub mobile: bool,
-    /// 用户目录；拿不到为 None（桌面回退旧默认目录）。
-    pub home_dir: Option<PathBuf>,
-    /// app_data_dir（旧默认目录 / 移动端沙盒）。
-    pub app_data_dir: PathBuf,
-    /// 配置里的自定义目录（data-location.json 的 dataDir）。
-    pub custom_dir: Option<String>,
-    pub home_migration_declined: bool,
-    /// ~/Migu/migu.db 是否已存在。
-    pub home_db_exists: bool,
-    /// app_data_dir/migu.db 是否已存在（旧默认位置的数据）。
-    pub legacy_default_db_exists: bool,
-}
-
-pub struct ResolvedDataDir {
-    pub default_dir: PathBuf,
-    pub current_dir: PathBuf,
-    pub migration_pending: bool,
-    pub using_legacy_default: bool,
-    pub is_custom: bool,
-}
-
-/// 解析口径（桌面）：默认 = ~/Migu。全新用户直接用 ~/Migu；
-/// ~/Migu 已有库用它；只有旧默认目录有库时继续用旧目录并标记
-/// 待迁移（用户拒绝过则不再提示，但仍用旧目录）；自定义目录
-/// 优先且不受影响。移动端恒沙盒目录。
-pub fn resolve_data_dir_pure(input: &DataDirInputs) -> ResolvedDataDir {
-    if input.mobile {
-        return ResolvedDataDir {
-            default_dir: input.app_data_dir.clone(),
-            current_dir: input.app_data_dir.clone(),
-            migration_pending: false,
-            using_legacy_default: false,
-            is_custom: false,
-        };
-    }
-    let default_dir = input
-        .home_dir
-        .as_ref()
-        .map(|h| h.join("Migu"))
-        .unwrap_or_else(|| input.app_data_dir.clone());
-    if let Some(dir) = input
-        .custom_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-    {
-        return ResolvedDataDir {
-            default_dir,
-            current_dir: PathBuf::from(dir),
-            migration_pending: false,
-            using_legacy_default: false,
-            is_custom: true,
-        };
-    }
-    if default_dir != input.app_data_dir
-        && !input.home_db_exists
-        && input.legacy_default_db_exists
-    {
-        return ResolvedDataDir {
-            default_dir,
-            current_dir: input.app_data_dir.clone(),
-            migration_pending: !input.home_migration_declined,
-            using_legacy_default: true,
-            is_custom: false,
-        };
-    }
-    ResolvedDataDir {
-        current_dir: default_dir.clone(),
-        default_dir,
-        migration_pending: false,
-        using_legacy_default: false,
-        is_custom: false,
-    }
 }
 
 fn read_location_config(path: &PathBuf) -> DataLocationConfig {
