@@ -221,8 +221,8 @@ try {
   await p2.goto(BASE, { waitUntil: "networkidle" });
   await p2.waitForSelector("[data-testid='home-migration-dialog']");
   const migText = await p2.$eval("[data-testid='home-migration-dialog']", (e) => e.textContent);
-  check("迁移弹窗文案（新默认+旧位置+保留不删）",
-    migText.includes("/home/u/Migu") && migText.includes("/home/u/.local/share/app.migu") && migText.includes("保留不删"),
+  check("迁移弹窗文案（新默认+旧位置+重启生效）",
+    migText.includes("/home/u/Migu") && migText.includes("/home/u/.local/share/app.migu") && migText.includes("重启后生效"),
     migText.replace(/\s+/g, " ").slice(0, 160));
   await p2.screenshot({ path: path.join(shots, "54-home-migration-dialog.png") });
   await p2.click("[data-testid='home-migration-decline']");
