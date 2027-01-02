@@ -6,8 +6,9 @@
 //! 写操作强制打版本快照（update 存改前版、create 存初始版）可回滚。
 //! 协议协商同远程：握手版 2024-11-05…2025-11-25，无握手直调亦可。
 //!
-//! 数据库路径解析顺序：--db <path> > 环境变量 MIGU_DB >
-//! Tauri app_data_dir（identifier app.migu）下的 migu.db。
+//! 数据库路径解析顺序：--db <path> > 环境变量 MIGU_DB > 与 GUI
+//! 同一口径（storage::resolve_data_dir_pure：默认 ~/Migu，旧默认
+//! 目录未迁移时跟随旧目录，自定义跟随 data-location.json）。
 
 use crate::markdown::{blocks_to_markdown, parse_markdown};
 use crate::store_core::{
@@ -160,7 +161,8 @@ fn tools_list() -> Value {
 /* ---------- 路径 / 工作区 ---------- */
 
 fn default_db_path() -> PathBuf {
-    // 与 Tauri app_data_dir 同口径：data_dir / identifier(app.migu)
+    // 与 GUI 同口径：app_data_dir = data_dir / identifier(app.migu)，
+    // 默认目录已改为 ~/Migu；旧数据未迁移、自定义目录都跟随 GUI。
     let base = if cfg!(target_os = "macos") {
         std::env::var_os("HOME")
             .map(|h| PathBuf::from(h).join("Library/Application Support"))
@@ -171,33 +173,54 @@ fn default_db_path() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
     };
-    let default = base
+    let app_data_dir = base
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("app.migu")
-        .join("migu.db");
-    // 用户在设置里改过本地数据位置时，配置在 app_config_dir 下
-    // data-location.json（mac/win 与 app_data 同基目录，Linux 为
-    // XDG_CONFIG_HOME 或 ~/.config），MCP 必须跟随同一份数据。
+        .join("app.migu");
+    let home_dir = if cfg!(target_os = "windows") {
+        std::env::var_os("USERPROFILE").map(PathBuf::from)
+    } else {
+        std::env::var_os("HOME").map(PathBuf::from)
+    };
+    // 配置在 app_config_dir 下 data-location.json（mac/win 与 app_data
+    // 同基目录，Linux 为 XDG_CONFIG_HOME 或 ~/.config）
     let config_base = if cfg!(target_os = "linux") {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .map(|b| b.join("app.migu"))
     } else {
-        default.parent().map(|p| p.to_path_buf())
+        Some(app_data_dir.clone())
     };
+    let (mut custom_dir, mut declined) = (None, false);
     if let Some(dir) = config_base {
         if let Ok(text) = std::fs::read_to_string(dir.join("data-location.json")) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                if let Some(custom) = v.get("dataDir").and_then(|d| d.as_str()) {
-                    if !custom.trim().is_empty() {
-                        return PathBuf::from(custom).join("migu.db");
-                    }
-                }
+                custom_dir = v
+                    .get("dataDir")
+                    .and_then(|d| d.as_str())
+                    .map(|d| d.to_string());
+                declined = v
+                    .get("homeMigrationDeclined")
+                    .and_then(|d| d.as_bool())
+                    .unwrap_or(false);
             }
         }
     }
-    default
+    let resolved = crate::storage::resolve_data_dir_pure(&crate::storage::DataDirInputs {
+        mobile: false,
+        home_db_exists: home_dir
+            .as_ref()
+            .map(|h| h.join("Migu").join(crate::storage::DB_FILE_NAME).is_file())
+            .unwrap_or(false),
+        legacy_default_db_exists: app_data_dir
+            .join(crate::storage::DB_FILE_NAME)
+            .is_file(),
+        home_dir,
+        app_data_dir,
+        custom_dir,
+        home_migration_declined: declined,
+    });
+    resolved.current_dir.join(crate::storage::DB_FILE_NAME)
 }
 
 fn resolve_db_path(args: &[String]) -> PathBuf {

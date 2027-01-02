@@ -97,7 +97,10 @@ import {
   getDataLocation,
   type DataLocation,
 } from "./storage/datalocation";
-import { FirstRunDataLocationDialog } from "./components/DataLocation";
+import {
+  FirstRunDataLocationDialog,
+  HomeMigrationDialog,
+} from "./components/DataLocation";
 import PageTree, { buildTree } from "./components/PageTree";
 import type { MobileEditorApi } from "./components/EditorPane";
 const EditorPane = lazy(() => import("./components/EditorPane"));
@@ -440,6 +443,7 @@ function MainApp() {
   const [snapshotView, setSnapshotView] = useState<{ title: string; html: string } | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [firstRunLocation, setFirstRunLocation] = useState<DataLocation | null>(null);
+  const [migrationLocation, setMigrationLocation] = useState<DataLocation | null>(null);
   const firstRunResolve = useRef<(() => void) | null>(null);
   const [diaryOpen, setDiaryOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -1082,7 +1086,15 @@ function MainApp() {
       // 导入（选过位置但还没建工作区也弹，不静默丢旧数据）。
       if (isTauri() && !linkedStorage) {
         const loc = await getDataLocation().catch(() => null);
-        if (
+        // 旧默认位置有数据、默认已改 ~/Migu 且未处理：先弹迁移提示
+        // （不静默搬家；暂不迁移记住已拒绝，不再反复弹）
+        if (loc && !loc.mobile && loc.migrationPending) {
+          await new Promise<void>((resolve) => {
+            firstRunResolve.current = resolve;
+            setMigrationLocation(loc);
+          });
+          setMigrationLocation(null);
+        } else if (
           loc &&
           !loc.mobile &&
           (!loc.chosen || (loc.legacyImportAvailable && !ws))
@@ -1845,14 +1857,21 @@ function MainApp() {
 
   const doExportPage = async (format: "md" | "html") => {
     if (!selected) return;
-    await flushDoc();
-    const { exportPage } = await import("./io/transfer");
-    await exportPage(storage, selected, pages, format, {
-      expandExternalUrl: localRecordStore
-        ? (id) => expandableUrl(localRecordStore, id)
-        : undefined,
-    });
-    showToast(`已导出「${selected.title || "无标题"}.${format}」`);
+    try {
+      await flushDoc();
+      const { exportPage } = await import("./io/transfer");
+      const { describeSaveResult } = await import("./io/save");
+      const result = await exportPage(storage, selected, pages, format, {
+        expandExternalUrl: localRecordStore
+          ? (id) => expandableUrl(localRecordStore, id)
+          : undefined,
+      });
+      showToast(
+        describeSaveResult(result, `${selected.title || "无标题"}.${format}`),
+      );
+    } catch (e) {
+      showToast(humanizeError(e, "导出失败"));
+    }
   };
 
   const doExportPdf = async () => {
@@ -1863,11 +1882,16 @@ function MainApp() {
     try {
       const { exportPagePdf } = await import("./io/pdf");
       const result = await exportPagePdf(storage, selected, pages, win);
-      showToast(
-        result === "print"
-          ? "已打开打印窗口，在打印对话框选「另存为 PDF」"
-          : "弹窗被拦截，已下载打印 HTML，打开后打印另存为 PDF",
-      );
+      if (result === "print") {
+        showToast("已打开打印窗口，在打印对话框选「另存为 PDF」");
+      } else if (result.save.status === "cancelled") {
+        showToast("已取消导出");
+      } else {
+        const { describeSaveResult } = await import("./io/save");
+        showToast(
+          `弹窗被拦截，${describeSaveResult(result.save, `${selected.title || "无标题"}-打印.html`)}，打开后打印另存为 PDF`,
+        );
+      }
     } catch (e) {
       showToast(humanizeError(e, "PDF 导出失败"));
     }
@@ -1875,26 +1899,44 @@ function MainApp() {
 
   const doExportWorkspace = async () => {
     if (!workspace) return;
-    await flushDoc();
-    const { exportWorkspace, downloadBlob } = await import("./io/transfer");
-    const { blob, filename, pageCount, attachmentsPackaged, attachmentFailures } =
-      await exportWorkspace(storage, workspace.name, pages, {
-        keepExternal: loadImgHostSettings().exportKeepExternal,
-        attachmentBytes: localRecordStore
-          ? (id) => getAttachmentBytes(localRecordStore, id)
-          : undefined,
-        expandExternalUrl: localRecordStore
-          ? (id) => expandableUrl(localRecordStore, id)
-          : undefined,
-      });
-    downloadBlob(blob, filename);
-    showToast(
-      attachmentFailures.length
-        ? `已导出工作区（${pageCount} 页，附件打包 ${attachmentsPackaged} 个，` +
-            `${attachmentFailures.length} 个失败，见 ZIP 内「导出失败报告.txt」）`
-        : `已导出工作区（${pageCount} 页` +
-            `${attachmentsPackaged ? `，附件打包 ${attachmentsPackaged} 个` : ""}）`,
-    );
+    try {
+      await flushDoc();
+      const { exportWorkspace } = await import("./io/transfer");
+      const { saveBlob } = await import("./io/save");
+      const { blob, filename, pageCount, attachmentsPackaged, attachmentFailures } =
+        await exportWorkspace(storage, workspace.name, pages, {
+          keepExternal: loadImgHostSettings().exportKeepExternal,
+          attachmentBytes: localRecordStore
+            ? (id) => getAttachmentBytes(localRecordStore, id)
+            : undefined,
+          expandExternalUrl: localRecordStore
+            ? (id) => expandableUrl(localRecordStore, id)
+            : undefined,
+        });
+      const result = await saveBlob(blob, filename);
+      if (result.status === "cancelled") {
+        showToast("已取消导出");
+        return;
+      }
+      const where =
+        result.via === "dialog" && result.path
+          ? `，已保存到 ${result.path}`
+          : result.via === "download"
+            ? isTauri()
+              ? "（保存对话框不可用，已按下载方式保存）"
+              : "（保存位置由浏览器决定，可在浏览器设置里开启下载前询问）"
+            : "";
+      showToast(
+        (attachmentFailures.length
+          ? `已导出工作区（${pageCount} 页，附件打包 ${attachmentsPackaged} 个，` +
+              `${attachmentFailures.length} 个失败，见 ZIP 内「导出失败报告.txt」）`
+          : `已导出工作区（${pageCount} 页` +
+              `${attachmentsPackaged ? `，附件打包 ${attachmentsPackaged} 个` : ""}）`) +
+          where,
+      );
+    } catch (e) {
+      showToast(humanizeError(e, "导出工作区失败"));
+    }
   };
 
   const finishImport = async (report: ImportReport) => {
@@ -3536,6 +3578,12 @@ function MainApp() {
       {firstRunLocation && (
         <FirstRunDataLocationDialog
           location={firstRunLocation}
+          onDone={() => firstRunResolve.current?.()}
+        />
+      )}
+      {migrationLocation && (
+        <HomeMigrationDialog
+          location={migrationLocation}
           onDone={() => firstRunResolve.current?.()}
         />
       )}

@@ -4,6 +4,7 @@
 // 存储：元素一行一条增量 upsert（拖拽结束只写动过的元素）。
 // 联机：Yjs Y.Map 元素级合并 + awareness 光标；落盘走 REST 增量。
 import { humanizeError } from "../errors";
+import { describeSaveResult, safeName, saveBlob } from "../io/save";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MousePointer2, Hand, Type, FileText, Square, Circle, Diamond,
@@ -599,11 +600,10 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     canvas.toBlob((blob) => {
       if (!blob) return;
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `${page.title || "白板"}.png`;
-      a.click();
-      showToast("已导出 PNG");
+      const filename = `${safeName(page.title || "白板")}.png`;
+      void saveBlob(blob, filename)
+        .then((result) => showToast(describeSaveResult(result, filename)))
+        .catch((e) => showToast(humanizeError(e, "PNG 导出失败")));
     }, "image/png");
   };
 
@@ -617,11 +617,10 @@ export default function Whiteboard({ page, pages, storage, editable, session, on
       }
     }
     const blob = new Blob([lines.join("\n") + "\n"], { type: "text/markdown" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${page.title || "白板"}.md`;
-    a.click();
-    showToast("已导出 Markdown");
+    const filename = `${safeName(page.title || "白板")}.md`;
+    void saveBlob(blob, filename)
+      .then((result) => showToast(describeSaveResult(result, filename)))
+      .catch((e) => showToast(humanizeError(e, "Markdown 导出失败")));
   };
 
   /* ---------- 渲染元素 ---------- */

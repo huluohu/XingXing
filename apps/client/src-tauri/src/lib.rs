@@ -159,6 +159,8 @@ pub fn run() {
             storage::confirm_default_data_location,
             storage::set_data_location,
             storage::import_legacy_data,
+            storage::decline_home_migration,
+            storage::save_export_file,
             storage::restart_app,
             mcp_client::mcp_stdio,
             get_system_proxy,

@@ -10,9 +10,11 @@
 // 用户在打印对话框选「另存为 PDF」。弹窗被拦时降级下载打印 HTML。
 import type { PageMeta, Storage } from "@migu/core";
 import { pageToHtml } from "./markdown";
-import { downloadBlob, safeName } from "./transfer";
+import { saveBlob, safeName, type SaveResult } from "./save";
 
-export type PdfExportResult = "print" | "downloaded-html";
+export type PdfExportResult =
+  | "print"
+  | { kind: "downloaded-html"; save: SaveResult };
 
 /** KaTeX 懒加载渲染器：MathML 输出，失败回 null（保留 $$ 原文）。 */
 async function loadMathRenderer(): Promise<
@@ -57,8 +59,9 @@ export async function pageToPrintHtml(
 
 /**
  * 导出 PDF：打开打印窗口并调系统打印（另存为 PDF）。
- * 弹窗被浏览器拦截时下载同内容打印 HTML 并返回 downloaded-html，
- * 调用方提示用户打开后打印。桌面 WebView 同理降级，不装死。
+ * 弹窗被浏览器拦截时把同内容打印 HTML 交 saveBlob 选位置保存，
+ * 返回 downloaded-html + 保存结果，调用方提示用户打开后打印。
+ * 桌面 WebView 同理降级，不装死。
  */
 export async function exportPagePdf(
   storage: Storage,
@@ -77,11 +80,11 @@ export async function exportPagePdf(
     throw e;
   }
   if (!win) {
-    downloadBlob(
+    const save = await saveBlob(
       new Blob([html], { type: "text/html;charset=utf-8" }),
       `${safeName(page.title)}-打印.html`,
     );
-    return "downloaded-html";
+    return { kind: "downloaded-html", save };
   }
   win.document.open();
   win.document.write(html);

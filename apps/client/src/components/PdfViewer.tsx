@@ -1,6 +1,7 @@
 // PDF 阅读批注（P3b）：pdf.js 懒加载分包（不进首屏），虚拟滚动只渲染
 // 可见页±1（canvas+文本层），大 PDF 不全量渲染；批注归一化坐标独立增量存储。
 import { humanizeError, logDegraded } from "../errors";
+import { describeSaveResult, safeName, saveBlob } from "../io/save";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, FileText,
@@ -285,14 +286,18 @@ export default function PdfViewer({
     return () => { cancelled = true; };
   }, [thumbMode, thumbLimit, numPages, loading]);
 
-  const exportMd = () => {
+  const exportMd = async () => {
     const md = annotationsToMarkdown(page.title || "未命名 PDF", annotations);
-    const url = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${page.title || "pdf"}-批注.md`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const filename = `${safeName(page.title || "pdf")}-批注.md`;
+    try {
+      const result = await saveBlob(
+        new Blob([md], { type: "text/markdown" }),
+        filename,
+      );
+      showToast(describeSaveResult(result, filename));
+    } catch (e) {
+      showToast(humanizeError(e, "批注导出失败"));
+    }
   };
 
   const annsByPage = useMemo(() => {

@@ -16,31 +16,10 @@ import {
   toCsv,
 } from "./markdown";
 import { createZip, readZip, type ZipEntry } from "./zip";
+import { saveBlob, safeName, type SaveResult } from "./save";
 
-export function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
-export function safeName(title: string): string {
-  // 去路径分隔/非法字符、控制字符；纯点段（. / ..）与尾随点空格会
-  // 变成目录穿越或 Windows 保留形态，一律中和；CON/PRN 等保留名加后缀
-  let cleaned = title
-    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^[.\s]+/, "")
-    .replace(/[.\s]+$/, "");
-  if (!cleaned || /^\.+$/.test(cleaned)) cleaned = "无标题";
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleaned)) cleaned += "_";
-  return cleaned.slice(0, 120).replace(/[.\s]+$/, "") || "无标题";
-}
+export { downloadBlob, safeName } from "./save";
+export type { SaveResult } from "./save";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -58,7 +37,7 @@ export async function exportPage(
   pages: PageMeta[],
   format: "md" | "html",
   exportOpts: ExportPageOptions = {},
-): Promise<void> {
+): Promise<SaveResult> {
   const doc = await storage.getPageDoc(page.id);
   const byId = new Map(pages.map((p) => [p.id, p]));
   // 先把正文附件引用预解析成外链（imageUrl 回调是同步的）
@@ -87,7 +66,7 @@ export async function exportPage(
     format === "md"
       ? pageToMarkdown(page.title, doc?.content, opts)
       : pageToHtml(page.title, doc?.content, opts);
-  downloadBlob(
+  return saveBlob(
     new Blob([text], { type: format === "md" ? "text/plain;charset=utf-8" : "text/html;charset=utf-8" }),
     `${safeName(page.title)}.${format}`,
   );

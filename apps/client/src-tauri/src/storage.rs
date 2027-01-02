@@ -28,9 +28,17 @@ pub struct DbState(pub Mutex<Connection>, pub DataDirInfo);
 #[derive(Clone)]
 pub struct DataDirInfo {
     pub current_dir: PathBuf,
+    /// 桌面默认目录：用户目录下的 Migu（~/Migu）；移动端为沙盒 app_data_dir。
     pub default_dir: PathBuf,
+    /// 旧默认目录（app_data_dir）：默认改 ~/Migu 前的数据在这里，
+    /// 未迁移时继续用它，绝不静默搬家。
+    pub legacy_default_dir: PathBuf,
     pub config_path: PathBuf,
     pub chosen: bool,
+    /// 旧默认目录有库、~/Migu 无库、用户还没处理过：启动弹迁移提示。
+    pub migration_pending: bool,
+    /// 当前正用旧默认目录（待迁移或已拒绝迁移）。
+    pub using_legacy_default: bool,
     pub warning: Option<String>,
     /// 一次性旧数据导入检测结果（见 legacy_import.rs）；移动端恒 None。
     pub legacy_db: Option<PathBuf>,
@@ -44,6 +52,88 @@ pub const DB_FILE_NAME: &str = "migu.db";
 struct DataLocationConfig {
     data_dir: Option<String>,
     chosen: bool,
+    /// 用户已选「暂不迁移」到 ~/Migu：继续用旧默认目录，不再反复弹，
+    /// 设置 → 存储里仍可随时迁移。迁到默认位置后清掉。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    home_migration_declined: bool,
+}
+
+/// 数据目录解析的纯输入（GUI 与本地 MCP 共用同一口径，见 mcp.rs）。
+pub struct DataDirInputs {
+    pub mobile: bool,
+    /// 用户目录；拿不到为 None（桌面回退旧默认目录）。
+    pub home_dir: Option<PathBuf>,
+    /// app_data_dir（旧默认目录 / 移动端沙盒）。
+    pub app_data_dir: PathBuf,
+    /// 配置里的自定义目录（data-location.json 的 dataDir）。
+    pub custom_dir: Option<String>,
+    pub home_migration_declined: bool,
+    /// ~/Migu/migu.db 是否已存在。
+    pub home_db_exists: bool,
+    /// app_data_dir/migu.db 是否已存在（旧默认位置的数据）。
+    pub legacy_default_db_exists: bool,
+}
+
+pub struct ResolvedDataDir {
+    pub default_dir: PathBuf,
+    pub current_dir: PathBuf,
+    pub migration_pending: bool,
+    pub using_legacy_default: bool,
+    pub is_custom: bool,
+}
+
+/// 解析口径（桌面）：默认 = ~/Migu。全新用户直接用 ~/Migu；
+/// ~/Migu 已有库用它；只有旧默认目录有库时继续用旧目录并标记
+/// 待迁移（用户拒绝过则不再提示，但仍用旧目录）；自定义目录
+/// 优先且不受影响。移动端恒沙盒目录。
+pub fn resolve_data_dir_pure(input: &DataDirInputs) -> ResolvedDataDir {
+    if input.mobile {
+        return ResolvedDataDir {
+            default_dir: input.app_data_dir.clone(),
+            current_dir: input.app_data_dir.clone(),
+            migration_pending: false,
+            using_legacy_default: false,
+            is_custom: false,
+        };
+    }
+    let default_dir = input
+        .home_dir
+        .as_ref()
+        .map(|h| h.join("Migu"))
+        .unwrap_or_else(|| input.app_data_dir.clone());
+    if let Some(dir) = input
+        .custom_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        return ResolvedDataDir {
+            default_dir,
+            current_dir: PathBuf::from(dir),
+            migration_pending: false,
+            using_legacy_default: false,
+            is_custom: true,
+        };
+    }
+    if default_dir != input.app_data_dir
+        && !input.home_db_exists
+        && input.legacy_default_db_exists
+    {
+        return ResolvedDataDir {
+            default_dir,
+            current_dir: input.app_data_dir.clone(),
+            migration_pending: !input.home_migration_declined,
+            using_legacy_default: true,
+            is_custom: false,
+        };
+    }
+    ResolvedDataDir {
+        current_dir: default_dir.clone(),
+        default_dir,
+        migration_pending: false,
+        using_legacy_default: false,
+        is_custom: false,
+    }
 }
 
 fn read_location_config(path: &PathBuf) -> DataLocationConfig {
@@ -64,9 +154,9 @@ fn write_location_config(path: &PathBuf, cfg: &DataLocationConfig) -> CmdResult<
 }
 
 /// 解析数据目录：配置文件在 app_config_dir（不在数据目录内，避免鸡生蛋）；
-/// 自定义目录不可用时回退默认并带 warning，绝不静默分裂数据无提示。
+/// 自定义目录不可用时回退默认解析并带 warning，绝不静默分裂数据无提示。
 pub fn resolve_data_dir(app: &AppHandle) -> Result<DataDirInfo, String> {
-    let default_dir: PathBuf = app
+    let app_data_dir: PathBuf = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("app_data_dir: {e}"))?;
@@ -76,33 +166,53 @@ pub fn resolve_data_dir(app: &AppHandle) -> Result<DataDirInfo, String> {
         .map_err(|e| format!("app_config_dir: {e}"))?;
     let config_path = config_dir.join("data-location.json");
     let cfg = read_location_config(&config_path);
-    let mut warning = None;
-    let current_dir = match &cfg.data_dir {
-        Some(dir) if !dir.trim().is_empty() => {
-            let p = PathBuf::from(dir);
-            match std::fs::create_dir_all(&p) {
-                Ok(()) => p,
-                Err(e) => {
-                    warning = Some(format!(
-                        "自定义数据目录 {dir} 不可用（{e}），本次已回退默认位置，请在设置里重新选择。"
-                    ));
-                    default_dir.clone()
-                }
-            }
-        }
-        _ => default_dir.clone(),
+    let home_dir = if cfg!(mobile) {
+        None
+    } else {
+        app.path().home_dir().ok()
     };
-    // 一次性旧数据检测（桌面端）：旧目录有库则首次启动提供一键导入
+    let inputs = |custom_dir: Option<String>| DataDirInputs {
+        mobile: cfg!(mobile),
+        home_db_exists: home_dir
+            .as_ref()
+            .map(|h| h.join("Migu").join(DB_FILE_NAME).is_file())
+            .unwrap_or(false),
+        legacy_default_db_exists: app_data_dir.join(DB_FILE_NAME).is_file(),
+        home_dir: home_dir.clone(),
+        app_data_dir: app_data_dir.clone(),
+        custom_dir,
+        home_migration_declined: cfg.home_migration_declined,
+    };
+    let mut warning = None;
+    let mut resolved = resolve_data_dir_pure(&inputs(cfg.data_dir.clone()));
+    if resolved.is_custom {
+        if let Err(e) = std::fs::create_dir_all(&resolved.current_dir) {
+            warning = Some(format!(
+                "自定义数据目录 {} 不可用（{e}），本次已回退默认位置，请在设置里重新选择。",
+                resolved.current_dir.display()
+            ));
+            resolved = resolve_data_dir_pure(&inputs(None));
+        }
+    }
+    // 一次性旧数据检测（桌面端）：旧目录有库则首次启动提供一键导入。
+    // 旧默认目录的同级才是旧 identifier 目录，不能拿 ~/Migu 当基准。
     let legacy_db = if cfg!(mobile) {
         None
     } else {
-        crate::legacy_import::detect_legacy_db(&default_dir, &config_dir, &current_dir)
+        crate::legacy_import::detect_legacy_db(
+            &app_data_dir,
+            &config_dir,
+            &resolved.current_dir,
+        )
     };
     Ok(DataDirInfo {
-        current_dir,
-        default_dir,
+        current_dir: resolved.current_dir,
+        default_dir: resolved.default_dir,
+        legacy_default_dir: app_data_dir,
         config_path,
         legacy_db,
+        migration_pending: resolved.migration_pending,
+        using_legacy_default: resolved.using_legacy_default,
         // 移动端沙盒目录由系统管理，不弹选择、不允许改
         chosen: cfg.chosen || cfg!(mobile),
         warning,
@@ -127,6 +237,12 @@ pub struct DataLocationOut {
     pub chosen: bool,
     pub mobile: bool,
     pub default_db_exists: bool,
+    /// 旧默认目录（app_data_dir），迁移提示文案用。
+    pub legacy_default_dir: String,
+    /// 旧数据待迁移到 ~/Migu 且用户未处理：启动弹窗提示。
+    pub migration_pending: bool,
+    /// 当前正用旧默认目录（待迁移或已拒绝，设置里可迁）。
+    pub using_legacy_default: bool,
     pub warning: Option<String>,
     /// 检测到的旧版数据库路径（一次性导入用，见 legacy_import.rs）。
     pub legacy_db_path: Option<String>,
@@ -154,10 +270,14 @@ pub fn get_data_location(state: State<'_, DbState>) -> DataLocationOut {
         current_dir: info.current_dir.to_string_lossy().into_owned(),
         default_dir: info.default_dir.to_string_lossy().into_owned(),
         db_path: db_path.to_string_lossy().into_owned(),
-        is_custom: info.current_dir != info.default_dir,
+        // 旧默认目录不算自定义（是改默认前的老位置，单独标记）
+        is_custom: info.current_dir != info.default_dir && !info.using_legacy_default,
         chosen: info.chosen,
         mobile: cfg!(mobile),
         default_db_exists: info.default_dir.join(DB_FILE_NAME).exists(),
+        legacy_default_dir: info.legacy_default_dir.to_string_lossy().into_owned(),
+        migration_pending: info.migration_pending,
+        using_legacy_default: info.using_legacy_default,
         warning: info.warning.clone(),
         legacy_db_path: info
             .legacy_db
@@ -242,6 +362,17 @@ pub fn import_legacy_data(state: State<'_, DbState>) -> CmdResult<()> {
 pub fn confirm_default_data_location(state: State<'_, DbState>) -> CmdResult<()> {
     let info = &state.1;
     let mut cfg = read_location_config(&info.config_path);
+    cfg.chosen = true;
+    write_location_config(&info.config_path, &cfg)
+}
+
+/// 旧数据迁移提示选「暂不迁移」：记住已拒绝，继续用旧默认目录，
+/// 不再反复弹；设置 → 存储里仍可迁移到 ~/Migu。
+#[tauri::command]
+pub fn decline_home_migration(state: State<'_, DbState>) -> CmdResult<()> {
+    let info = &state.1;
+    let mut cfg = read_location_config(&info.config_path);
+    cfg.home_migration_declined = true;
     cfg.chosen = true;
     write_location_config(&info.config_path, &cfg)
 }
@@ -336,8 +467,91 @@ pub fn set_data_location(
             Some(target.to_string_lossy().into_owned())
         },
         chosen: true,
+        // 迁到默认位置（~/Migu）即处理完迁移提示；迁去别处保留原标记
+        home_migration_declined: target != info.default_dir
+            && read_location_config(&info.config_path).home_migration_declined,
     };
     write_location_config(&info.config_path, &cfg)
+}
+
+/// 导出保存：前端先弹系统保存对话框（plugin-dialog save）拿到用户
+/// 选的路径，再把字节以 raw body 传进来、路径放请求头（百分号编码，
+/// 中文路径不走 header 原文）。这里只做合理边界校验后写文件：
+/// 绝对路径、导出类扩展名、父目录存在、非系统目录；正常保存路径全放行。
+#[tauri::command]
+pub fn save_export_file(request: tauri::ipc::Request<'_>) -> CmdResult<String> {
+    let encoded = request
+        .headers()
+        .get("x-migu-save-path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "缺少保存路径".to_string())?;
+    let path = PathBuf::from(percent_decode(encoded)?);
+    validate_export_path(&path)?;
+    let bytes: &[u8] = match request.body() {
+        tauri::ipc::InvokeBody::Raw(b) => b,
+        _ => return Err("导出内容为空".into()),
+    };
+    std::fs::write(&path, bytes).map_err(|e| format!("保存失败：{e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn percent_decode(s: &str) -> CmdResult<String> {
+    let raw = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            let hex = std::str::from_utf8(&raw[i + 1..i + 3]).unwrap_or("");
+            match u8::from_str_radix(hex, 16) {
+                Ok(b) => {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+                Err(_) => return Err("保存路径编码无效".into()),
+            }
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8(out).map_err(|_| "保存路径编码无效".to_string())
+}
+
+/// 导出保存路径边界：只拦明显不该写的地方，不替用户做主。
+pub fn validate_export_path(path: &std::path::Path) -> CmdResult<()> {
+    if !path.is_absolute() {
+        return Err("保存路径必须是绝对路径".into());
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| "保存文件名为空".to_string())?;
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(
+        ext.as_str(),
+        "md" | "markdown" | "html" | "htm" | "zip" | "png" | "txt"
+    ) {
+        return Err(format!("不支持导出为 .{ext} 文件"));
+    }
+    let parent = path.parent().ok_or_else(|| "保存路径无效".to_string())?;
+    if !parent.is_dir() {
+        return Err("保存目录不存在".into());
+    }
+    // 系统目录不写（用户目录、桌面、文档、下载、外置盘等全放行）
+    let lower = path.to_string_lossy().to_ascii_lowercase().replace('\\', "/");
+    for sys in [
+        "/system/", "/usr/", "/bin/", "/sbin/", "/etc/", "/private/etc/",
+        "c:/windows/", "c:/program files/", "c:/program files (x86)/",
+    ] {
+        if lower.starts_with(sys) {
+            return Err("不能保存到系统目录，请换个位置".into());
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2446,4 +2660,113 @@ pub fn storage_cleanup(
         }));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod data_dir_tests {
+    use super::*;
+
+    fn inputs() -> DataDirInputs {
+        DataDirInputs {
+            mobile: false,
+            home_dir: Some(PathBuf::from("/home/u")),
+            app_data_dir: PathBuf::from("/home/u/.local/share/app.migu"),
+            custom_dir: None,
+            home_migration_declined: false,
+            home_db_exists: false,
+            legacy_default_db_exists: false,
+        }
+    }
+
+    #[test]
+    fn fresh_user_defaults_to_home_migu() {
+        let r = resolve_data_dir_pure(&inputs());
+        assert_eq!(r.default_dir, PathBuf::from("/home/u/Migu"));
+        assert_eq!(r.current_dir, PathBuf::from("/home/u/Migu"));
+        assert!(!r.migration_pending && !r.using_legacy_default && !r.is_custom);
+    }
+
+    #[test]
+    fn legacy_data_stays_put_and_prompts_migration() {
+        let mut i = inputs();
+        i.legacy_default_db_exists = true;
+        let r = resolve_data_dir_pure(&i);
+        assert_eq!(r.current_dir, i.app_data_dir);
+        assert_eq!(r.default_dir, PathBuf::from("/home/u/Migu"));
+        assert!(r.migration_pending && r.using_legacy_default && !r.is_custom);
+    }
+
+    #[test]
+    fn declined_migration_keeps_legacy_without_prompting() {
+        let mut i = inputs();
+        i.legacy_default_db_exists = true;
+        i.home_migration_declined = true;
+        let r = resolve_data_dir_pure(&i);
+        assert_eq!(r.current_dir, i.app_data_dir);
+        assert!(!r.migration_pending && r.using_legacy_default);
+    }
+
+    #[test]
+    fn home_db_wins_over_legacy() {
+        let mut i = inputs();
+        i.legacy_default_db_exists = true;
+        i.home_db_exists = true;
+        let r = resolve_data_dir_pure(&i);
+        assert_eq!(r.current_dir, PathBuf::from("/home/u/Migu"));
+        assert!(!r.migration_pending && !r.using_legacy_default);
+    }
+
+    #[test]
+    fn custom_dir_unaffected() {
+        let mut i = inputs();
+        i.custom_dir = Some("/data/my-migu".into());
+        i.legacy_default_db_exists = true;
+        let r = resolve_data_dir_pure(&i);
+        assert_eq!(r.current_dir, PathBuf::from("/data/my-migu"));
+        assert_eq!(r.default_dir, PathBuf::from("/home/u/Migu"));
+        assert!(r.is_custom && !r.migration_pending);
+    }
+
+    #[test]
+    fn mobile_stays_in_sandbox() {
+        let mut i = inputs();
+        i.mobile = true;
+        i.legacy_default_db_exists = true;
+        i.custom_dir = Some("/data/my-migu".into());
+        let r = resolve_data_dir_pure(&i);
+        assert_eq!(r.current_dir, i.app_data_dir);
+        assert_eq!(r.default_dir, i.app_data_dir);
+        assert!(!r.migration_pending && !r.is_custom);
+    }
+
+    #[test]
+    fn no_home_dir_falls_back_to_app_data() {
+        let mut i = inputs();
+        i.home_dir = None;
+        i.legacy_default_db_exists = true;
+        let r = resolve_data_dir_pure(&i);
+        assert_eq!(r.current_dir, i.app_data_dir);
+        assert!(!r.migration_pending);
+    }
+
+    #[test]
+    fn export_path_validation() {
+        let dir = std::env::temp_dir();
+        assert!(validate_export_path(&dir.join("页面.md")).is_ok());
+        assert!(validate_export_path(&dir.join("ws.zip")).is_ok());
+        assert!(validate_export_path(&dir.join("board.PNG")).is_ok());
+        assert!(validate_export_path(&dir.join("evil.sh")).is_err());
+        assert!(validate_export_path(&PathBuf::from("relative.md")).is_err());
+        assert!(validate_export_path(&PathBuf::from("/etc/cron.md")).is_err());
+        assert!(validate_export_path(&dir.join("no-such-dir/x.md")).is_err());
+    }
+
+    #[test]
+    fn percent_decode_roundtrip() {
+        assert_eq!(
+            percent_decode("%2Fhome%2Fu%2F%E6%A1%8C%E9%9D%A2%2Fa.md").unwrap(),
+            "/home/u/桌面/a.md"
+        );
+        assert!(percent_decode("%zz").is_err());
+    }
 }

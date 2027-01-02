@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { FolderOpen, HardDrive } from "lucide-react";
 import {
   confirmDefaultDataLocation,
+  declineHomeMigration,
   getDataLocation,
   importLegacyData,
   pickDataDirectory,
@@ -13,6 +14,7 @@ import {
 } from "../storage/datalocation";
 import { formatBytes } from "../storage/manage";
 import { humanizeError } from "../errors";
+import { isTauri } from "../storage/tauri";
 
 export function DataLocationSection(props: { toast: (msg: string) => void }) {
   const [loc, setLoc] = useState<DataLocation | null>(null);
@@ -28,7 +30,21 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
   }, []);
   useEffect(() => { void load(); }, [load]);
 
-  if (!loc) return null;
+  if (!loc) {
+    if (isTauri()) return null;
+    return (
+      <div data-testid="data-location">
+        <div className="share-label-row">
+          <span className="share-label">本地数据位置</span>
+        </div>
+        <p className="share-hint">
+          Web 版数据存在浏览器本地存储里。导出文件时，支持的浏览器会先
+          让你选保存位置；不支持的浏览器按下载保存，位置由浏览器决定，
+          可在浏览器设置里开启「下载前询问每个文件的保存位置」。
+        </p>
+      </div>
+    );
+  }
   if (loc.mobile) {
     return (
       <div data-testid="data-location">
@@ -96,11 +112,24 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
       {loc.warning && <p className="clip-error" role="alert">{loc.warning}</p>}
       <p className="share-hint data-location-path">
         <HardDrive size={14} /> 当前目录：{loc.currentDir}
-        {loc.isCustom ? "（自定义）" : "（默认）"} · 数据库 {formatBytes(loc.dbSizeBytes)}
+        {loc.isCustom
+          ? "（自定义）"
+          : loc.usingLegacyDefault
+            ? "（旧默认位置）"
+            : "（默认）"}{" "}
+        · 数据库 {formatBytes(loc.dbSizeBytes)}
         <br />
         页面、数据库、附件都在这个目录的 migu.db 里。更改后重启生效，
         原目录数据保留不删，可随时切回。
       </p>
+      {loc.usingLegacyDefault && (
+        <p className="share-hint data-location-path">
+          默认位置已改为用户目录下的 Migu：{loc.defaultDir}
+          <br />
+          点「迁移到默认位置」会把数据复制过去并校验，重启后生效，
+          旧目录保留不删；不迁移就继续用当前旧位置。
+        </p>
+      )}
       {loc.legacyDbPath && loc.legacyImportAvailable && (
         <>
           <p className="share-hint data-location-path">
@@ -139,12 +168,13 @@ export function DataLocationSection(props: { toast: (msg: string) => void }) {
         >
           <FolderOpen size={14} /> 指向已有数据目录…
         </button>
-        {loc.isCustom && (
+        {(loc.isCustom || loc.usingLegacyDefault) && (
           <button
-            className="ghost-btn small" data-testid="data-location-default"
+            className={loc.usingLegacyDefault ? "primary-btn small" : "ghost-btn small"}
+            data-testid="data-location-default"
             disabled={busy} onClick={() => void backToDefault()}
           >
-            恢复默认位置
+            {loc.usingLegacyDefault ? "迁移到默认位置" : "恢复默认位置"}
           </button>
         )}
         {pendingRestart && (
@@ -218,7 +248,7 @@ export function FirstRunDataLocationDialog(props: {
           <span><HardDrive size={16} strokeWidth={1.9} /> 数据存放在哪里？</span>
         </div>
         <p className="share-hint">
-          默认位置：
+          默认位置（用户目录下的 Migu 文件夹）：
         </p>
         <p className="share-hint data-location-path">{props.location.defaultDir}</p>
         <p className="share-hint">
@@ -258,6 +288,80 @@ export function FirstRunDataLocationDialog(props: {
               一键导入旧版数据
             </button>
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 旧默认位置数据迁移提示：默认已改 ~/Migu，不静默搬家。
+ * 迁移 = 复制 + 校验 + 重启（旧目录保留不删）；暂不 = 记住已拒绝，
+ * 继续用旧位置、不再反复弹，设置 → 存储里仍可迁。 */
+export function HomeMigrationDialog(props: {
+  location: DataLocation;
+  onDone: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const migrate = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await setDataLocation(props.location.defaultDir, "migrate");
+      await restartApp();
+    } catch (e) {
+      setError(humanizeError(e, "迁移失败，数据仍在旧位置"));
+      setBusy(false);
+    }
+  };
+
+  const decline = async () => {
+    setBusy(true);
+    try {
+      await declineHomeMigration();
+      props.onDone();
+    } catch (e) {
+      setError(humanizeError(e, "保存选择失败"));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop">
+      <div
+        className="modal quick-modal" role="dialog" aria-modal="true"
+        aria-label="迁移数据到默认位置" data-testid="home-migration-dialog"
+      >
+        <div className="share-head">
+          <span><HardDrive size={16} strokeWidth={1.9} /> 数据位置有新默认</span>
+        </div>
+        <p className="share-hint">
+          迷谷的默认数据位置已改为用户目录下的 Migu 文件夹，好找也好备份：
+        </p>
+        <p className="share-hint data-location-path">{props.location.defaultDir}</p>
+        <p className="share-hint">
+          你的数据现在还在旧位置：
+        </p>
+        <p className="share-hint data-location-path">{props.location.currentDir}</p>
+        <p className="share-hint">
+          现在迁移会把数据复制到新位置并校验，重启后生效，旧目录保留不删。
+          暂不迁移就继续用旧位置，之后也能在设置 → 存储里迁移。
+        </p>
+        {error && <p className="clip-error" role="alert">{error}</p>}
+        <div className="modal-actions">
+          <button
+            className="ghost-btn" data-testid="home-migration-decline"
+            disabled={busy} onClick={() => void decline()}
+          >
+            暂不迁移，继续用旧位置
+          </button>
+          <button
+            className="primary-btn" data-testid="home-migration-migrate"
+            disabled={busy} onClick={() => void migrate()}
+          >
+            迁移到默认位置
+          </button>
         </div>
       </div>
     </div>

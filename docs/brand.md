@@ -28,7 +28,10 @@ migu-icon-{2048,1024,512,256,128,64,32,16}.png + 单色版
 mascot-final-turnaround.webp（三视图）、
 mascot-final-expressions.webp（六表情）、
 mascot-final-poses.webp（六姿势）。
-空状态图 apps/client/public/mascot-main.png 为主图去底版。
+空状态图 apps/client/public/mascot-main.png 为主图去底版；
+六色吉祥物 apps/client/public/brand/mascot-*.webp 与主图均为真透明底
+（alpha 羽化边缘、无奶白方块/白边，手臂旁封闭奶白口袋已去掉，
+脚下地影为半透明暖灰影，深色与六配色主题下都融合）。
 
 ## 配色
 

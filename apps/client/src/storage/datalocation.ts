@@ -12,6 +12,12 @@ export interface DataLocation {
   chosen: boolean;
   mobile: boolean;
   defaultDbExists: boolean;
+  /** 旧默认目录（app_data_dir）；默认位置已改为用户目录下 Migu。 */
+  legacyDefaultDir: string;
+  /** 旧数据待迁移到 ~/Migu 且未处理：启动弹窗提示。 */
+  migrationPending: boolean;
+  /** 当前正用旧默认目录（待迁移或已拒绝，设置里可迁）。 */
+  usingLegacyDefault: boolean;
   warning: string | null;
   /** 检测到的旧版数据库路径（一次性导入用）；无旧数据为 null。 */
   legacyDbPath: string | null;
@@ -26,6 +32,11 @@ export async function getDataLocation(): Promise<DataLocation | null> {
 
 export async function confirmDefaultDataLocation(): Promise<void> {
   await invoke("confirm_default_data_location");
+}
+
+/** 迁移提示选「暂不迁移」：记住已拒绝，继续用旧位置不再反复弹。 */
+export async function declineHomeMigration(): Promise<void> {
+  await invoke("decline_home_migration");
 }
 
 /** mode=migrate 复制当前库到目标（目标已有库拒绝）；adopt 指向已有库。重启生效。 */
