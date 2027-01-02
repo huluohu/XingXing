@@ -2,7 +2,7 @@
 // 1 快速记录弹窗按钮不竖排溢出（1440/800/390）
 // 2 存储盘点不无限转圈：注入永不返回的 indexedDB.databases，
 //   面板仍须在超时后出结果
-// 3 数据位置：Web 端不显示桌面数据目录区块（Tauri 侧 cargo/CI 验）
+// 3 数据位置：Web 端只显示浏览器存储/导出保存说明，不显示桌面目录与迁移按钮
 // 用法：先 npm run build，再 node apps/client/scripts/verify-fix3.mjs
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
@@ -90,8 +90,10 @@ try {
   await page.waitForSelector("[data-testid='storage-cat-docs']", { timeout: 20000 });
   const elapsed = Date.now() - t0;
   check("存储盘点 databases 卡死时超时出结果", elapsed < 20000, `${elapsed}ms`);
-  const hasDataLoc = await page.locator("[data-testid='data-location']").count();
-  check("Web 端不显示桌面数据目录区块", hasDataLoc === 0);
+  const dataLocText = await page.locator("[data-testid='data-location']").textContent().catch(() => "");
+  const desktopBtns = await page.locator("[data-testid='data-location-migrate']").count();
+  check("Web 端只显示导出保存说明、无桌面迁移按钮",
+    dataLocText.includes("浏览器") && desktopBtns === 0, dataLocText.slice(0, 80));
   await page.screenshot({ path: path.join(shots, "46-storage-pane.png") });
   await ctx.close();
 } finally {
